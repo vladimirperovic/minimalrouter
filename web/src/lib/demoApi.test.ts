@@ -11,7 +11,23 @@ it("shows the appliance candidate version with a demo suffix", async () => {
   const { demoApiFetch } = await import("./demoApi");
   const expected = readFileSync(new URL("../../../VERSION", import.meta.url), "utf8").trim();
   const status = await (await demoApiFetch("/api/v1/system")).json();
+  expect(expected).not.toBe("");
   expect(status.version).toBe(`v${expected}-demo`);
+});
+
+it("reports configured update trust consistently in system status and health", async () => {
+  const { demoApiFetch } = await import("./demoApi");
+  const status = await (await demoApiFetch("/api/v1/system")).json();
+  const health = await (await demoApiFetch("/api/v1/health")).json();
+  expect(status.update_trust_configured).toBe(true);
+  expect(health.checks).toContainEqual(expect.objectContaining({
+    id: "updates",
+    state: "healthy",
+    summary: "Firmware verification trust anchor is configured",
+  }));
+  expect(health.checks.filter((check: { state: string }) => check.state !== "healthy"))
+    .toMatchObject([{ id: "backup" }]);
+  expect(health.headline).toBe(`1 of ${health.checks.length} checks needs attention.`);
 });
 
 it("masks demo service secrets and previews each free peer IP with the saved endpoint", async () => {
