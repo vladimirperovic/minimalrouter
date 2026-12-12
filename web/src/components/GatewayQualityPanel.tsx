@@ -6,7 +6,7 @@ import { date, diagnosticAdvice, duration, finite, localTime, metric, record, su
 import GatewayHistoryChart from "./GatewayHistoryChart";
 import "./GatewayQualityPanel.css";
 
-type Props = { summary: GatewaySummary | null; settings: GatewaySettings; busy: boolean; onApply: (settings: GatewaySettings) => void; onError: (message: string) => void };
+type Props = { summary: GatewaySummary | null; settings: GatewaySettings | null; busy: boolean; onApply: (settings: GatewaySettings) => void };
 type WindowName = "1h" | "24h" | "7d" | "30d";
 const hours = { "1h": 1, "24h": 24, "7d": 168, "30d": 720 };
 
@@ -42,7 +42,10 @@ export default function GatewayQualityPanel({ summary, settings, busy, onApply }
   const recovery = useGatewayData("/api/v1/gateway/recovery", validRecovery, String(refresh));
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => { window.clearInterval(timer); request.current?.abort(); }; }, []);
   const latest = measured && Date.parse(measured.timestamp || "") > Date.parse(summary?.timestamp || "1970-01-01") ? measured : summary;
-  const status = summaryState(latest, settings.interval_seconds, now);
+  const interval = settings?.interval_seconds ?? 30;
+  const intervals = [15, 30, 60, 120, 300];
+  if (!intervals.includes(interval)) intervals.push(interval);
+  const status = summaryState(latest, interval, now);
   const live = !["Unavailable", "Stale", "Monitoring off", "Unknown"].includes(status);
   const locked = busy || !!action;
   const coverage = insights.data;
@@ -80,8 +83,8 @@ export default function GatewayQualityPanel({ summary, settings, busy, onApply }
 
   return <section className="dashboard-section gateway-quality" id="gateway">
     <div className="dashboard-section-heading has-facts">
-      <div className="subpage-hero-head"><div><p className="eyebrow">WAN health</p><h2>Gateway quality</h2><small>Connection quality, recent interruptions and recovery.</small></div><div className="gateway-hero-actions"><span className={`classic-status-chip ${status === "Healthy" ? "" : "is-warning"}`}>{status}</span><button className="button secondary" disabled={locked || !settings.enabled} onClick={() => void run("probe", "/api/v1/gateway/probe")}>{action === "probe" ? "Checking…" : "Check now"}</button></div></div>
-      <p className="gateway-freshness">Last measured: {localTime(latest?.timestamp)} · {settings.enabled ? `Every ${duration(settings.interval_seconds)}` : "Monitoring disabled"}</p>
+      <div className="subpage-hero-head"><div><p className="eyebrow">WAN health</p><h2>Gateway quality</h2><small>Connection quality, recent interruptions and recovery.</small></div><div className="gateway-hero-actions"><span className={`classic-status-chip ${status === "Healthy" ? "" : "is-warning"}`}>{status}</span><button className="button secondary" disabled={locked || !settings?.enabled} onClick={() => void run("probe", "/api/v1/gateway/probe")}>{action === "probe" ? "Checking…" : "Check now"}</button></div></div>
+      <p className="gateway-freshness">Last measured: {localTime(latest?.timestamp)} · {!settings ? "Monitoring settings unavailable" : settings.enabled ? `Every ${duration(settings.interval_seconds)}` : "Monitoring disabled"}</p>
       <dl className="subpage-hero-facts six">
         <div><dt>State</dt><dd>{status}</dd><small>{live ? latest?.link.connected ? latest.link.local_ip || "PPPoE connected" : "PPPoE disconnected" : "No current link evidence"}</small></div>
         <div><dt>Latency</dt><dd>{live ? metric(latest?.latency_ms, " ms") : "—"}</dd><small>reachable targets</small></div>
@@ -94,14 +97,14 @@ export default function GatewayQualityPanel({ summary, settings, busy, onApply }
     </div>
 
     <article className="card gateway-history-card"><div className="card-title-row"><div><h3>Quality history</h3><p>{hours[windowName] >= 168 ? "Hourly rollups, grouped to fit the selected period." : "Measured samples, averaged when needed."} Local time.</p></div><div className="gateway-window-tabs" aria-label="History period">{(Object.keys(hours) as WindowName[]).map(w => <button key={w} type="button" aria-pressed={windowName === w} className={windowName === w ? "is-active" : ""} onClick={() => setWindowName(w)}>{w}</button>)}</div></div>
-      {history.error ? <p className="gateway-error" role="status">History unavailable. Previous samples cleared.</p> : !history.data ? <p className="gateway-empty-copy">Loading history…</p> : <GatewayHistoryChart key={windowName} points={history.data.points} hours={hours[windowName]} now={history.at} interval={settings.interval_seconds}/>}
+      {history.error ? <p className="gateway-error" role="status">History unavailable. Previous samples cleared.</p> : !history.data ? <p className="gateway-empty-copy">Loading history…</p> : <GatewayHistoryChart key={windowName} points={history.data.points} hours={hours[windowName]} now={history.at} interval={interval}/>}
     </article>
     <article className="card gateway-target-results"><div className="card-title-row"><div><h3>Probe targets</h3><p>Each public target and the PPPoE peer.</p></div><button type="button" className="gateway-text-button" onClick={showSettings}>Edit targets →</button></div>
       <div className="gateway-target-list">{!live ? <p>Current target measurements unavailable.</p> : !targets.length ? <p>No target results returned.</p> : targets.map(t => <div className="gateway-target" key={t.target}><div><strong>{t.target}</strong><span className={t.reachable ? "" : "gateway-error"}>{t.reachable ? "Reachable" : "No reply"}</span></div><p>Ping {metric(t.latency_ms," ms")} · jitter {metric(t.jitter_ms," ms")} · loss {metric(t.packet_loss_percent,"%")}</p><small>{metric(t.packets_received)} / {metric(t.packets_sent)} packets{typeof t.error === "string" && t.error ? ` · ${t.error}` : ""}</small></div>)}
       {live && latest?.peer_probe && record(latest.peer_probe) && <p className="gateway-peer">Peer {latest.peer_probe.target}: {latest.peer_probe.reachable ? metric(latest.peer_probe.latency_ms," ms") : "No reply · peer ICMP may be filtered"}</p>}</div>
     </article>
 
-    <article className="card gateway-diagnostics-card"><div className="card-title-row"><div><h3>Network diagnostics</h3><p>Fresh checks of PPPoE, public targets, DNS and HTTPS.</p></div><button className="button secondary" disabled={locked || !settings.enabled} onClick={() => void run("diagnose", "/api/v1/gateway/diagnose")} type="button">{action === "diagnose" ? "Diagnosing…" : "Diagnose connection"}</button></div>
+    <article className="card gateway-diagnostics-card"><div className="card-title-row"><div><h3>Network diagnostics</h3><p>Fresh checks of PPPoE, public targets, DNS and HTTPS.</p></div><button className="button secondary" disabled={locked || !settings?.enabled} onClick={() => void run("diagnose", "/api/v1/gateway/diagnose")} type="button">{action === "diagnose" ? "Diagnosing…" : "Diagnose connection"}</button></div>
       {diagnostics ? <div className="diag"><div className={`diag-result ${diagnostics.result.overall === "healthy" ? "is-good" : "is-bad"}`}><div><strong>{diagnostics.result.overall === "healthy" ? "Internet path is healthy" : `Likely problem: ${diagnostics.result.cause.replaceAll("_", " ")}`}</strong><small>{localTime(diagnostics.at)}</small></div></div><div className="diag-checks">{Object.entries(diagnostics.result.checks).map(([name,c]) => <article key={name} className={`diag-check ${c.ok ? "is-good" : "is-bad"}`}><span aria-hidden="true">{c.ok ? "✓" : "!"}</span><div><b>{name.toUpperCase()} · {c.ok ? "Passed" : "Failed"}</b><small>{c.detail}</small></div></article>)}</div>{advice && <p className="gateway-advice">{advice.text} {diagnostics.result.cause === "internet_reachability" ? <button className="gateway-text-button" onClick={showSettings}>{advice.label} →</button> : <a href={advice.href}>{advice.label} →</a>}</p>}</div> : <p className="gateway-empty-copy">Run a check to identify the failing step. Router settings stay unchanged.</p>}
     </article>
     <article className="card rec-card"><div className="rec-head"><div><h3>Automatic recovery</h3><p>{recovery.data?.reason || (recovery.error ? "Recovery status unavailable." : "Loading recovery status…")}</p></div><span className={`rec-chip ${recovery.data?.state === "armed" ? "is-armed" : "is-off"}`}>{recovery.data?.state || "Unknown"}</span></div>
@@ -117,7 +120,28 @@ export default function GatewayQualityPanel({ summary, settings, busy, onApply }
     </div></details>
     <details className="card gateway-ip-history"><summary>Public IP history <span>{coverage ? `${coverage.public_ip_changes.length} retained changes` : "Recent changes"}</span></summary><div className="gateway-details-body">{insights.error ? <p>Public-IP history unavailable.</p> : !coverage ? <p>Loading public-IP history…</p> : coverage.public_ip_changes.length ? <div className="gateway-ip-scroll" tabIndex={0} role="region" aria-label="Public IP address changes">{coverage.public_ip_changes.map(c => <div className="gateway-ip-event" key={`${c.timestamp}-${c.new_ip}`}><code>{c.old_ip}</code><span>→</span><code>{c.new_ip}</code><time dateTime={c.timestamp}>{localTime(c.timestamp)}</time></div>)}</div> : <p>No public-IP change recorded yet.</p>}</div></details>
 
-    <details className="card gateway-settings-details" ref={settingsRef}><summary>Monitoring settings <span>{settings.enabled ? "Enabled" : "Disabled"} · {duration(settings.interval_seconds)}</span></summary><form className="settings-form gateway-settings" key={`${settings.enabled}-${settings.targets.join("-")}-${settings.interval_seconds}`} onSubmit={submit}><fieldset aria-labelledby="gateway-targets-title"><div className="fieldset-title" id="gateway-targets-title">Monitoring targets</div><label className="checkbox-row"><input defaultChecked={settings.enabled} name="enabled" type="checkbox"/><span>Enable gateway monitoring and link auto-recovery</span></label><div className="form-grid two"><label className="field"><span>Primary public IPv4</span><input defaultValue={settings.targets[0] || "1.1.1.1"} name="target_1" required/></label><label className="field"><span>Secondary public IPv4</span><input defaultValue={settings.targets[1] || "8.8.8.8"} name="target_2" required/></label><label className="field"><span>Sample interval</span><select defaultValue={String(settings.interval_seconds || 30)} name="interval_seconds">{[15,30,60,120,300].map(n => <option key={n} value={n}>{n < 60 ? `${n} seconds` : `${n/60} minute${n>60?"s":""}`}</option>)}</select></label></div><p className="form-note">Use two different public IPv4 addresses. Monitoring failures never trigger recovery while the PPPoE link is connected.</p></fieldset><div className="form-actions"><button className="button primary" disabled={locked} type="submit">Apply monitoring settings</button></div></form></details>
+    <details className="card gateway-settings-details" ref={settingsRef}>
+      <summary>Monitoring settings <span>{settings ? `${settings.enabled ? "Enabled" : "Disabled"} · ${duration(interval)}` : "Unavailable"}</span></summary>
+      {settings ? (
+        <form className="settings-form gateway-settings" key={`${settings.enabled}-${settings.targets.join("-")}-${interval}`} onSubmit={submit}>
+          <fieldset aria-labelledby="gateway-targets-title">
+            <div className="fieldset-title" id="gateway-targets-title">Monitoring targets</div>
+            <label className="checkbox-row"><input defaultChecked={settings.enabled} name="enabled" type="checkbox"/><span>Enable gateway monitoring and link auto-recovery</span></label>
+            <div className="form-grid two">
+              <label className="field"><span>Primary public IPv4</span><input defaultValue={settings.targets[0]} name="target_1" required/></label>
+              <label className="field"><span>Secondary public IPv4</span><input defaultValue={settings.targets[1]} name="target_2" required/></label>
+              <label className="field"><span>Sample interval</span>
+                <select defaultValue={String(interval)} name="interval_seconds">
+                  {intervals.sort((a, b) => a - b).map(n => <option key={n} value={n}>{n % 60 ? `${n} seconds` : `${n / 60} minute${n > 60 ? "s" : ""}`}</option>)}
+                </select>
+              </label>
+            </div>
+            <p className="form-note">Use two different public IPv4 addresses. Monitoring failures never trigger recovery while the PPPoE link is connected.</p>
+          </fieldset>
+          <div className="form-actions"><button className="button primary" disabled={locked} type="submit">Apply monitoring settings</button></div>
+        </form>
+      ) : <p role="status">Could not load the current monitoring settings. The dashboard will retry automatically.</p>}
+    </details>
     <details className="card gateway-service-controls"><summary>Service recovery <span>Manual troubleshooting</span></summary><div className="gateway-details-body"><p>These actions can briefly disconnect active sessions.</p><div className="gateway-service-grid">{[["wan-reconnect","Reconnect WAN","Renegotiate the PPPoE session"],["dns-dhcp-restart","Restart DNS & DHCP","Restart dnsmasq; leases are kept"],["wireguard-restart","Restart WireGuard","Restart the configured tunnel"]].map(([id,label,note]) => <button key={id} className="gateway-action-tile" disabled={locked} onClick={() => void run(id, `/api/v1/system/actions/${id}`)} type="button"><span className="gateway-action-text"><strong>{action === id ? "Working…" : label}</strong><small>{note}</small></span></button>)}</div></div></details>
   </section>;
 }

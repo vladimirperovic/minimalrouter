@@ -1,6 +1,25 @@
 # Changelog
 
-## [0.4.2] — candidate
+## [0.5.0] — candidate
+
+- Add a persistent confirmation banner for pending network changes, including
+  explicit rollback. Dashboard controls honor read-only sessions. QoS and Squid
+  settings have dedicated panels, and speed tests report progress and errors.
+- Keep the canonical configuration revision and timestamp consistent across
+  the management API, the privileged helper and a restart. Reject conflicting
+  saves and allow retry after an interrupted confirmation.
+- Document all 92 REST operations and expose 35 read-only MCP tools by default.
+  New readers cover LAN devices, paused devices, WAN measurements and recovery,
+  plus cached and local firmware status. Admin mode adds three tools.
+- Report partial per-device traffic explicitly when more than 512 records are
+  available. Keep traffic totals separate from the bounded activity list.
+- Add regression tests for competing saves, process interruption, SQLite
+  corruption and resource limits. Add repeatable capacity tests for one million
+  DNS rows, 300,000 filter domains and up to 1,000 simulated devices.
+- Include the earlier unpublished v0.4.2 preparation below. Installations
+  through v0.4.2 need the full signed installer for bootstrap changes.
+
+## [0.4.2] — unpublished preparation
 
 - Require confirmation for WAN changes when management uses WireGuard only.
   Constrain disabled tunnel cleanup to appliance-owned interface names, reject

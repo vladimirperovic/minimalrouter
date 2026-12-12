@@ -1,12 +1,13 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import SetupWizard from "./SetupWizard";
-import { refreshSession, setCSRFToken } from "../lib/api";
+import { apiFetch, refreshSession, setCSRFToken } from "../lib/api";
 import { isDemoMode } from "../lib/demoApi";
 
 type AuthState = "loading" | "setup" | "login" | "offline" | "authenticated";
 
 type LoginResult = {
   csrf_token?: string;
+  read_only?: boolean;
   error?: string;
   totp_required?: string;
 };
@@ -38,6 +39,7 @@ async function probeRouterState(): Promise<"setup" | "login" | "authenticated"> 
 export default function AuthGate({ children }: { children: ReactNode }) {
   const [state, setState] = useState<AuthState>(isDemoMode ? "authenticated" : "loading");
   const [password, setPassword] = useState("");
+  const [readOnly, setReadOnly] = useState(false);
   const [totpCode, setTotpCode] = useState("");
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
@@ -69,7 +71,10 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     // one. Requests made before sign-in also answer 401, and their verdict can
     // arrive after the router state probe: it must not replace the first-run
     // wizard or a pending probe with the sign-in form.
-    const unauthorized = () => setState((current) => (current === "authenticated" ? "login" : current));
+    const unauthorized = () => {
+      setCSRFToken("");
+      setState((current) => (current === "authenticated" ? "login" : current));
+    };
     window.addEventListener("minimalrouter:unauthorized", unauthorized);
     return () => {
       active = false;
@@ -119,7 +124,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         method: "POST",
         credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ password, totp_code: totpCode }),
+        body: JSON.stringify({ password, totp_code: totpCode, read_only: readOnly || undefined }),
       });
       const contentType = response.headers.get("content-type") ?? "";
       if (!contentType.includes("application/json")) {
@@ -133,10 +138,20 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         return;
       }
 
-      setCSRFToken(result.csrf_token);
+      setCSRFToken(result.csrf_token, result.read_only === true);
       setPassword("");
       setTotpCode("");
       setRequiresTOTP(false);
+      if (readOnly && result.read_only !== true) {
+        // A legacy router may accept the password but ignore the requested mode.
+        const logout = await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => null);
+        setCSRFToken("");
+        setError(logout?.ok || logout?.status === 401
+          ? "The router did not confirm a read-only session. You have been signed out."
+          : "The router could not confirm read-only access or sign out. An administrator session may still be active.");
+        return;
+      }
+      setReadOnly(false);
       setState("authenticated");
     } catch (loginError) {
       setError(loginError instanceof Error && loginError.message
@@ -215,6 +230,10 @@ export default function AuthGate({ children }: { children: ReactNode }) {
                 value={totpCode}
               />
               <small id="totp-help">Leave this blank if two-factor authentication is not configured.</small>
+            </label>}
+            {!previewMode && <label className="checkbox-row">
+              <input type="checkbox" checked={readOnly} disabled={submitting} onChange={event => setReadOnly(event.target.checked)} />
+              <span>Read-only session</span>
             </label>}
             {error && <p className="auth-error" role="alert">{error}</p>}
           </div>

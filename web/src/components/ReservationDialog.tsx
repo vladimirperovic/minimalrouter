@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import type { RouterConfig, StaticLease } from "../api-types";
 import { apiFetch, responseError } from "../lib/api";
 import { previewAndApplyConfig, readConfiguration } from "../lib/configuration";
@@ -63,17 +63,16 @@ export default function ReservationDialog({
       ? `Reserve an IP for ${device.hostname || "this device"}`
       : "Reserve an address";
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     const previous = document.activeElement as HTMLElement | null;
-    dialog.current?.querySelector<HTMLInputElement>("input")?.focus();
     return () => {
       checkController.current?.abort();
       previous?.focus();
     };
   }, []);
-  useEffect(() => {
-    // Disabling the submit button during preview can leave focus on <body>.
-    // Return it to the dialog when a cancelled preview keeps the draft open.
+  useLayoutEffect(() => {
+    // Focus on open and after cancelling a preview, before the next keypress.
+    // Capture the opener above before moving focus into the dialog.
     if (!busy && !dialog.current?.contains(document.activeElement))
       dialog.current?.querySelector<HTMLInputElement>("input")?.focus();
   }, [busy]);

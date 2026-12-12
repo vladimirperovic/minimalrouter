@@ -71,6 +71,20 @@ fn validate_confirmation_request(req: &ApplyRequest, previous: Option<&SystemCon
     Ok(())
 }
 
+/// Last-good remains the authority for admission. During a restore the
+/// services are running the *pending* configuration, so diffing against
+/// last-good would skip the very restarts and route removals we need.
+fn displaced_runtime(req: &ApplyRequest, last_good: Option<&SystemConfig>, load: impl FnOnce() -> Result<PendingConfirmation>) -> Result<Option<SystemConfig>> {
+    if req.require_confirmation || req.defer_last_good || last_good != Some(&req.config) {
+        return Ok(None);
+    }
+    match load() {
+        Ok(pending) => Ok(Some(pending.config)),
+        Err(err) if is_not_found(&err) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
 fn apply_all(req: &ApplyRequest) -> ApplyResponse {
     // The previous configuration comes from this helper's own last-good
     // record, never from the request.
@@ -100,15 +114,25 @@ fn apply_all(req: &ApplyRequest) -> ApplyResponse {
     let Ok(candidates) = write_candidates(&dir.0, &generated) else {
         return failure(&req.id, "could not write candidate files", false);
     };
-    let plan = verification_plan(&req.op, previous, &req.config);
+    let displaced = match displaced_runtime(req, previous, load_pending_confirmation) {
+        Ok(value) => value,
+        Err(_) => return recovery_failure(&req.id, "pending runtime could not be verified; restart the helper to recover last-good"),
+    };
+    let active = displaced.as_ref().or(previous);
+    let mut plan = verification_plan(&req.op, active, &req.config);
+    if displaced.is_some() {
+        // As in rollback(), a down ISP must not block local recovery.
+        plan.wan = false;
+    }
     if let Err(err) = preflight(&req.config, &candidates, plan) {
         return failure(&req.id, &format!("component preflight failed: {}", safe_error(&err)), false);
     }
-    let Ok(previous_files) = capture_previous(&generated) else {
+    let Ok(previous_files) = rollback_files(&generated, displaced.is_some()) else {
         return failure(&req.id, "could not capture previous artifacts", false);
     };
+    let candidate = displaced.as_ref().unwrap_or(&req.config);
     let roll_back = |stage: &str, err: &crate::goish::errors::Error| -> ApplyResponse {
-        match rollback(previous, Some(&req.config), &previous_files) {
+        match rollback(previous, Some(candidate), &previous_files) {
             Err(rollback_err) => {
                 log::warn!("apply transaction {:?} {} failed: {}; rollback failed: {}", req.id, stage, safe_error(err), safe_error(&rollback_err));
                 recovery_failure(&req.id, &format!("{} failed and rollback could not be verified", stage))
@@ -120,30 +144,21 @@ fn apply_all(req: &ApplyRequest) -> ApplyResponse {
         }
     };
     let handshake_not_before = crate::goish::time::Time::now().unix();
-    if let Err(err) = install_and_activate(&req.config, &generated, previous, req.require_confirmation) {
-        return match rollback(previous, Some(&req.config), &previous_files) {
-            Err(rollback_err) => {
-                log::warn!("apply transaction {:?} activation failed: {}; rollback failed: {}", req.id, safe_error(&err), safe_error(&rollback_err));
-                recovery_failure(&req.id, "apply failed and rollback could not be verified")
-            }
-            Ok(()) => {
-                log::warn!("apply transaction {:?} activation failed and was rolled back: {}", req.id, safe_error(&err));
-                failure(&req.id, &format!("apply failed; previous configuration restored: {}", safe_error(&err)), true)
-            }
-        };
+    if let Err(err) = install_and_activate(&req.config, &generated, active, req.require_confirmation) {
+        return roll_back("apply", &err);
     }
     if let Err(err) = verify_active(&req.config, plan) {
         return roll_back("verification", &err);
     }
-    if requires_functional_dns_verification(previous, &req.config) {
-        if let Err(err) = verify_functional_dns() {
-            return roll_back("functional DNS verification", &err);
-        }
+    if requires_functional_dns_verification(previous, &req.config)
+        && let Err(err) = verify_functional_dns()
+    {
+        return roll_back("functional DNS verification", &err);
     }
-    if requires_ddns_verification(previous, &req.config) {
-        if let Err(err) = verify_ddns_update() {
-            return roll_back("dynamic DNS verification", &err);
-        }
+    if requires_ddns_verification(previous, &req.config)
+        && let Err(err) = verify_ddns_update()
+    {
+        return roll_back("dynamic DNS verification", &err);
     }
     faultinject::run(faultinject::POST_PROVISIONAL_APPLY);
     if req.require_confirmation || req.defer_last_good {
@@ -156,22 +171,22 @@ fn apply_all(req: &ApplyRequest) -> ApplyResponse {
             })
         });
         if saved.is_err() {
-            if rollback(previous, Some(&req.config), &previous_files).is_err() {
+            if rollback(previous, Some(candidate), &previous_files).is_err() {
                 return recovery_failure(&req.id, "could not persist pending state and rollback failed");
             }
             return failure(&req.id, "could not persist pending confirmation state", true);
         }
     } else {
         if save_last_good(&req.config).is_err() {
-            if rollback(previous, Some(&req.config), &previous_files).is_err() {
+            if rollback(previous, Some(candidate), &previous_files).is_err() {
                 return recovery_failure(&req.id, "could not persist last-good state and rollback failed");
             }
             return failure(&req.id, "could not persist last-good state; previous configuration restored", true);
         }
-        if let Err(err) = clear_pending_confirmation() {
-            if !is_not_found(&err) {
-                return recovery_failure(&req.id, "last-good saved but pending state could not be cleared; canonical reconciliation is required");
-            }
+        if let Err(err) = clear_pending_confirmation()
+            && !is_not_found(&err)
+        {
+            return recovery_failure(&req.id, "last-good saved but pending state could not be cleared; canonical reconciliation is required");
         }
     }
     ApplyResponse { id: req.id.clone(), success: true, verified: true, logs: "validated, preflighted, applied, and verified".into(), ..Default::default() }
@@ -242,10 +257,10 @@ fn commit_confirmed_apply(req: &ApplyRequest) -> ApplyResponse {
     if save_last_good(&req.config).is_err() {
         return recovery_failure(&req.id, "could not persist canonical last-good configuration");
     }
-    if let Err(err) = clear_pending_confirmation() {
-        if !is_not_found(&err) {
-            return recovery_failure(&req.id, "could not clear pending confirmation; canonical reconciliation is required");
-        }
+    if let Err(err) = clear_pending_confirmation()
+        && !is_not_found(&err)
+    {
+        return recovery_failure(&req.id, "could not clear pending confirmation; canonical reconciliation is required");
     }
     ApplyResponse {
         id: req.id.clone(),
@@ -286,10 +301,10 @@ pub(crate) fn process_request(data: &[u8]) -> ApplyResponse {
         return failure(&req.id, "could not fingerprint request", false);
     };
     let canonical_reconcile = req.op == op::reconcile();
-    if let Some(memory) = &guarded.last_transaction {
-        if let Some(replay) = replay_transaction_response(&req.id, &config_hash, Some(memory), None, canonical_reconcile) {
-            return replay;
-        }
+    if let Some(memory) = &guarded.last_transaction
+        && let Some(replay) = replay_transaction_response(&req.id, &config_hash, Some(memory), None, canonical_reconcile)
+    {
+        return replay;
     }
     let (previous, load_err) = match load_last_transaction() {
         Ok(r) => (Some(r), None),
@@ -484,6 +499,50 @@ mod tests {
         req.require_confirmation = true;
         validate_confirmation_request(&req, Some(&current)).unwrap();
         assert!(validate_confirmation_request(&req, None).is_err());
+    }
+
+    #[test]
+    fn restore_diffs_services_against_pending_but_installs_last_good_files() {
+        let current = crate::config::default_config();
+        let mut provisional = current.clone();
+        provisional.revision += 1;
+        provisional.wifi.ssid = "pending-network".into();
+        provisional.wg_client.endpoint = "pending.example:51820".into();
+        provisional.dhcp.dns_servers = vec!["192.0.2.53".to_string()].into();
+        let req = ApplyRequest { op: op::apply_all(), config: current.clone(), ..Default::default() };
+        let generated = generate_artifacts(&req.config).unwrap();
+        let active = displaced_runtime(&req, Some(&current), || Ok(PendingConfirmation { config: provisional.clone(), ..Default::default() })).unwrap();
+        assert_eq!(active.as_ref(), Some(&provisional));
+        let plan = verification_plan(&req.op, active.as_ref(), &req.config);
+        assert!(plan.wifi && plan.wg_client);
+        assert!(dnsmasq_artifacts_changed(&generated, active.as_ref()).unwrap());
+        assert!(!dnsmasq_artifacts_changed(&generated, Some(&current)).unwrap());
+        let fallback = rollback_files(&generated, true).unwrap();
+        assert_eq!(fallback.len(), RESTORE_ARTIFACTS.len());
+        for (file, name) in fallback.iter().zip(RESTORE_ARTIFACTS) {
+            let target = &generated[name];
+            assert!(file.existed);
+            assert_eq!(file.path, target.path);
+            assert_eq!(file.data, target.data);
+            assert_eq!(file.mode, target.mode);
+        }
+    }
+
+    #[test]
+    fn only_a_last_good_restore_uses_the_verified_pending_record() {
+        let current = crate::config::default_config();
+        let mut req = ApplyRequest { op: op::reconcile(), config: current.clone(), ..Default::default() };
+        let missing = || Err(std::io::Error::from(std::io::ErrorKind::NotFound).into());
+        assert!(displaced_runtime(&req, Some(&current), missing).unwrap().is_none());
+        assert!(displaced_runtime(&req, Some(&current), || Err(errorf!("invalid fingerprint"))).is_err());
+        let unexpected = || panic!("a new candidate must never use the pending runtime as an authority");
+        assert!(displaced_runtime(&req, None, unexpected).unwrap().is_none());
+        req.op = op::apply_all();
+        req.defer_last_good = true;
+        assert!(displaced_runtime(&req, Some(&current), unexpected).unwrap().is_none());
+        req.defer_last_good = false;
+        req.config.system.hostname = "another".into();
+        assert!(displaced_runtime(&req, Some(&current), unexpected).unwrap().is_none());
     }
 
     #[test]

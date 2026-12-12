@@ -1,5 +1,5 @@
 import { FormEvent, useState } from "react";
-import { apiFetch } from "../lib/api";
+import { apiFetch, useReadOnlySession } from "../lib/api";
 import { confirmAction } from "../lib/confirmAction";
 
 type Props = {
@@ -31,6 +31,7 @@ async function responseError(response: Response, fallback: string): Promise<stri
 export default function TOTPSettingsPanel({ onError }: Props) {
   const [enrollment, setEnrollment] = useState<Enrollment | null>(null);
   const [busy, setBusy] = useState(false);
+  const readOnly = useReadOnlySession();
   const [notice, setNotice] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -120,6 +121,7 @@ export default function TOTPSettingsPanel({ onError }: Props) {
     }
   };
 
+  if (readOnly) return <p>Sign in with write access to manage two-factor authentication.</p>;
   return (
     <article className="card security-control-card security-totp-card" aria-labelledby="totp-settings-title">
       <div className="card-title-row">

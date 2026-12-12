@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { apiFetch } from "../lib/api";
+import { apiFetch, useReadOnlySession } from "../lib/api";
 import { isDemoMode } from "../lib/demoApi";
 import "./ProfileMenu.css";
 
@@ -21,6 +21,7 @@ type Props = {
 };
 
 export default function ProfileMenu({ changePassword, logout, setError, openUpdates, updateAvailable }: Props) {
+  const readOnly = useReadOnlySession();
   const [open, setOpen] = useState(false);
   const [panel, setPanel] = useState<"account" | "password">("account");
   const [lastLogin, setLastLogin] = useState<AuditEvent | null>(null);
@@ -69,7 +70,7 @@ export default function ProfileMenu({ changePassword, logout, setError, openUpda
             <path d="M5.5 20v-1.7c0-3.1 2.9-5.6 6.5-5.6s6.5 2.5 6.5 5.6V20" />
           </svg>
         </span>
-        <strong>Admin</strong>
+        <strong>{readOnly ? "Read-only" : "Admin"}</strong>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 10 4 4 4-4" /></svg>
       </button>
       {open && (
@@ -77,7 +78,7 @@ export default function ProfileMenu({ changePassword, logout, setError, openUpda
           {panel === "account" ? (
             <>
               <div className="profile-menu-header">
-                <strong>Administrator</strong>
+                <strong>{readOnly ? "Read-only session" : "Administrator"}</strong>
                 <small>{lastLogin ? `Last login ${new Date(lastLogin.timestamp).toLocaleString()} from ${lastLogin.actor}` : "First login on this browser"}</small>
               </div>
               {!isDemoMode && (
@@ -85,7 +86,7 @@ export default function ProfileMenu({ changePassword, logout, setError, openUpda
                   Software update{updateAvailable ? " — new version available" : ""}
                 </button>
               )}
-              <button type="button" className="profile-menu-item" onClick={() => setPanel("password")}>Change password</button>
+              {!readOnly && <button type="button" className="profile-menu-item" onClick={() => setPanel("password")}>Change password</button>}
               <button type="button" className="profile-menu-item is-danger" onClick={() => void logout()}>Sign out</button>
             </>
           ) : (

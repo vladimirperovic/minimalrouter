@@ -1,3 +1,4 @@
+import { version } from "../../package.json";
 import type { DNSRiskAlert, DNSRiskException, Snapshot } from "../api-types";
 import type { Boot, AuditEvent } from "./logs";
 import { demoDNSRequest } from "./demoDNS";
@@ -158,7 +159,7 @@ function liveSystem() {
   trafficTick += 1;
   return {
     status: "Connected",
-    version: "v0.2.0-demo",
+    version: `v${version}-demo`,
     revision: config.revision,
     update_trust_configured: true,
     recovery_required: false,
@@ -210,6 +211,29 @@ function parseBody(init: RequestInit) {
 
 let dnsSettings = { enabled: true, retention_days: 30 };
 
+// The demo has one fixed /24. Disabled peers still reserve their addresses.
+function nextDemoPeerIP() {
+  const used = new Set(config.wireguard.peers.flatMap(peer => peer.allowed_ips));
+  for (let host = 2; host < 255; host++) {
+    const ip = `10.8.0.${host}`;
+    if (!used.has(ip + "/32")) return ip;
+  }
+  return "";
+}
+
+function redactDemoSettings(settings: RouterConfig) {
+  settings.wan.password = "[REDACTED]";
+  settings.squid_proxy.password = "[REDACTED]";
+  settings.wifi.passphrase = "[REDACTED]";
+  settings.cloudflare.api_token = "[REDACTED]";
+  settings.cloudflare.tunnel_token = "[REDACTED]";
+  settings.wireguard.private_key = "[REDACTED]";
+  settings.wg_client.private_key = "[REDACTED]";
+  if (settings.wg_client.preshared_key) settings.wg_client.preshared_key = "[REDACTED]";
+  for (const peer of settings.wireguard.peers) if (peer.preshared_key) peer.preshared_key = "[REDACTED]";
+}
+if (isDemoMode) redactDemoSettings(config as RouterConfig);
+
 export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const raw = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
   const url = new URL(raw, window.location.origin);
@@ -229,10 +253,12 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
   if (path.startsWith("/api/v1/backup/") || path.startsWith("/api/v1/import/") || path.startsWith("/api/v1/recovery/operations/") || snapshotAction) return json({ error: "Demo mode cannot encrypt, validate or restore real backups. Connect to your appliance to use this operation." }, 501);
   if (path === "/api/v1/config" && method === "PUT") {
     const next = parseBody(init);
-    if (next) config = { ...config, ...next, revision: config.revision + 1, updated_at: new Date().toISOString() } as typeof config;
+    if (next) {
+      config = { ...config, ...next, revision: config.revision + 1, updated_at: new Date().toISOString() } as typeof config;
+      redactDemoSettings(config as RouterConfig);
+    }
     return json({ state: "Committed", revision: config.revision });
   }
-  if (path === "/api/v1/gateway/settings" && method === "PUT") return json(parseBody(init) ?? {});
   if (path === "/api/v1/qos/speedtest" && method === "POST") return json({ download_mbps: 221.4, upload_mbps: 46.8, suggested_download_mbps: 199, suggested_upload_mbps: 42 });
   if (path === "/api/v1/snapshots" && method === "POST") {
     snapshots = [{ id: `demo-${Date.now()}`, kind: "manual", label: String(parseBody(init)?.label ?? "").trim(), created_at: new Date().toISOString(), revision: config.revision, checksum: "demo000000000000000000000000000000000000000000000000000000000000" }, ...snapshots];
@@ -241,15 +267,19 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
   }
   if (path === "/api/v1/wireguard/client/keys" && method === "POST") return json({ private_key: "DEMO_PRIVATE_KEY_NOT_REAL=", public_key: "DEMO_PUBLIC_KEY_NOT_REAL=" });
   if (path === "/api/v1/wireguard/peers" && method === "POST") {
-    const peer = { id: `demo-${Date.now()}`, name: String(parseBody(init)?.name ?? "Demo device"), public_key: "DEMO_PUBLIC_KEY_NOT_REAL=", allowed_ips: ["10.8.0.5/32"], enabled: true };
+    const ip = nextDemoPeerIP();
+    if (!ip) return json({ error: "No free WireGuard addresses" }, 409);
+    const peer = { id: `demo-${config.revision}`, name: String(parseBody(init)?.name ?? "Demo device"), public_key: `DEMO_PUBLIC_${config.revision}`, allowed_ips: [ip + "/32"], enabled: true };
+    config.wireguard.enabled = true;
     config.wireguard.peers = [...config.wireguard.peers, peer];
     config.revision += 1;
-    return json({ peer, client_config: "# Demo-only WireGuard configuration\n[Interface]\nAddress = 10.8.0.5/32", qr_code_data: "", tx: { state: "Committed" } });
+    return json({ peer, client_config: `# Demo-only WireGuard configuration\n[Interface]\nAddress = ${ip}/32`, qr_code_data: "", tx: { state: "Committed" } });
   }
   const peerConfigurationMatch = path.match(/^\/api\/v1\/wireguard\/peers\/([^/]+)\/configuration$/);
   if (peerConfigurationMatch && method === "POST") {
     const peer = config.wireguard.peers.find((item) => item.id === decodeURIComponent(peerConfigurationMatch[1]));
     if (!peer) return json({ error: "WireGuard peer not found" }, 404);
+    peer.public_key = `DEMO_PUBLIC_${config.revision++}`;
     return json({ peer, client_config: `# Demo-only regenerated WireGuard configuration\n[Interface]\nAddress = ${peer.allowed_ips[0]}`, qr_code_data: "", tx: { state: "Committed" } });
   }
   const peerDeleteMatch = path.match(/^\/api\/v1\/wireguard\/peers\/([^/]+)$/);
@@ -311,6 +341,7 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
   if (path === "/api/v1/accounting/insights") {
     const period=url.searchParams.get('period')||'today';const now=new Date();const day=new Date(now);day.setUTCHours(0,0,0,0);
     const days=period==='30d'?30:period==='7d'?7:1;const hourly=days===1;const from=new Date(day.getTime()-(period==='yesterday'?1:days-1)*86400000);const until=period==='yesterday'?day:now;
+    if (!config.accounting.enabled) return json({ available: true, enabled: false, period, from, until, points: [], devices: [], rx_bytes: 0, tx_bytes: 0, total_bytes: 0, observed_seconds: 0 });
     const count=hourly?Math.max(1,Math.ceil((until.getTime()-from.getTime())/3600000)):days;
     const points=Array.from({length:count},(_,i)=>{const rx=Math.round((1.2+Math.sin(i*.55)*.4+i%5*.1)*1e9);const tx=Math.round(rx*.19);return {start:new Date(from.getTime()+i*(hourly?3600000:86400000)).toISOString(),rx_bytes:rx,tx_bytes:tx,total_bytes:rx+tx,samples:hourly?12:288,observed_seconds:hourly?3600:86400};});
     const rx=points.reduce((n,p)=>n+p.rx_bytes,0),tx=points.reduce((n,p)=>n+p.tx_bytes,0);const total=rx+tx;
@@ -357,11 +388,18 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
     const now=new Date();const points=Array.from({length:48},(_,i)=>({start:new Date(now.getTime()-(47-i)*1800000).toISOString(),allowed:Math.round(22000+Math.sin(i*.4)*9000+i%7*1500),blocked:i%9+1,samples:30}));
     return json({available:true,collected_at:now.toISOString(),points,allowed:points.reduce((n,p)=>n+p.allowed,0),blocked:points.reduce((n,p)=>n+p.blocked,0)});
   }
-  if (path === "/api/v1/accounting") return json({ available: true, enabled: true, updated_at: new Date().toISOString(), months: [{ month: new Date().toISOString().slice(0, 7), total_bytes: 143684000000, devices: [
+  if (path === "/api/v1/accounting" && !config.accounting.enabled) return json({ available: true, enabled: false, updated_at: new Date().toISOString(), months: [] });
+  if (path === "/api/v1/accounting") return json({ available: true, enabled: true, updated_at: new Date().toISOString(), months: [{ month: new Date().toISOString().slice(0, 7), total_bytes: 142540000000, devices: [
     { address: "192.168.1.20", hostname: "studio-mac", mac: "02:4A:71:2C:90:11", rx_bytes: 61420000000, tx_bytes: 8310000000, total_bytes: 69730000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 42 },
     { address: "192.168.1.42", hostname: "living-room-tv", mac: "02:91:3D:6A:C4:38", rx_bytes: 43170000000, tx_bytes: 1870000000, total_bytes: 45040000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 110 },
     { address: "192.168.1.64", hostname: "gaming-console", mac: "02:E2:49:16:BD:72", rx_bytes: 24650000000, tx_bytes: 3120000000, total_bytes: 27770000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 360 },
   ] }] });
-  if (path === "/api/v1/wireguard/provisioning-preview") return json({ server_key_configured: true, next_address: "10.8.0.5/32", client_ip: "10.8.0.5/32", server_endpoint: "router.example.com:51820", listen_port: 51820 });
+  if (path === "/api/v1/wireguard/provisioning-preview") {
+    const ip = nextDemoPeerIP();
+    const port = config.wireguard.listen_port;
+    const domain = config.cloudflare.domain;
+    return json({ server_key_configured: true, client_ip: ip, server_endpoint: domain ? `${domain}:${port}` : "",
+      error: ip ? undefined : "No free WireGuard addresses" }, ip ? 200 : 409);
+  }
   return json({});
 }

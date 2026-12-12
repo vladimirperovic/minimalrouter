@@ -554,7 +554,7 @@ mod tests {
         assert_eq!(v6.to_string(), "::/0");
         let (_, mapped) = parse_cidr("::ffff:10.0.0.1/104").unwrap();
         assert_eq!(mapped.mask.size(), (104, 128));
-        assert_eq!(IP::from_bytes(mapped.mask.bytes()).to_string().is_empty(), false);
+        assert!(!IP::from_bytes(mapped.mask.bytes()).to_string().is_empty());
     }
 
     #[test]

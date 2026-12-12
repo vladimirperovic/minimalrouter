@@ -161,12 +161,12 @@ fn retry_after(header: &dyn Fn(&str) -> Option<String>, now: Time) -> Duration {
             return if wait.0 > 0 { wait } else { Duration(0) };
         }
     }
-    if header("X-RateLimit-Remaining").is_some_and(|v| v.trim() == "0") {
-        if let Some(epoch) = header("X-RateLimit-Reset").and_then(|v| v.trim().parse::<i64>().ok()) {
-            let wait = Time::from_unix(epoch, 0).sub(&now);
-            if wait.0 > 0 {
-                return wait;
-            }
+    if header("X-RateLimit-Remaining").is_some_and(|v| v.trim() == "0")
+        && let Some(epoch) = header("X-RateLimit-Reset").and_then(|v| v.trim().parse::<i64>().ok())
+    {
+        let wait = Time::from_unix(epoch, 0).sub(&now);
+        if wait.0 > 0 {
+            return wait;
         }
     }
     Duration(0)
@@ -174,13 +174,7 @@ fn retry_after(header: &dyn Fn(&str) -> Option<String>, now: Time) -> Duration {
 
 /// net/http.ParseTime: RFC 1123 (GMT), RFC 850 and ANSI C asctime.
 fn parse_http_time(raw: &str) -> Option<Time> {
-    use chrono::{NaiveDateTime, TimeZone, Utc};
-    for layout in ["%a, %d %b %Y %H:%M:%S GMT", "%A, %d-%b-%y %H:%M:%S GMT", "%a %b %e %H:%M:%S %Y"] {
-        if let Ok(naive) = NaiveDateTime::parse_from_str(raw, layout) {
-            return Some(Time::from_wall(Utc.from_utc_datetime(&naive).fixed_offset()));
-        }
-    }
-    None
+    httpdate::parse_http_date(raw).ok().map(|time| Time::from_wall(time.into()))
 }
 
 struct Page {
@@ -395,6 +389,15 @@ mod tests {
         let (newest, candidate) = select_newest(&releases, Channel::Beta, "amd64");
         assert_eq!((newest.unwrap().version, candidate.clone().unwrap().version), ("0.4.0-beta.1".to_string(), "0.4.0-beta.1".to_string()));
         assert_eq!(candidate.unwrap().id().len(), 32);
+    }
+
+    #[test]
+    fn accepts_all_three_http_date_layouts_for_retry_after() {
+        let expected = Time::parse_rfc3339("1994-11-06T08:49:37Z").unwrap();
+        for header in ["Sun, 06 Nov 1994 08:49:37 GMT", "Sunday, 06-Nov-94 08:49:37 GMT", "Sun Nov  6 08:49:37 1994"] {
+            assert_eq!(parse_http_time(header), Some(expected));
+        }
+        assert_eq!(parse_http_time("not a date"), None);
     }
 
     #[test]

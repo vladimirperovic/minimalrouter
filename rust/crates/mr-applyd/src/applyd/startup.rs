@@ -180,13 +180,13 @@ fn preflight_startup(cfg: &SystemConfig, candidates: &std::collections::BTreeMap
     if cfg.wan.enabled {
         run_fixed("/usr/sbin/pppd", &["dryrun", "file", &candidates["pppoe"]]).map_err(|e| wrapf("pppd", e))?;
     }
-    if cfg.wireguard.enabled {
-        if let Err(err) = preflight_wireguard(&candidates["wireguard-runtime"], DEFAULT_COMMAND_TIMEOUT) {
-            if cfg.system.management_access == "wireguard_only" {
-                return Err(wrapf("management WireGuard", err));
-            }
-            log::warn!("startup WireGuard server preflight degraded (LAN management remains available): {}", err);
+    if cfg.wireguard.enabled
+        && let Err(err) = preflight_wireguard(&candidates["wireguard-runtime"], DEFAULT_COMMAND_TIMEOUT)
+    {
+        if cfg.system.management_access == "wireguard_only" {
+            return Err(wrapf("management WireGuard", err));
         }
+        log::warn!("startup WireGuard server preflight degraded (LAN management remains available): {}", err);
     }
     Ok(())
 }
@@ -318,10 +318,10 @@ fn verify_startup_local(cfg: &SystemConfig) -> Result<()> {
         let iface = wireguard_client_interface_name(&cfg.wg_client);
         if let Err(err) = run_fixed("/usr/bin/wg", &["show", &iface]) {
             log::warn!("startup WireGuard client interface not available (non-fatal): {}", err);
-        } else if !cfg.wg_client.address.is_empty() {
-            if let Err(err) = run_fixed("/sbin/ip", &["-4", "addr", "show", "dev", &iface]) {
-                log::warn!("startup WireGuard client address unavailable (non-fatal): {}", err);
-            }
+        } else if !cfg.wg_client.address.is_empty()
+            && let Err(err) = run_fixed("/sbin/ip", &["-4", "addr", "show", "dev", &iface])
+        {
+            log::warn!("startup WireGuard client address unavailable (non-fatal): {}", err);
         }
     }
     for lan in cfg.firewall.extra_lans.iter() {

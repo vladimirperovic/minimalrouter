@@ -83,7 +83,7 @@ export function demoNetworkRequest(
       activity: {
         available: true,
         enabled: config.accounting?.enabled,
-        devices: leases
+        devices: !config.accounting?.enabled ? [] : leases
           .slice(0, 3)
           .map((lease, i) => ({
             address: lease.ip_address,

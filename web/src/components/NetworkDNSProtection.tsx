@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type ReactNode } from "react";
+import { useReadOnlySession } from "../lib/api";
 import type { DNSProtectionControl } from "../lib/useDNSProtection";
 import { dnsCategories, dnsTime, dnsClockZone, normalizedException, type DNSDevice } from "../lib/dnsProtection";
 import DNSDomainChecker from "./DNSDomainChecker";
@@ -98,12 +99,13 @@ function ExceptionsEditor({ control }: { control: DNSProtectionControl }) {
 }
 
 export default function NetworkDNSProtection({ control, devices, configRevision, enforcement }: { control: DNSProtectionControl; devices: DNSDevice[]; configRevision?: number; enforcement?: ReactNode }) {
+  const controls = useReadOnlySession() ? { ...control, busy: true } : control;
   return <div className="network-dns-protection">
-    <DNSOverview control={control}/>
+    <DNSOverview control={controls}/>
     {enforcement}
-    <OperationNotice control={control}/>
-    <CategoryChoices control={control}/>
-    <div className="dns-protection-columns"><DNSDomainChecker status={control.status} devices={devices} configRevision={configRevision} disabled={control.busy} refresh={control.refresh}/><ExceptionsEditor control={control}/></div>
-    <DNSListStatus control={control}/>
+    <OperationNotice control={controls}/>
+    <CategoryChoices control={controls}/>
+    <div className="dns-protection-columns"><DNSDomainChecker status={control.status} devices={devices} configRevision={configRevision} disabled={control.busy} refresh={control.refresh}/><ExceptionsEditor control={controls}/></div>
+    <DNSListStatus control={controls}/>
   </div>;
 }

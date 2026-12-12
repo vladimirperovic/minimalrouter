@@ -37,11 +37,42 @@ function seen(epoch: number) {
   return epoch > 0 ? new Date(epoch * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "—";
 }
 
+function RetentionControl({ days, disabled, onSave }: {
+  days: number; disabled: boolean; onSave: (days: number) => Promise<boolean>;
+}) {
+  const [custom, setCustom] = useState(false);
+  if (custom) return (
+    <form className="dns-activity-actions" onSubmit={async event => {
+      event.preventDefault();
+      const value = Number(new FormData(event.currentTarget).get("days"));
+      if (value === days || await onSave(value)) setCustom(false);
+    }}>
+      <label className="insights-period"><span>Days to keep</span>
+        <input type="number" name="days" defaultValue={days} required min="1" max="90" disabled={disabled} autoFocus />
+      </label>
+      <button type="submit" className="button primary small" disabled={disabled}>Save retention</button>
+      <button type="button" className="button secondary small" disabled={disabled} onClick={() => setCustom(false)}>Cancel</button>
+    </form>
+  );
+  const choices = retentionChoices.includes(days) ? retentionChoices : [...retentionChoices, days].sort((a, b) => a - b);
+  return (
+    <label className="insights-period"><span className="sr-only">Retention</span>
+      <select disabled={disabled} value={days} onChange={event => {
+        if (event.target.value === "custom") setCustom(true);
+        else void onSave(Number(event.target.value));
+      }}>
+        {choices.map(value => <option key={value} value={value}>Keep {value} {value === 1 ? "day" : "days"}</option>)}
+        <option value="custom">Custom (1–90 days)…</option>
+      </select>
+    </label>
+  );
+}
+
 export default function DNSActivityPanel({ busy }: Props) {
   const risk = useDNSRisk();
   const [settings, setSettings] = useState<Settings | null>(null);
   const [saving, setSaving] = useState(false);
-  const enabled = Boolean(settings?.enabled);
+  const enabled = Boolean(settings?.available && settings.enabled);
   const retention = settings?.retention_days || 30;
   const [period, setPeriod] = useState("today");
   const [device, setDevice] = useState("");
@@ -54,6 +85,22 @@ export default function DNSActivityPanel({ busy }: Props) {
   const [error, setError] = useState("");
   const [clearing, setClearing] = useState(false);
   const [notice, setNotice] = useState("");
+  const [recentUnavailable, setRecentUnavailable] = useState(false);
+  const [activityError, setActivityError] = useState("");
+  const [settingsError, setSettingsError] = useState("");
+  const editing = saving || clearing;
+  const locked = busy || editing || Boolean(settingsError);
+
+  const resetHistory = useCallback(() => {
+    setData(null);
+    setRecent(null);
+    setDeviceOptions([]);
+    setDevice("");
+    setSearch("");
+    setSearchQuery("");
+    setRecentUnavailable(false);
+    setActivityError("");
+  }, []);
 
   useEffect(() => {
     const timer = window.setTimeout(() => setSearchQuery(search), 250);
@@ -69,56 +116,83 @@ export default function DNSActivityPanel({ busy }: Props) {
 
   const load = useCallback(async (signal: AbortSignal) => {
     try {
-      const recentParams = new URLSearchParams({ limit: "100" });
-      if (device) recentParams.set("device", device);
-      const [summary, latest] = await Promise.all([
-        apiFetch(`/api/v1/dns-activity?${query}`, { signal }),
-        apiFetch(`/api/v1/dns-activity/recent?${recentParams}`, { signal }),
-      ]);
+      const summary = await apiFetch(`/api/v1/dns-activity?${query}`, { signal });
       if (!summary.ok) throw new Error(await responseError(summary, "DNS activity is unavailable"));
       const body = await summary.json() as DNSActivity;
-      if (!Array.isArray(body.sites) || !Array.isArray(body.points)) throw new Error("DNS activity is not available on this firmware");
+      if (!body?.available || !body.enabled) throw new Error("DNS activity is unavailable");
+      if (!Array.isArray(body.sites) || !Array.isArray(body.points) || !Array.isArray(body.devices)
+        || !Array.isArray(body.flagged) || !Number.isFinite(body.total_lookups) || !Number.isFinite(body.site_count)) {
+        throw new Error("DNS activity data is incomplete");
+      }
       if (signal.aborted) return;
       setData(body);
       if (!device) setDeviceOptions(body.devices);
-      setRecent(latest.ok ? await latest.json() as DNSRecentLookups : null);
-      setError("");
+      setActivityError("");
     } catch (e) {
       if (signal.aborted) return;
       setData(null);
-      setRecent(null);
-      setError(e instanceof Error ? e.message : "DNS activity is unavailable");
+      setActivityError(e instanceof Error ? e.message : "DNS activity is unavailable");
     }
   }, [query, device]);
-  useVisiblePolling(load, 60000, enabled, `${query}:${reload}`);
+  useVisiblePolling(load, 60000, enabled && !editing, `${query}:${reload}`);
+
+  const loadRecent = useCallback(async (signal: AbortSignal) => {
+    const params = new URLSearchParams({ limit: "25" });
+    if (device) params.set("device", device);
+    try {
+      const response = await apiFetch(`/api/v1/dns-activity/recent?${params}`, { signal });
+      const body = response.ok ? await response.json() as DNSRecentLookups : null;
+      if (signal.aborted) return;
+      if (!body?.available || !body.enabled || !Array.isArray(body.entries)) throw new Error("Recent lookups unavailable");
+      setRecent(body);
+      setRecentUnavailable(false);
+    } catch {
+      if (signal.aborted) return;
+      setRecent(null);
+      setRecentUnavailable(true);
+    }
+  }, [device]);
+  useVisiblePolling(loadRecent, 60000, enabled && !editing, String(reload));
 
   const loadSettings = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await apiFetch("/api/v1/dns-activity/settings", { signal });
       if (!response.ok) throw new Error(await responseError(response, "DNS activity settings are unavailable"));
       const body = await response.json() as Settings;
-      if (!signal.aborted) setSettings(body);
+      if (signal.aborted) return;
+      if (typeof body?.available !== "boolean" || typeof body.enabled !== "boolean" || !Number.isInteger(body.retention_days)) {
+        throw new Error("DNS activity settings are unavailable");
+      }
+      if (!body.available || !body.enabled) resetHistory();
+      setSettings(body);
+      setSettingsError("");
     } catch (e) {
-      if (!signal.aborted) setError(e instanceof Error ? e.message : "DNS activity settings are unavailable");
+      if (!signal.aborted) setSettingsError(e instanceof Error ? e.message : "DNS activity settings are unavailable");
     }
-  }, []);
-  useVisiblePolling(loadSettings, 60000);
+  }, [resetHistory]);
+  useVisiblePolling(loadSettings, 60000, !saving);
 
   const saveSettings = async (next: Settings, success: string) => {
     setSaving(true);
     try {
       const response = await apiFetch("/api/v1/dns-activity/settings", { method: "PUT", body: JSON.stringify({ enabled: next.enabled, retention_days: next.retention_days }) });
       if (!response.ok) throw new Error(await responseError(response, "DNS activity settings could not be saved"));
-      setSettings(await response.json() as Settings);
-      setData(null);
-      setRecent(null);
+      const saved = await response.json() as Settings;
+      if (!saved?.available || saved.enabled !== next.enabled || saved.retention_days !== next.retention_days) {
+        throw new Error("The router did not confirm these DNS activity settings.");
+      }
+      setSettings(saved);
+      if (!saved.enabled) resetHistory();
+      else { setData(null); setRecent(null); }
       setError("");
       setNotice(success);
       setReload(value => value + 1);
       risk.refresh();
+      return true;
     } catch (e) {
       setNotice("");
       setError(e instanceof Error ? e.message : "DNS activity settings could not be saved");
+      return false;
     } finally {
       setSaving(false);
     }
@@ -130,18 +204,20 @@ export default function DNSActivityPanel({ busy }: Props) {
   };
 
   const setRetention = async (days: number) => {
-    if (days < retention && !await confirmAction(`Keep only ${days} days? Older domain history is deleted within the hour.`, { title: "Shorten retention", confirmLabel: `Keep ${days} days`, danger: true })) return;
-    void saveSettings({ available: true, enabled, retention_days: days }, `DNS activity is kept for ${days} days.`);
+    const duration = `${days} ${days === 1 ? "day" : "days"}`;
+    if (days < retention && !await confirmAction(`Keep only ${duration}? Older domain history is deleted within the hour.`, { title: "Shorten retention", confirmLabel: `Keep ${duration}`, danger: true })) return false;
+    return saveSettings({ available: true, enabled, retention_days: days }, `DNS activity is kept for ${duration}.`);
   };
 
   const clearHistory = async () => {
     if (!await confirmAction("Delete all recorded DNS activity and risk alerts now? Recording continues if enabled; saved exceptions remain.", { title: "Delete DNS activity", confirmLabel: "Delete now", danger: true })) return;
     setClearing(true);
+    setNotice("");
     try {
       const response = await apiFetch("/api/v1/dns-activity/clear", { method: "POST" });
       if (!response.ok) throw new Error(await responseError(response, "DNS activity could not be deleted"));
-      setData(null);
-      setRecent(null);
+      resetHistory();
+      setNotice("DNS activity history deleted.");
       setError("");
       setReload(value => value + 1);
       risk.refresh();
@@ -161,7 +237,9 @@ export default function DNSActivityPanel({ busy }: Props) {
     const groups = new Map<string, DNSActivity["flagged"]>();
     for (const item of current?.flagged ?? []) {
       const key = item.category || "other";
-      groups.set(key, [...(groups.get(key) ?? []), item]);
+      const group = groups.get(key);
+      if (group) group.push(item);
+      else groups.set(key, [item]);
     }
     return [...groups.entries()].sort(([a], [b]) => (a === "adult" ? -1 : b === "adult" ? 1 : a.localeCompare(b)));
   }, [current]);
@@ -177,13 +255,13 @@ export default function DNSActivityPanel({ busy }: Props) {
             <h2>DNS activity</h2>
             <p className="section-copy">Review DNS lookups and risky domains across the network. Daily counts and matched risk domains are stored locally; raw individual lookups stay in memory. Device names are current labels for IP addresses, not proof of who made a request.</p>
           </div>
-          <span className={`classic-status-chip ${enabled ? "" : "is-off"}`}>Recording {enabled ? "On" : "Off"}</span>
+          <span className={`classic-status-chip ${enabled ? "" : "is-off"}`}>Recording {settingsError || settings?.available === false ? "Unavailable" : !settings ? "Checking" : enabled ? "On" : "Off"}</span>
         </div>
         <dl className="subpage-hero-facts">
-          <div><dt>Collection</dt><dd>{enabled ? error ? "Unavailable" : current?.collection?.state || "Checking" : "Disabled"}</dd><small>dnsmasq query log in RAM</small></div>
+          <div><dt>Collection</dt><dd>{settingsError || activityError || settings?.available === false ? "Unavailable" : enabled ? current?.collection?.state || "Checking" : settings ? "Disabled" : "Checking"}</dd><small>dnsmasq query log in RAM</small></div>
           <div><dt>Lookups</dt><dd>{current ? count(current.total_lookups) : "—"}</dd><small>{periods.find(([value]) => value === period)?.[1].toLowerCase()}</small></div>
           <div><dt>Sites</dt><dd>{current ? count(current.site_count) : "—"}</dd><small>grouped domains</small></div>
-          <div><dt>Retention</dt><dd>{retention} days</dd><small>counts saved every 5 minutes</small></div>
+          <div><dt>Retention</dt><dd>{settings?.available ? `${retention} ${retention === 1 ? "day" : "days"}` : "—"}</dd><small>counts saved every 5 minutes</small></div>
         </dl>
       </div>
 
@@ -194,14 +272,14 @@ export default function DNSActivityPanel({ busy }: Props) {
           <strong>Record domain lookups</strong>
           <p>Stores lookup counts and risk alerts. Turning it off deletes that history. Public category lists download while recording is on.</p>
         </div>
-        <label className="checkbox-row"><input checked={enabled} disabled={busy || saving || !settings?.available} onChange={(event) => toggle(event.target.checked)} type="checkbox" /><span>Record DNS activity</span></label>
+        <label className="checkbox-row"><input checked={enabled} disabled={locked || !settings?.available} onChange={(event) => toggle(event.target.checked)} type="checkbox" /><span>Record DNS activity</span></label>
       </article>
 
       {notice && <div className="dashboard-callout" role="status"><p>{notice}</p></div>}
       {settings && !settings.available && (
         <div className="dashboard-callout"><strong>DNS activity is unavailable.</strong><p>The local statistics store could not be opened, so nothing is recorded.</p></div>
       )}
-      {!enabled && error && <div className="dashboard-callout" role="alert"><p>{error}</p></div>}
+      {(settingsError || error) && <div className="dashboard-callout" role="alert"><p>{settingsError || error}</p></div>}
 
       {enabled && (
         <article className="service-inline-control">
@@ -210,12 +288,8 @@ export default function DNSActivityPanel({ busy }: Props) {
             <p>Older days are deleted automatically. Lookups from encrypted DNS in the browser, VPNs or mobile data never reach the router.</p>
           </div>
           <div className="dns-activity-actions">
-            <label className="insights-period"><span className="sr-only">Retention</span>
-              <select disabled={busy || saving} value={retention} onChange={(event) => setRetention(Number(event.target.value))}>
-                {retentionChoices.map((days) => <option key={days} value={days}>Keep {days} days</option>)}
-              </select>
-            </label>
-            <button className="button secondary small" disabled={busy || clearing} onClick={() => void clearHistory()} type="button">{clearing ? "Deleting…" : "Delete history"}</button>
+            <RetentionControl days={retention} onSave={setRetention} disabled={locked} />
+            <button className="button secondary small" disabled={locked} onClick={() => void clearHistory()} type="button">{clearing ? "Deleting…" : "Delete history"}</button>
           </div>
         </article>
       )}
@@ -227,7 +301,7 @@ export default function DNSActivityPanel({ busy }: Props) {
               <div><p className="insights-eyebrow">LOOKUPS OVER TIME</p><h3>{observed && current ? `${count(current.total_lookups)} lookups` : "DNS lookups, over time."}</h3></div>
               <div className="dns-activity-filters">
                 <label className="insights-period"><span className="sr-only">Device</span>
-                  <select aria-label="Device" value={device} onChange={(event) => { setDevice(event.target.value); setData(null); }}>
+                  <select aria-label="Device" value={device} onChange={(event) => { setDevice(event.target.value); setData(null); setRecent(null); setRecentUnavailable(false); }}>
                     <option value="">All devices</option>
                     {device && !deviceOptions.some((item) => item.address === device) && <option value={device}>{device}</option>}
                     {deviceOptions.map((item) => <option key={item.address} value={item.address}>{item.hostname ? `${item.hostname} (${item.address})` : item.address}</option>)}
@@ -240,7 +314,7 @@ export default function DNSActivityPanel({ busy }: Props) {
                 </label>
               </div>
             </header>
-            {error ? <p className="insights-empty" role="alert">{error}.</p>
+            {activityError ? <p className="insights-empty" role="alert">{activityError}.</p>
               : !current ? <p className="insights-empty">Loading DNS activity…</p>
               : !observed ? <p className="insights-empty">No lookups recorded for this period yet. The first counts appear within a few minutes of enabling recording.</p>
               : null}
@@ -294,7 +368,9 @@ export default function DNSActivityPanel({ busy }: Props) {
                       {entry.count > 1 && <small>×{entry.count}</small>}
                     </li>
                   ))}
-                  {(recent?.entries.length ?? 0) === 0 && <li className="insights-empty">No lookups since routerd started.</li>}
+                    {recentUnavailable && <li className="insights-empty" role="alert">Recent lookups are unavailable.</li>}
+                    {!recentUnavailable && !recent && <li className="insights-empty">Loading recent lookups…</li>}
+                    {recent?.entries.length === 0 && <li className="insights-empty">No lookups since routerd started.</li>}
                 </ul>
               </article>
             </div>

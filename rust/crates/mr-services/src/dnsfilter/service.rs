@@ -169,6 +169,7 @@ pub struct Check {
 }
 
 type Download = dyn Fn(&std::path::Path, &Source, &Catalog, Option<&(dyn Fn() -> bool + Send + Sync)>) -> Result<Catalog> + Send + Sync;
+type OperationObserver = dyn Fn(&Operation) + Send;
 
 struct State {
     busy: bool,
@@ -177,7 +178,7 @@ struct State {
     closed: bool,
     generation: u64,
     operations: Vec<Operation>,
-    observer: Option<Box<dyn Fn(&Operation) + Send>>,
+    observer: Option<Box<OperationObserver>>,
 }
 
 pub struct Service {
@@ -289,7 +290,7 @@ impl Service {
 
     /// Records requests and terminal outcomes; the callback runs with the
     /// service locked and must not call Service methods.
-    pub fn set_observer(&self, observer: Box<dyn Fn(&Operation) + Send>) {
+    pub fn set_observer(&self, observer: Box<OperationObserver>) {
         self.state().observer = Some(observer);
     }
 
@@ -387,8 +388,10 @@ impl Service {
             status.sources_status.push(meta);
         }
         let mut st = self.state();
-        self.reconcile_operation(&mut st, &state);
         status.updating = st.busy || generation != st.generation;
+        if !status.updating {
+            self.reconcile_operation(&mut st, &state);
+        }
         status.error = st.last_error.clone();
         if let Some(op) = st.operations.first() {
             status.operation = Some(op.clone());
@@ -428,7 +431,7 @@ impl Service {
             return Err(errorf!("DNS filter revision exhausted"));
         }
         let next = policy.clone();
-        let op = new_operation(&next, refresh, actor);
+        let op = new_operation(&next, refresh, actor)?;
         let (old_operations, old_attempt) = (st.operations.clone(), st.last_attempt);
         st.operations.insert(0, op.clone());
         st.operations.truncate(OPERATION_RETENTION);
@@ -438,15 +441,10 @@ impl Service {
             st.last_attempt = old_attempt;
             return Err(errorf!("DNS operation could not be recorded; no change started"));
         }
-        if let Some(observer) = &st.observer {
-            observer(&op);
-        }
-        st.busy = true;
-        st.generation += 1;
-        st.last_error.clear();
-        drop(st);
+        // Hold the state lock until registration so close() cannot drain
+        // the worker list and close the journal between acceptance and spawn.
         let this = self.clone();
-        let handle = std::thread::spawn(move || {
+        let handle = std::thread::Builder::new().name("dns-update".into()).spawn(move || {
             let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.apply(&next, refresh)))
                 .unwrap_or_else(|_| Err(errorf!("DNS worker panicked; outcome unconfirmed; verify the applied policy")));
             let mut st = this.state();
@@ -494,6 +492,21 @@ impl Service {
                 observer(&st.operations[0]);
             }
         });
+        let handle = match handle {
+            Ok(handle) => handle,
+            Err(e) => {
+                st.operations = old_operations;
+                st.last_attempt = old_attempt;
+                self.save_journal(&st)?;
+                return Err(errorf!("DNS worker could not start: {}", e));
+            }
+        };
+        st.busy = true;
+        st.generation += 1;
+        st.last_error.clear();
+        if let Some(observer) = &st.observer {
+            observer(&op);
+        }
         let mut workers = self.workers.lock().unwrap_or_else(|e| e.into_inner());
         let mut i = 0;
         while i < workers.len() {
@@ -605,10 +618,10 @@ impl Service {
     }
 }
 
-fn new_operation(policy: &Policy, refresh: bool, actor: &str) -> Operation {
+fn new_operation(policy: &Policy, refresh: bool, actor: &str) -> Result<Operation> {
     let now = now_utc();
-    Operation {
-        id: crate::auth::generate_random_hex(16).unwrap_or_default(),
+    Ok(Operation {
+        id: crate::auth::generate_random_hex(16)?,
         kind: if refresh { "refresh" } else { "policy" }.into(),
         state: "running".into(),
         phase: "queued".into(),
@@ -619,17 +632,19 @@ fn new_operation(policy: &Policy, refresh: bool, actor: &str) -> Operation {
         started_at: now,
         updated_at: now,
         ..Default::default()
-    }
+    })
 }
 
 /// Hourly status check that starts an automatic refresh when lists are due.
 fn run(service: std::sync::Weak<Service>) {
     loop {
         let Some(this) = service.upgrade() else { return };
-        if let Ok(status) = this.status(Instant::now() + Duration::from_secs(5)) {
-            if status.next_refresh_at > 0 && status.next_refresh_at <= Time::now().unix() && !status.updating {
-                let _ = this.start(&status.applied.policy, true);
-            }
+        if let Ok(status) = this.status(Instant::now() + Duration::from_secs(5))
+            && status.next_refresh_at > 0
+            && status.next_refresh_at <= Time::now().unix()
+            && !status.updating
+        {
+            let _ = this.start(&status.applied.policy, true);
         }
         let st = this.state();
         if st.closed {
@@ -685,6 +700,24 @@ mod regression_tests {
         drop(index);
         service.close();
         drop(service);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn shutdown_waits_for_an_accepted_operation_and_persists_its_outcome() {
+        let dir = std::env::temp_dir().join(format!("mr-dns-close-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let open = || Service::open(dir.to_str().unwrap(), Arc::new(TestHelper { panic_next: AtomicBool::new(false) }), None).unwrap();
+        let service = open();
+        let accepted = service.start_operation(&default_policy(), false, "test").unwrap();
+        assert!(!accepted.id.is_empty());
+        service.close();
+        assert!(service.start_operation(&default_policy(), false, "test").is_err());
+        assert!(service.workers.lock().unwrap().is_empty());
+        let reopened = open();
+        let history = reopened.history();
+        assert_eq!(history[0].id, accepted.id);
+        assert_eq!(history[0].state, "completed");
+        reopened.close();
         std::fs::remove_dir_all(dir).unwrap();
     }
 

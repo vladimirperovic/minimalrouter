@@ -57,12 +57,29 @@ pub fn list_interfaces(sys_class_net: &str) -> std::io::Result<Vec<Interface>> {
 
 /// Returns usable interfaces and a deterministic WAN/LAN recommendation.
 pub fn discover() -> Result<RoleRecommendation, String> {
+    require_pair(inventory()?)
+}
+
+/// Status readers can still inspect the remaining port after a link or NIC
+/// disappears. Setup and recovery use `discover` and require a distinct pair.
+pub fn inventory() -> Result<RoleRecommendation, String> {
     let interfaces = list_interfaces("/sys/class/net").map_err(|e| format!("list network interfaces: {}", e))?;
-    discover_from("/sys/class/net", "/proc/net/route", &interfaces)
+    inventory_from("/sys/class/net", "/proc/net/route", &interfaces)
 }
 
 /// Exposed for deterministic tests and recovery environments.
 pub fn discover_from(sys_class_net: &str, route_file: &str, interfaces: &[Interface]) -> Result<RoleRecommendation, String> {
+    require_pair(inventory_from(sys_class_net, route_file, interfaces)?)
+}
+
+fn require_pair(result: RoleRecommendation) -> Result<RoleRecommendation, String> {
+    if result.interfaces.len() < 2 {
+        return Err("at least two usable network interfaces are required".into());
+    }
+    Ok(result)
+}
+
+fn inventory_from(sys_class_net: &str, route_file: &str, interfaces: &[Interface]) -> Result<RoleRecommendation, String> {
     let default_routes = read_default_routes(route_file);
     let mut items: Vec<InterfaceInfo> = Vec::with_capacity(interfaces.len());
     for iface in interfaces {
@@ -70,25 +87,27 @@ pub fn discover_from(sys_class_net: &str, route_file: &str, interfaces: &[Interf
             continue;
         }
         let carrier_path = Path::new(sys_class_net).join(&iface.name).join("carrier");
+        let carrier = fs::read_to_string(carrier_path).ok();
+        let carrier = carrier.as_deref().map(str::trim);
         let mut item = InterfaceInfo {
             name: iface.name.clone(),
             mac_address: if iface.hardware_addr.is_empty() { String::new() } else { net::mac_string(&iface.hardware_addr) },
             up: iface.up,
-            carrier: read_bool(&carrier_path),
-            carrier_known: false,
+            carrier: carrier == Some("1"),
+            carrier_known: matches!(carrier, Some("0" | "1")),
             physical: physical_interface(sys_class_net, &iface.name),
             default_route: default_routes.contains(&iface.name),
             score: 0,
         };
-        if let Ok(raw) = fs::read_to_string(&carrier_path) {
-            let raw = raw.trim();
-            item.carrier_known = raw == "0" || raw == "1";
-        }
         item.score = score(&item);
         items.push(item);
     }
     if items.len() < 2 {
-        return Err("at least two usable network interfaces are required".into());
+        return Ok(RoleRecommendation {
+            interfaces: items.into(),
+            warnings: vec!["Fewer than two usable interfaces. WAN and LAN roles cannot be recommended.".into()].into(),
+            ..Default::default()
+        });
     }
 
     items.sort_by(|a, b| b.score.cmp(&a.score).then_with(|| a.name.cmp(&b.name)));
@@ -160,10 +179,6 @@ fn physical_interface(sys_class_net: &str, name: &str) -> bool {
     fs::symlink_metadata(&path).map(|m| m.file_type().is_symlink()).unwrap_or(false)
 }
 
-fn read_bool(path: &Path) -> bool {
-    fs::read_to_string(path).ok().and_then(|s| s.trim().parse::<i64>().ok()) == Some(1)
-}
-
 fn read_default_routes(path: &str) -> std::collections::HashSet<String> {
     let mut result = std::collections::HashSet::new();
     let Ok(data) = fs::read_to_string(path) else {
@@ -184,4 +199,22 @@ fn read_default_routes(path: &str) -> std::collections::HashSet<String> {
 
 fn physical_by_name(items: &[InterfaceInfo], name: &str) -> bool {
     items.iter().find(|item| item.name == name).is_some_and(|item| item.physical)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn incomplete_inventory_is_visible_but_cannot_drive_setup() {
+        let ports = [Interface { name: "eth0".into(), hardware_addr: Vec::new(), up: true }];
+        for listed in [&ports[..0], &ports[..]] {
+            let result = inventory_from("/nonexistent/net", "/nonexistent/route", listed).unwrap();
+            assert_eq!(result.interfaces.len(), listed.len());
+            assert!(!result.warnings.is_empty());
+            assert!(result.wan.is_empty() && result.lan.is_empty());
+            assert!(result.interfaces.iter().all(|p| !p.carrier_known && !p.carrier));
+            assert!(discover_from("/nonexistent/net", "/nonexistent/route", listed).is_err());
+        }
+    }
 }

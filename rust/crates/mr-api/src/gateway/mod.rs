@@ -306,13 +306,13 @@ pub fn parse_ping_output(target: &str, output: &str) -> Result<TargetResult> {
 
 /// iproute2's one-line PPP address: `inet 203.0.113.10 peer 198.51.100.1/32`.
 pub fn parse_peer_output(output: &str) -> (String, String) {
-    let fields: Vec<&str> = output.trim().split_whitespace().collect();
+    let fields: Vec<&str> = output.split_whitespace().collect();
     let (mut local, mut peer) = (String::new(), String::new());
     for (i, field) in fields.iter().enumerate() {
-        let next = fields.get(i + 1).map(|v| v.split('/').next().unwrap_or("").to_string());
+        let next = || fields.get(i + 1).map(|v| v.split('/').next().unwrap_or("").to_string());
         match *field {
-            "inet" => local = next.unwrap_or(local),
-            "peer" => peer = next.unwrap_or(peer),
+            "inet" => local = next().unwrap_or(local),
+            "peer" => peer = next().unwrap_or(peer),
             _ => {}
         }
     }

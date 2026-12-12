@@ -564,7 +564,7 @@ impl Server {
         if engine.recovery_required {
             return Err(BLOCK_RECOVERY_REQUIRED);
         }
-        if engine.applying || self.engine.get_pending_transaction().is_some() {
+        if engine.applying || self.engine.has_pending_transaction() {
             return Err(BLOCK_CONFIGURATION_BUSY);
         }
         if available_update_bytes().is_ok_and(|free| free < UPDATE_FREE_SPACE_BYTES) {
@@ -836,10 +836,10 @@ impl Server {
         let mut snapshot = self.update_snapshot();
         snapshot.last_success_at = now;
         snapshot.candidate = None;
-        if let Err(reason) = self.assess_update_capability(&state, &snapshot, operation.as_ref(), now) {
-            if reason != BLOCK_NO_CANDIDATE {
-                return write_json(409, &json!({"error": "This appliance cannot install an update right now.", "blocked_reason": reason}));
-            }
+        if let Err(reason) = self.assess_update_capability(&state, &snapshot, operation.as_ref(), now)
+            && reason != BLOCK_NO_CANDIDATE
+        {
+            return write_json(409, &json!({"error": "This appliance cannot install an update right now.", "blocked_reason": reason}));
         }
         let current = state.as_ref().map(current_appliance_version).unwrap_or_default();
         extend_upload_read_deadline(r, FIRMWARE_UPLOAD_READ_TIMEOUT);
@@ -953,6 +953,27 @@ fn tempdir_in(dir: &str, pattern: &str) -> std::io::Result<TempDir> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interrupted_pre_activation_operations_fail_once_and_allow_a_new_attempt() {
+        let path = std::env::temp_dir().join(format!("mr-interrupted-{}-{}.json", std::process::id(), Time::now().unix_nano()));
+        let open = || UpdateOperationStore::new(path.to_str().unwrap());
+        let now = Time::from_unix(1_800_000_000, 0);
+        for state in [UpdateState::Queued, UpdateState::Downloading, UpdateState::Verifying, UpdateState::Staging] {
+            let id = format!("upd-{state:?}");
+            let op = UpdateOperation { id: id.clone(), idempotency_key: id, started_at: now, ..Default::default() };
+            let store = open();
+            store.begin(op.clone()).unwrap();
+            store.advance(&op.id, state, now).unwrap();
+            drop(store);
+            let recovered = open().recover_interrupted(now).unwrap().unwrap();
+            assert_eq!(recovered.state, UpdateState::Failed);
+            assert_eq!(recovered.error_code, "interrupted");
+            assert!(open().recover_interrupted(now).unwrap().is_none());
+            assert_eq!(open().begin(op).unwrap(), recovered);
+        }
+        std::fs::remove_file(path).unwrap();
+    }
 
     #[test]
     fn operation_store_is_idempotent_and_recovers_interruptions() {

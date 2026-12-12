@@ -48,9 +48,11 @@ Done:
   it. Without `perf-literal` the diagnostics redaction patterns ran about 170
   times slower on a 2 MB blob (387 ms against 2 ms). Every pattern was
   compiled with the reduced feature set.
-- `time` stays in `mr-config` only: `tlsutil.rs` calls `::time::OffsetDateTime`
-  for `rcgen`. `chrono` stays because `goish::time` needs the local time zone,
-  which `time` does not give reliably in a multi-threaded Unix process.
+- TLS, `goish::time` and device access schedules share the `time` crate.
+  `Time::now()` captures the system's local offset and a monotonic reading.
+  UTC accounting, Go-compatible timestamps and HTTP dates have separate
+  format tests. The Linux test for local time runs with a fixed `TZ` in a
+  child process so the other tests keep their original timezone.
 - Fixed `goish::json::List`: it derived `Hash` next to a hand-written
   `PartialEq`, so two equal lists could hash differently (`clippy`
   `derived_hash_with_manual_eq`, deny by default). Nothing used `List` as a

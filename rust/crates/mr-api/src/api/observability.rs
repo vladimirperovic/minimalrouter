@@ -106,10 +106,9 @@ impl Server {
             packets: Option<u64>,
             last_increase_observed_at: Option<Time>,
         }
-        let cfg = self.engine.get_current_config();
+        let (cfg, pending) = self.engine.config_with_pending();
         let (runtime, observation) = self.firewall_runtime(cfg.revision);
-        let pending =
-            self.engine.get_pending_transaction().map(|tx| json!({"id": tx.id, "state": tx.current_state, "confirmation_deadline": tx.confirmation_deadline}));
+        let pending = pending.map(|tx| json!({"id": tx.id, "state": tx.current_state, "confirmation_deadline": tx.confirmation_deadline}));
         let rules: Vec<RuleStatus> = cfg
             .firewall
             .custom_rules
@@ -149,7 +148,7 @@ impl Server {
             protocol: query.get("protocol"),
             port,
         };
-        match crate::services::explain_firewall_flow(&self.engine.get_current_config(), &flow) {
+        match crate::services::explain_firewall_flow(&self.engine.config_snapshot(), &flow) {
             Ok(result) => write_json(200, &result),
             Err((_, err)) => Response::error(&err.to_string(), 400),
         }
@@ -160,7 +159,7 @@ impl Server {
     }
 
     pub(crate) fn handle_get_accounting(&self, r: &mut Request<'_>) -> Response {
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
         let mut snapshot = crate::accounting::Snapshot { enabled: cfg.accounting.enabled, updated_at: Time::now_utc(), ..Default::default() };
         let Some(store) = self.subsystems().accounting.clone() else { return write_json(200, &snapshot) };
         snapshot.available = true;
@@ -201,7 +200,7 @@ impl Server {
             Ok(range) => range,
             Err(err) => return Response::error(&err.to_string(), 400),
         };
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
         let store = self.subsystems().accounting.clone();
         let mut result = crate::accounting::Insights {
             available: store.is_some(),
@@ -243,7 +242,7 @@ impl Server {
     }
 
     pub(crate) fn health_snapshot(&self) -> health::Snapshot {
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
         let runtime = runtime_snapshot(&cfg.wan.interface, cfg.runtime_lan_interface(), &appliance_data_dir());
         let facts = health::inspect_runtime_facts(&cfg);
         let monitor = self.subsystems().gateway.clone();
@@ -288,7 +287,8 @@ impl Server {
     /// Called after TLS initialization and listener binding: registering
     /// routes alone is not evidence of management readiness.
     pub fn start_startup_capture(&self, stop: crate::shutdown::Shutdown) {
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
+        let (wan_enabled, wg_interface, wg_enabled) = (cfg.wan.enabled, cfg.wireguard.interface.clone(), cfg.wireguard.enabled);
         let recorder = match crate::startup::Recorder::new(&appliance_data_dir()) {
             Ok(recorder) => recorder,
             Err(err) => {
@@ -298,7 +298,7 @@ impl Server {
         };
         recorder.event("reconcile", "Canonical configuration reconciled");
         recorder.ready("management");
-        std::thread::spawn(move || recorder.run(&stop, cfg.wan.enabled, &cfg.wireguard.interface, cfg.wireguard.enabled));
+        std::thread::spawn(move || recorder.run(&stop, wan_enabled, &wg_interface, wg_enabled));
     }
 
     pub(crate) fn handle_startup_boots(&self, _r: &mut Request<'_>) -> Response {

@@ -108,10 +108,10 @@ impl AuditQuery {
         if self.search.len() > 256 || self.actor.len() > 255 || self.event_type.len() > 96 {
             return Err(errorf!("audit filter is too long"));
         }
-        if let (Some(since), Some(until)) = (&self.since, &self.until) {
-            if since.after(until) {
-                return Err(errorf!("since must be before until"));
-            }
+        if let (Some(since), Some(until)) = (&self.since, &self.until)
+            && since.after(until)
+        {
+            return Err(errorf!("since must be before until"));
         }
         if !self.cursor.is_empty() {
             decode_audit_cursor(&self.cursor)?;

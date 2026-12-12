@@ -1,6 +1,6 @@
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { RouterConfig, StaticLease } from "../api-types";
-import { apiFetch, responseError } from "../lib/api";
+import { useReadOnlySession, apiFetch, responseError } from "../lib/api";
 import { previewAndApplyConfig, readConfiguration } from "../lib/configuration";
 import {
   assertUnchanged,
@@ -43,6 +43,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
   const [page, setPage] = useState(0);
   const [edit, setEdit] = useState<Edit | null>(null);
   const [busy, setBusy] = useState("");
+  const locked = useReadOnlySession() || Boolean(busy);
   const [pauseMenu, setPauseMenu] = useState("");
   const epoch = useRef(0);
   const poll = useCallback(async (signal: AbortSignal) => {
@@ -243,7 +244,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
         </div>
         <button
           className="button primary"
-          disabled={Boolean(busy)}
+          disabled={locked}
           onClick={e => openEditor(e.currentTarget, {})}
           type="button"
         >
@@ -301,6 +302,11 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
             (inventory
               ? "Lease observation is unavailable or incomplete. Counts do not represent the full network."
               : "Loading device inventory…")}
+        </p>
+      )}
+      {inventory?.activity.truncated && (
+        <p className="net-notice is-warning" role="status">
+          Recent traffic is shown for the {inventory.activity.devices.length} most recently active devices. Other devices may be missing from this list.
         </p>
       )}
       {!pausesAvailable && (
@@ -387,7 +393,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                 {row.mac && !row.conflict && (
                   <button
                     className="button secondary small"
-                    disabled={Boolean(busy)}
+                    disabled={locked}
                     onClick={() => void action(row, "wake")}
                     type="button"
                   >
@@ -398,7 +404,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                   <>
                     <button
                       className="button secondary small"
-                      disabled={Boolean(busy)}
+                      disabled={locked}
                       onClick={e => openEditor(e.currentTarget, { original: row.reservation })}
                       type="button"
                     >
@@ -406,7 +412,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                     </button>
                     <button
                       className="button secondary small danger"
-                      disabled={Boolean(busy)}
+                      disabled={locked}
                       onClick={() => void remove(row.reservation!)}
                       type="button"
                     >
@@ -417,7 +423,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                   row.mac && (
                     <button
                       className="button secondary small"
-                      disabled={Boolean(busy)}
+                      disabled={locked}
                       aria-label={`Reserve an IP address for ${row.name}`}
                       onClick={e =>
                         openEditor(e.currentTarget, {
@@ -437,7 +443,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                 {pause ? (
                   <button
                     className="button secondary small"
-                    disabled={Boolean(busy) || !pausesAvailable}
+                    disabled={locked || !pausesAvailable}
                     onClick={() => void action(row, "resume")}
                     type="button"
                   >
@@ -448,7 +454,7 @@ export default function NetworkDevices({ config }: { config: RouterConfig }) {
                     <button
                       className="button secondary small"
                       disabled={
-                        Boolean(busy) ||
+                        locked ||
                         observationUnknown ||
                         !pausesAvailable ||
                         row.conflict ||

@@ -129,19 +129,18 @@ impl SystemConfig {
             // wg1 is a private site-to-site tunnel: AllowedIPs are constrained
             // to RFC1918 so control-plane egress can never be captured.
             for (i, entry) in c.wg_client.allowed_ips.iter().enumerate() {
-                if let Some((_, remote)) = net::parse_cidr(entry.trim()) {
-                    if remote.ip.to4().is_some() && !is_private_site_network(&remote) {
-                        errs.add(
-                            format!("wg_client.allowed_ips[{}]", i),
-                            "must be contained in an RFC1918 private site network (10/8, 172.16/12, or 192.168/16)",
-                        );
-                    }
+                if let Some((_, remote)) = net::parse_cidr(entry.trim())
+                    && remote.ip.to4().is_some()
+                    && !is_private_site_network(&remote)
+                {
+                    errs.add(format!("wg_client.allowed_ips[{}]", i), "must be contained in an RFC1918 private site network (10/8, 172.16/12, or 192.168/16)");
                 }
             }
-            if let Ok((host, _)) = net::split_host_port(&c.wg_client.endpoint) {
-                if net::parse_ip(&host).is_none() && !valid_dns_name_strict(&host) {
-                    errs.add("wg_client.endpoint", "hostname must contain valid DNS labels");
-                }
+            if let Ok((host, _)) = net::split_host_port(&c.wg_client.endpoint)
+                && net::parse_ip(&host).is_none()
+                && !valid_dns_name_strict(&host)
+            {
+                errs.add("wg_client.endpoint", "hostname must contain valid DNS labels");
             }
         }
 

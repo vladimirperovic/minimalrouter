@@ -30,7 +30,12 @@ CTX = ssl._create_unverified_context()
 
 # Paths that would cut off the lab, change credentials or leave the machine.
 SKIP_FIELDS = ("lan", "trusted_networks", "wifi", "wg_client")
-SKIP_ENDPOINTS = re.compile(r"firmware|update|reboot|factory|restore|password|totp|logout|login|import|backup|recovery|shutdown|snapshots|transactions")
+# Keep automatic discovery away from service actions, device access, probe
+# targets, live diagnostics and key generation when the API reference grows.
+SKIP_ENDPOINTS = re.compile(
+    r"firmware|update|reboot|factory|restore|password|totp|logout|login|import|backup|recovery|shutdown|snapshots|transactions"
+    r"|^/(?:devices/|system/actions/|gateway/(?:settings|diagnose)$|wireguard/client/keys$)"
+)
 
 HOSTILE = [
     None, "", " ", "A", "A" * 255, "A" * 4096, "A" * 70000, -1, 0, 1, 65535, 65536, 2**31, 2**63, -(2**63), 1e308, 1e-308,

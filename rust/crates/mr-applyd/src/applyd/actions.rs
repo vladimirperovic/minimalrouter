@@ -12,7 +12,7 @@ use crate::apply::{
     ACTION_CONFLICT, ACTION_FAILED, ACTION_INVALID, ACTION_RECOVERY_REQUIRED, ACTION_UNAVAILABLE, ActionError, ApplyRequest, ApplyResponse,
     DEVICE_ACTION_PAUSE, DEVICE_ACTION_RESUME, DEVICE_ACTION_STATUS, DevicePause, FirewallCounters, MAX_DEVICE_PAUSES, MAX_SERVICE_ACTION_RESPONSE_BYTES,
     SERVICE_ACTION_DNS_DHCP_RESTART, SERVICE_ACTION_WAN_RECONNECT, SERVICE_ACTION_WIREGUARD_RESTART, ServiceActionRequest, ServiceActionResponse, TunnelStatus,
-    parse_firewall_counters,
+    parse_firewall_counters, validate_pause_ip_for_config,
 };
 use crate::config::SystemConfig;
 use crate::errorf;
@@ -116,22 +116,6 @@ pub(crate) fn handle_service_action(guarded: &mut Guarded, request: &ServiceActi
             service_action_failure(&err)
         }
     }
-}
-
-pub(crate) fn validate_pause_ip_for_config(value: &str, cfg: &SystemConfig) -> Result<String> {
-    let Some(ip) = net::parse_ip(value.trim()).and_then(|ip| ip.to4()) else {
-        return Err(pause_error(ACTION_INVALID, "device address must be IPv4"));
-    };
-    let Some((_, lan)) = net::parse_cidr(&cfg.lan.cidr).filter(|(_, n)| n.ip.to4().is_some()) else {
-        return Err(pause_error(ACTION_UNAVAILABLE, "trusted LAN range is unavailable"));
-    };
-    if !lan.contains(&ip) {
-        return Err(pause_error(ACTION_INVALID, "device address is outside the trusted LAN"));
-    }
-    if net::parse_ip(&cfg.lan.ip_address).is_some_and(|gw| ip.equal(&gw)) {
-        return Err(pause_error(ACTION_INVALID, "router LAN address cannot be paused"));
-    }
-    Ok(ip.to_string())
 }
 
 /// Pauses always hold the last committed set; Pending is an undo intent.
@@ -266,7 +250,7 @@ fn device_change(guarded: &mut Guarded, value: &str, seconds: i64, resume: bool)
         return Err(pause_error(ACTION_INVALID, "unsupported pause duration"));
     }
     let cfg = load_last_good().map_err(|_| pause_error(ACTION_UNAVAILABLE, "trusted last-good configuration unavailable"))?;
-    let ip = validate_pause_ip_for_config(value, &cfg)?;
+    let ip = validate_pause_ip_for_config(value, &cfg, !resume)?;
     let previous = devices_reconcile(guarded)?;
     let mut next: Vec<DevicePause> = previous.iter().filter(|p| p.ip != ip).cloned().collect();
     if !resume {
@@ -318,7 +302,7 @@ pub(crate) fn render_device_pause_firewall(cfg: &SystemConfig, pauses: &[DeviceP
     let mut elements = Vec::new();
     let mut seen = std::collections::HashSet::new();
     for pause in pauses {
-        let mut ip = validate_pause_ip_for_config(&pause.ip, cfg)?;
+        let mut ip = validate_pause_ip_for_config(&pause.ip, cfg, false)?;
         if pause.until_unix < 0 || !seen.insert(ip.clone()) {
             return Err(errorf!("invalid pause expiry or duplicate address"));
         }
@@ -435,6 +419,23 @@ pub(crate) fn wg_handshake_fresh(dump: &str, keepalive: i64, not_before: Option<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pause_targets_must_be_hosts_in_the_actual_subnet() {
+        let mut cfg = crate::config::default_config();
+        cfg.lan.cidr = "192.168.1.1/23".into();
+        for ip in ["192.168.0.0", "192.168.1.255"] {
+            assert!(validate_pause_ip_for_config(ip, &cfg, true).is_err());
+            assert_eq!(validate_pause_ip_for_config(ip, &cfg, false).unwrap(), ip);
+        }
+        for ip in ["192.168.0.255", "192.168.1.0"] {
+            assert_eq!(validate_pause_ip_for_config(ip, &cfg, true).unwrap(), ip);
+        }
+        for ip in ["192.168.1.1", "192.168.2.1"] {
+            assert!(validate_pause_ip_for_config(ip, &cfg, true).is_err());
+            assert!(validate_pause_ip_for_config(ip, &cfg, false).is_err());
+        }
+    }
 
     #[test]
     fn pause_firewall_renders_timeouts_and_rejects_router_address() {

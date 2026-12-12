@@ -133,7 +133,6 @@ fn tunnel_port_forwards_and_the_exemption_share_one_prerouting_chain() {
         internal_ip: "192.168.1.7".into(),
         internal_port: 80,
         enabled: true,
-        ..Default::default()
     }]);
     cfg.adguard.exempt_devices = List::from(vec![exempt(LAPTOP_IP, "Laptop")]);
     let text = nft(&cfg);

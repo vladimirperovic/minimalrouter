@@ -23,7 +23,13 @@ async function router(page: Page, options: { auditFailed?: boolean; logoutFailed
     else if (path === "/api/v1/config/preview") body = { changes: ["Synthetic test change"], risk: "medium", requires_confirmation: false };
     else if (path === "/api/v1/config") {
       if (request.method() === "PUT") { Object.assign(config, request.postDataJSON()); config.revision++; body = { id: "test", state: "Committed" }; }
-      else body = { ...config, wireguard: { ...config.wireguard, private_key: "[REDACTED]" } };
+      else {
+        body = structuredClone(config);
+        for (const [section, key] of [["wireguard", "private_key"], ["squid_proxy", "password"], ["cloudflare", "api_token"], ["wifi", "passphrase"], ["wg_client", "private_key"]]) {
+          if (body[section]) body[section][key] = "[REDACTED]";
+        }
+        if (body.wg_client?.preshared_key) body.wg_client.preshared_key = "[REDACTED]";
+      }
     } else if (path === "/api/v1/system") body = { ...SYSTEM, runtime: { ...SYSTEM.runtime, qos: options.qos } };
     else if (path === "/api/v1/health") body = HEALTH;
     else if (path === "/api/v1/gateway/summary") body = GW_SUMMARY;
@@ -37,6 +43,290 @@ async function router(page: Page, options: { auditFailed?: boolean; logoutFailed
   });
   return { config, writes, wgPreview, firmware, previews: () => previews, documents: () => documents };
 }
+
+test("read-only sign-in survives reload, keeps inspection available and ends at logout", async ({ page }) => {
+  const r = await router(page);
+  Object.assign(r.config.wireguard, { peers: [{ id: "desk", name: "Desk", enabled: true, public_key: "A".repeat(43) + "=" }] });
+  let signedIn = false;
+  let readOnly = false;
+  await page.route("**/api/v1/setup/status", route => route.fulfill({ json: { is_configured: true } }));
+  await page.route("**/api/v1/auth/session", route => route.fulfill(signedIn
+    ? { json: { csrf_token: "session", authenticated: true, read_only: readOnly } }
+    : { status: 401, json: {} }));
+  await page.route("**/api/v1/auth/login", route => {
+    signedIn = true;
+    readOnly = route.request().postDataJSON().read_only === true;
+    return route.fulfill({ json: { csrf_token: "session", success: true, read_only: readOnly } });
+  });
+  await page.route("**/api/v1/auth/logout", route => { signedIn = false; return route.fulfill({ json: {} }); });
+  await page.goto("/#squid");
+  const login = page.getByRole("button", { name: "Sign in", exact: true });
+  const mode = page.getByLabel("Read-only session");
+  await expect(mode).not.toBeChecked();
+  await mode.check();
+  await page.getByLabel("Password").fill("example-password");
+  await login.click();
+  const banner = page.getByText(/Read-only session\. Sign out/);
+  await expect(banner).toBeVisible();
+  expect(readOnly).toBe(true);
+  await expect(page.getByRole("button", { name: "Add restriction" })).toBeDisabled();
+  await page.reload();
+  await expect(banner).toBeVisible();
+  await page.goto("/#network");
+  await expect(page.getByRole("button", { name: "Add reservation", exact: true })).toBeDisabled();
+  await page.goto("/#wireguard");
+  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeDisabled();
+  await page.getByRole("button", { name: "More info" }).click();
+  await page.getByRole("button", { name: "Close device details" }).click();
+  await page.getByTitle("Account", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Change password" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(mode).not.toBeChecked();
+  await page.getByLabel("Password").fill("example-password");
+  await login.click();
+  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeEnabled();
+  await expect(banner).toHaveCount(0);
+  expect(readOnly).toBe(false);
+  expect(r.writes).toEqual([]);
+});
+
+test("read-only sign-in ends an unexpected administrator session on older firmware", async ({ page }) => {
+  const r = await router(page);
+  await page.route("**/api/v1/setup/status", route => route.fulfill({ json: { is_configured: true } }));
+  await page.route("**/api/v1/auth/session", route => route.fulfill({ status: 401, json: {} }));
+  await page.route("**/api/v1/auth/login", route => route.fulfill({ json: { csrf_token: "session", success: true } }));
+  await page.goto("/");
+  await page.getByLabel("Read-only session").check();
+  await page.getByLabel("Password").fill("example-password");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("alert")).toContainText("did not confirm a read-only session");
+  await expect(page.locator(".dashboard-app")).toHaveCount(0);
+  expect(r.writes.map(write => write.path)).toEqual(["/api/v1/auth/logout"]);
+});
+
+test("Squid client restrictions use LAN addresses and the normal change preview", async ({ page }) => {
+  const r = await router(page);
+  Object.assign(r.config.dhcp, { static_leases: [{ id: "desk", hostname: "Desk", mac: "02:00:00:00:00:44", ip_address: "192.168.1.44" }] });
+  Object.assign(r.config.squid_proxy, { password: "[REDACTED]" });
+  await page.goto("/#squid");
+  const panel = page.getByRole("region", { name: "Restricted clients" });
+  const ip = panel.getByLabel("Client IPv4 address");
+  const add = panel.getByRole("button", { name: "Add restriction" });
+  await page.locator('[name="username"]').fill("unsaved-user");
+  for (const address of ["192.168.2.3", "192.168.1.1", "192.168.1.255"]) {
+    await ip.fill(address);
+    await add.click();
+    await expect(panel.getByRole("alert")).toBeVisible();
+  }
+  expect(r.writes).toEqual([]);
+  await panel.getByLabel("Known device").selectOption("192.168.1.44");
+  await expect(ip).toHaveValue("192.168.1.44");
+  await onConfirm(page, () => false, { once: true });
+  await add.click();
+  await expect.poll(() => r.writes.length).toBe(1);
+  await expect(add).toBeEnabled();
+  await expect(ip).toHaveValue("192.168.1.44");
+  expect(r.config.squid_proxy.restricted_ips).toEqual([]);
+  await acceptConfirms(page);
+  await add.click();
+  const client = { ip_address: "192.168.1.44", hostname: "Desk", enabled: true };
+  await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([client]);
+  await expect(ip).toHaveValue("");
+  expect(r.config.squid_proxy).toMatchObject({ password: "[REDACTED]", enabled: false, username: "proxyadmin" });
+  await expect(page.locator('[name="username"]')).toHaveValue("unsaved-user");
+  await ip.fill(client.ip_address);
+  await add.click();
+  await expect(panel.getByRole("alert")).toContainText("already");
+  await page.reload();
+  await panel.getByRole("button", { name: "Disable restriction for 192.168.1.44" }).click();
+  await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([{ ...client, enabled: false }]);
+  await panel.getByRole("button", { name: "Enable restriction for 192.168.1.44" }).click();
+  await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([client]);
+  await panel.getByRole("button", { name: "Remove restriction for 192.168.1.44" }).click();
+  await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([]);
+  expect(r.writes.map(w => w.path.split("/").pop())).toEqual(["preview", ...Array(4).fill(["preview", "config"]).flat()]);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+});
+
+for (const [section, key, name, setting] of [
+  ["squid", "squid_proxy", "password", "password"],
+  ["wifi", "wifi", "passphrase", "passphrase"],
+  ["cloudflare", "cloudflare", "credential", "api_token"],
+] as const) {
+  test(`Service settings preserve exact values and clear saved secrets on ${section}`, async ({ page }) => {
+    const r = await router(page);
+    Object.assign(r.config[key], { [setting]: "[REDACTED]" });
+    await page.goto("/#" + section);
+    const input = page.locator(`[name="${name}"]`);
+    const save = page.getByRole("button", { name: "Save settings", exact: true });
+    const value = " test-only-1234 ";
+    await input.fill(value);
+    await onConfirm(page, () => false, { once: true });
+    await save.click();
+    await expect.poll(() => r.writes.length).toBe(1);
+    await expect(save).toBeEnabled();
+    await expect(input).toHaveValue(value);
+    await acceptConfirms(page);
+    await save.click();
+    await expect.poll(() => r.writes.find(w => w.path === "/api/v1/config")?.body[key][setting]).toBe(value);
+    await expect(input).toHaveValue("");
+    if (section === "wifi") {
+      await page.locator('[name="ssid"]').fill(" Test LAN ");
+      await save.click();
+      await expect.poll(() => r.config.wifi.ssid).toBe(" Test LAN ");
+      expect(r.config.wifi).toMatchObject({ passphrase: "[REDACTED]" });
+    }
+  });
+}
+
+test("QoS rejects incomplete speed results and applies suggestions only on confirmation", async ({ page }) => {
+  const r = await router(page);
+  let result = {};
+  await page.route("**/api/v1/qos/speedtest", route => route.fulfill({ json: result }));
+  await page.goto("/#qos");
+  const run = page.getByRole("button", { name: "Test speed", exact: true });
+  await run.click();
+  await expect(page.getByText(/No valid speed measurement/)).toBeVisible();
+  result = { download_mbps: 200, upload_mbps: 50, suggested_download_mbps: 180, suggested_upload_mbps: 45 };
+  await run.click();
+  const apply = page.getByRole("button", { name: "Apply suggested and enable QoS" });
+  const down = page.locator('[name="download_limit_mbps"]');
+  await down.fill("77");
+  await page.locator('[name="algorithm"]').selectOption("fq_codel");
+  await onConfirm(page, () => false, { once: true });
+  await apply.click();
+  await expect.poll(() => r.writes.length).toBe(1);
+  await expect(apply).toBeEnabled();
+  await expect(down).toHaveValue("77");
+  expect(r.config.qos.enabled).toBe(false);
+  await acceptConfirms(page);
+  await apply.click();
+  await expect.poll(() => r.config.qos).toEqual({ enabled: true, algorithm: "fq_codel", download_limit_mbps: 180, upload_limit_mbps: 45 });
+  await expect(down).toHaveValue("180");
+});
+
+test("DDNS identifies legacy Cloudflare settings and never carries a secret to another provider", async ({ page }) => {
+  const r = await router(page);
+  Object.assign(r.config.cloudflare, { ddns_provider: undefined, domain: "router.example.test", zone_name: "example.test" });
+  await page.goto("/#cloudflare");
+  await expect(page.getByRole("tab", { name: "Cloudflare" })).toHaveAttribute("aria-selected", "true");
+  await page.getByRole("tab", { name: "No-IP" }).click();
+  await expect(page.getByRole("checkbox", { name: /Enable Cloudflare/ })).toBeDisabled();
+  await page.locator('[name="username"]').fill("ddns-user");
+  const save = page.getByRole("button", { name: "Save settings" });
+  await save.click();
+  await expect(page.getByText(/Enter the new provider credential/)).toBeVisible();
+  expect(r.writes).toEqual([]);
+  await page.locator('[name="credential"]').fill(" new credential ");
+  await acceptConfirms(page);
+  await save.click();
+  await expect.poll(() => r.config.cloudflare).toMatchObject({ ddns_provider: "noip", api_token: " new credential ", ddns_enabled: false });
+  await expect(page.getByRole("checkbox", { name: /Enable No-IP/ })).toBeEnabled();
+  await expect(page.locator('[name="credential"]')).toHaveValue("");
+});
+
+test("Wi-Fi validates UTF-8 byte limits and chooses legal channels on band change", async ({ page }) => {
+  const r = await router(page);
+  await page.goto("/#wifi");
+  const save = page.getByRole("button", { name: "Save settings" });
+  await page.locator('[name="band"]').selectOption("2.4ghz");
+  await expect(page.locator('[name="channel"]')).toHaveValue("1");
+  await page.locator('[name="ssid"]').fill("ž".repeat(17));
+  await save.click();
+  await expect(page.getByText(/SSID must contain 1–32 bytes/)).toBeVisible();
+  await page.locator('[name="ssid"]').fill("ž".repeat(16));
+  await page.locator('[name="passphrase"]').fill("č".repeat(32));
+  await save.click();
+  await expect(page.getByText(/Wi-Fi passphrase must contain 12–63 bytes/)).toBeVisible();
+  expect(r.writes).toEqual([]);
+  await page.locator('[name="passphrase"]').fill("č".repeat(8));
+  await acceptConfirms(page);
+  await save.click();
+  await expect.poll(() => r.config.wifi).toMatchObject({ channel: 1, band: "2.4ghz", ssid: "ž".repeat(16), passphrase: "č".repeat(8) });
+});
+
+test("WG and DDNS explain the disabled WAN prerequisite before any write", async ({ page }) => {
+  const r = await router(page);
+  r.config.wan.enabled = false;
+  r.config.wireguard.enabled = false;
+  r.config.cloudflare.domain = "router.example.test";
+  await page.goto("/#wireguard");
+  await expect(page.getByRole("button", { name: "Generate and Download" })).toBeDisabled();
+  await expect(page.getByText("Enable and verify WAN before adding a remote device.")).toBeVisible();
+  await page.getByRole("link", { name: "Configure WAN" }).click();
+  await expect(page.locator("#network")).toBeVisible();
+  await page.goto("/#cloudflare");
+  await expect(page.getByLabel("Enable No-IP Dynamic DNS")).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Save settings" })).toBeEnabled();
+  expect(r.writes).toEqual([]);
+});
+
+test("WG shows address allocation errors and leaves existing peers manageable", async ({ page }) => {
+  const r = await router(page);
+  r.config.cloudflare.domain = "router.example.test";
+  Object.assign(r.config.wireguard, { peers: [{ id: "desk", name: "Desk", public_key: "A".repeat(43) + "=", enabled: true, allowed_ips: ["10.8.0.2/32"] }] });
+  await page.route("**/wireguard/provisioning-preview", route => route.fulfill({ status: 409, json: { server_key_configured: true, error: "No free addresses" } }));
+  await page.goto("/#wireguard");
+  await expect(page.getByText("No free addresses")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Generate and Download" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeEnabled();
+  expect(r.writes).toEqual([]);
+});
+
+test("WG client keeps the remote key, clears the new private key and allows explicit PSK removal", async ({ page }) => {
+  const r = await router(page);
+  const remote = "A".repeat(43) + "=";
+  Object.assign(r.config.wg_client, { public_key: remote, endpoint: "peer.example.test:51820", address: "10.7.0.2/32", allowed_ips: ["10.7.0.0/24"], preshared_key: "[REDACTED]" });
+  await page.route("**/wireguard/client/keys", route => route.fulfill({ json: { private_key: "test-only-private", public_key: "test-only-public" } }));
+  await page.goto("/#wireguard");
+  const save = page.getByRole("button", { name: "Save client tunnel" });
+  await page.getByRole("button", { name: "Generate key pair" }).click();
+  await expect(page.locator(".wg-client-pubkey")).toHaveText("test-only-public");
+  await expect(page.locator('[name="client_public_key"]')).toHaveValue(remote);
+  await acceptConfirms(page);
+  await save.click();
+  await expect.poll(() => r.config.wg_client).toMatchObject({ private_key: "test-only-private", public_key: remote, preshared_key: "[REDACTED]" });
+  await expect(page.locator('[name="client_private_key"]')).toHaveValue("");
+  await page.getByLabel("Remove stored preshared key").check();
+  await expect(page.locator('[name="client_preshared_key"]')).toBeDisabled();
+  await save.click();
+  await expect.poll(() => r.config.wg_client).toMatchObject({ preshared_key: "", private_key: "[REDACTED]" });
+});
+
+test("WG one-time peer download closes on navigation and after deleting the peer", async ({ page, isMobile }) => {
+  const r = await router(page);
+  r.config.cloudflare.domain = "router.example.test";
+  const peer = { id: "one-time", name: "Travel", public_key: "test-only", enabled: true, allowed_ips: ["10.8.0.2/32"] };
+  Object.assign(r.config.wireguard, { peers: [peer] });
+  let issued = 0;
+  await page.route("**/wireguard/peers/one-time/configuration", async route => {
+    peer.public_key = "test-only-" + ++issued;
+    r.config.revision++;
+    await route.fulfill({ json: { peer, client_config: "test-only", tx: { state: "Committed" } } });
+  });
+  await page.route("**/wireguard/peers/one-time", async route => {
+    expect(route.request().method()).toBe("DELETE");
+    r.config.wireguard.peers = [];
+    r.config.revision++;
+    await route.fulfill({ json: { tx: { state: "Committed" } } });
+  });
+  await acceptConfirms(page);
+  await page.goto("/#wireguard");
+  const generate = page.getByRole("button", { name: "QR code", exact: true });
+  const artifact = page.locator("#wg-client-artifact");
+  await generate.click();
+  await expect(artifact).toBeVisible();
+  await openSection(page, isMobile, "#network");
+  await openSection(page, isMobile, "#wireguard");
+  await expect(generate).toBeVisible();
+  await expect(artifact).toHaveCount(0);
+  await generate.click();
+  await expect(artifact).toBeVisible();
+  expect(issued).toBe(2);
+  await page.getByRole("button", { name: "Delete peer Travel" }).click();
+  await expect(artifact).toHaveCount(0);
+  await expect(generate).toHaveCount(0);
+});
 
 test("failed sign out stays honest and does not display a signed-out session", async ({ page }) => {
   await router(page, { logoutFailed: true }); await page.goto("/#network");
@@ -275,6 +565,7 @@ test("WG first-use setup provisions through the existing backend flow and downlo
   await page.getByRole("button", { name: "Generate and Download", exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/\.conf$/);
   await expect(page.getByText("Success! Configuration generated for First device.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete peer First device", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
   await expect(page.getByRole("button", { name: "Disable interface", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: "Set up WireGuard", exact: true })).toHaveCount(0);

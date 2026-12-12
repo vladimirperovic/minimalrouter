@@ -1,69 +1,74 @@
-import FirewallPage from "./FirewallPage";
-import { useCallback } from "react";
-import { qosStatus } from "../lib/qos";
-import RecoveryPanel from "./RecoveryPanel";
+import React, { lazy, Suspense, useCallback, useRef, useState } from "react";
+import type { ApplyConfig } from "../lib/configuration";
+import { assertUnchanged } from "../lib/network";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
-import React, { lazy, Suspense, useState } from "react";
 import type { FormEvent } from "react";
-import { apiFetch } from "../lib/api";
-import AuditLogPanel from "./AuditLogPanel";
-import GatewayQualityPanel from "./GatewayQualityPanel";
+import { apiFetch, useReadOnlySession } from "../lib/api";
+// Keep base styles ahead of the theme overrides in main.tsx, independent
+// of which section the operator visits first.
+import "./FirewallPage.css";
+import "./Logs.css";
+import "./GatewayQualityPanel.css";
 import DeviceLeasesTable from "./DeviceLeasesTable";
-import NetworkPage from "./NetworkPage";
+import "./NetworkPage.css";
 import WireGuardPeerDetails, { type PeerDetails } from "./WireGuardPeerDetails";
-import TrafficPanel from "./TrafficPanel";
-import DNSActivityPanel from "./DNSActivityPanel";
+import "./DNSActivityPanel.css";
 import type { ApplianceHealth, GatewaySettings, GatewaySummary, RouterConfig, SystemStatus, WireGuardPeer, WireGuardProvisioningPreview } from "../api-types";
 import "./DNSFilterPanel.css";
 import { confirmAction } from "../lib/confirmAction";
 import { breakable } from "../lib/breakable";
 import { ddnsState, ddnsStateLabel, ddnsHeroTone, ddnsPublicNote } from "../lib/ddnsStatus";
 
+const FirewallPage = lazy(() => import("./FirewallPage"));
+const NetworkPage = lazy(() => import("./NetworkPage"));
+const RecoveryPanel = lazy(() => import("./RecoveryPanel"));
+const AuditLogPanel = lazy(() => import("./AuditLogPanel"));
+const GatewayQualityPanel = lazy(() => import("./GatewayQualityPanel"));
+const TrafficPanel = lazy(() => import("./TrafficPanel"));
+const DNSActivityPanel = lazy(() => import("./DNSActivityPanel"));
 const DNSFilterPanel = lazy(() => import("./DNSFilterPanel"));
+const SquidRestrictions = lazy(() => import("./SquidRestrictions"));
+const QoSPanel = lazy(() => import("./QoSPanel"));
+
+// A section can fail to load while the appliance is restarting or after
+// an update. Keep navigation and any pending access confirmation usable.
+class SectionBoundary extends React.Component<{ children: React.ReactNode }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (!this.state.failed) return this.props.children;
+    return <div className="dashboard-alert is-error" role="alert">
+      This section could not be opened.
+      <button type="button" className="button secondary" onClick={() => window.location.reload()}>Reload dashboard</button>
+    </div>;
+  }
+}
 
 export type SectionID = "overview" | "gateway" | "network" | "firewall" | "qos" | "wireguard" | "cloudflare" | "squid" | "dns-filter" | "wifi" | "recovery" | "security" | "logs" | "traffic" | "dns-activity";
 
 type Runtime = NonNullable<SystemStatus["runtime"]>;
-type ApplyConfig = (mutate: (next: RouterConfig) => void, success: string) => Promise<boolean>;
-
-type SpeedTestResult = {
-  download_mbps: number;
-  upload_mbps: number;
-  suggested_download_mbps: number;
-  suggested_upload_mbps: number;
-};
-
 type Props = {
   active: SectionID;
   health?: ApplianceHealth | null;
   config: RouterConfig;
   gatewaySummary: GatewaySummary | null;
-  gatewaySettings: GatewaySettings;
+  gatewaySettings: GatewaySettings | null;
   runtime: Runtime;
   leases: NonNullable<Runtime["dhcp_leases"]>;
   busy: boolean;
+  networkChangePending: boolean;
   load: () => Promise<void>;
   applyConfig: ApplyConfig;
-  markSectionSaved: (section: string) => void;
-  savedSection: string;
   applyGatewayMonitoring: (settings: GatewaySettings) => void;
   submitCloudflare: (event: FormEvent<HTMLFormElement>) => void;
   submitSquid: (event: FormEvent<HTMLFormElement>) => void;
   submitWiFi: (event: FormEvent<HTMLFormElement>) => void;
-  submitQoS: (event: FormEvent<HTMLFormElement>) => void;
   submitWireGuardClient: (event: FormEvent<HTMLFormElement>) => void;
-  runSpeedTest: () => Promise<void>;
-  toggleQoS: (enabled: boolean) => void;
-  toggleWAN: (enabled: boolean) => void;
-  toggleDHCP: (enabled: boolean) => void;
   toggleCloudflare: (enabled: boolean) => void;
   toggleSquid: (enabled: boolean) => void;
   toggleWiFi: (enabled: boolean) => void;
   toggleWGClient: (enabled: boolean) => void;
-  speedTest: SpeedTestResult | null;
-  speedTesting: boolean;
   setError: (message: string) => void;
-  onNavigate: (id: SectionID) => void;
 };
 
 function formatBytes(value = 0) {
@@ -95,11 +100,25 @@ function endpointFor(config: { cloudflare: { domain: string }; wireguard: { list
 }
 
 type WireGuardClientArtifact = {
-  peerId?: string;
+  peerId: string;
+  publicKey?: string;
+  issuedAtRevision: number;
   name: string;
   config: string;
   qr?: string;
 };
+
+async function readPeerArtifact(response: Response, revision: number): Promise<WireGuardClientArtifact> {
+  const body = await response.json().catch(() => null);
+  if (!body?.peer?.id || typeof body.peer.name !== "string" || typeof body.client_config !== "string" || !body.client_config.trim()) {
+    throw new Error("The router did not return a usable configuration. Check the peer list before trying again.");
+  }
+  return {
+    peerId: body.peer.id, publicKey: body.peer.public_key, issuedAtRevision: revision,
+    name: body.peer.name, config: body.client_config, qr: body.qr_code_data,
+  };
+}
+
 
 async function apiErrorMessage(response: Response, fallback: string) {
   const text = await response.text().catch(() => "");
@@ -122,16 +141,7 @@ function downloadWireGuardConfig(artifact: WireGuardClientArtifact) {
   URL.revokeObjectURL(url);
 }
 
-type WGClientConfigShape = {
-  enabled: boolean;
-  endpoint: string;
-  public_key: string;
-  preshared_key?: string;
-  address: string;
-  allowed_ips: string[];
-  persistent_keepalive: number;
-  private_key?: string;
-};
+type WGClientConfigShape = RouterConfig["wg_client"];
 
 type WGClientRuntimeShape = {
   endpoint?: string;
@@ -154,9 +164,9 @@ function WGClientPanel({
   onToggle: (enabled: boolean) => void;
   onError: (message: string) => void;
 }) {
-  const [keys, setKeys] = useState<{ private_key: string; public_key: string } | null>(null);
-  const [publicKey, setPublicKey] = useState(cfg.public_key || "");
-  const [privateKey, setPrivateKey] = useState("");
+  const [localPublicKey, setLocalPublicKey] = useState("");
+  const privateKeyInput = useRef<HTMLInputElement>(null);
+  const [removePreshared, setRemovePreshared] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [copied, setCopied] = useState(false);
 
@@ -165,12 +175,14 @@ function WGClientPanel({
     try {
       const res = await apiFetch("/api/v1/wireguard/client/keys", { method: "POST" });
       const body = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(body.error || `Key generation failed (${res.status})`);
-      setKeys(body);
-      // The local public key is shown and copied for the remote side, but it
-      // must never overwrite the Remote public key field, which holds the
-      // remote peer's key.
-      setPrivateKey(body.private_key);
+      if (!res.ok) throw new Error(body?.error || `Key generation failed (${res.status})`);
+      if (typeof body?.private_key !== "string" || !body.private_key || typeof body.public_key !== "string" || !body.public_key) {
+        throw new Error("The router did not return a key pair. Try again.");
+      }
+      if (!privateKeyInput.current) return;
+      privateKeyInput.current.value = body.private_key;
+      setLocalPublicKey(body.public_key);
+      setCopied(false);
       if (navigator.clipboard?.writeText) {
         navigator.clipboard.writeText(body.public_key).then(
           () => {
@@ -202,7 +214,7 @@ function WGClientPanel({
             <p>Reach a remote site — the office can only respond, never reach back into your home.</p>
           </div>
         </div>
-        <label className="checkbox-row wg-client-toggle"><input checked={cfg.enabled} type="checkbox" onChange={(e) => onToggle(e.target.checked)} /><span>{cfg.enabled ? "Enabled" : "Disabled"}</span></label>
+        <label className="checkbox-row wg-client-toggle"><input checked={cfg.enabled} disabled={busy || generating} type="checkbox" onChange={(e) => onToggle(e.target.checked)} /><span>{cfg.enabled ? "Enabled" : "Disabled"}</span></label>
       </div>
 
       {cfg.enabled && (
@@ -210,44 +222,45 @@ function WGClientPanel({
           <div className="wg-status-main">
             <span className={`wg-status-dot ${online ? "is-connected" : "is-idle"}`} aria-hidden="true" />
             <div>
-              <h3>{online ? "Tunnel connected — remote site reachable" : "Interface up — waiting for handshake"}</h3>
+              <h3>{!runtime ? "Tunnel status unavailable" : online ? "Tunnel connected" : "Waiting for handshake"}</h3>
               <p className="wg-status-host">{runtime?.endpoint || cfg.endpoint || "endpoint not configured"} · {cfg.address || "wg1"}</p>
             </div>
           </div>
           <dl className="wg-status-metrics">
-            <div><dt>Last handshake</dt><dd>{handshake ? formatHandshake(handshake) : "Never"}</dd></div>
-            <div><dt>Total received</dt><dd>{formatBytes(runtime?.rx_bytes || 0)}</dd></div>
-            <div><dt>Total sent</dt><dd>{formatBytes(runtime?.tx_bytes || 0)}</dd></div>
+            <div><dt>Last handshake</dt><dd>{handshake ? formatHandshake(handshake) : runtime ? "Never" : "—"}</dd></div>
+            <div><dt>Total received</dt><dd>{runtime?.rx_bytes == null ? "—" : formatBytes(runtime.rx_bytes)}</dd></div>
+            <div><dt>Total sent</dt><dd>{runtime?.tx_bytes == null ? "—" : formatBytes(runtime.tx_bytes)}</dd></div>
           </dl>
         </div>
       )}
 
-      <form className="settings-form" key={`wg-client-${cfg.public_key}-${cfg.endpoint}`} onSubmit={onSubmit}>
+      <form className="settings-form" onSubmit={onSubmit}>
         <div className="form-grid two">
           <label className="field form-span"><span>Remote endpoint</span><input defaultValue={cfg.endpoint} name="client_endpoint" placeholder="office.example.com:51820" required /></label>
           <label className="field form-span">
             <span>Remote public key</span>
-            <input className={!publicKey || publicKey.length === 44 ? "" : "is-invalid"} name="client_public_key" onChange={(e) => setPublicKey(e.target.value)} placeholder="Paste the remote peer's public key" required value={publicKey} />
+            <input defaultValue={cfg.public_key} name="client_public_key" placeholder="Paste the remote peer's public key" required />
           </label>
           <label className="field"><span>Local tunnel address</span><input defaultValue={cfg.address} name="client_address" placeholder="10.7.0.2/32" required /></label>
           <label className="field"><span>Remote networks, comma separated</span><input defaultValue={(cfg.allowed_ips || []).join(", ")} name="client_allowed_ips" placeholder="10.7.0.0/24" required /></label>
-          <label className="field"><span>Persistent keepalive (s)</span><input defaultValue={cfg.persistent_keepalive ?? 25} min="0" max="65535" name="client_keepalive" type="number" /></label>
-          <label className="field"><span>Preshared key (optional)</span><input autoComplete="new-password" name="client_preshared_key" placeholder="Configured — leave blank to keep" type="password" /></label>
-          <label className="field"><span>Local private key</span><input autoComplete="new-password" name="client_private_key" onChange={(e) => setPrivateKey(e.target.value)} placeholder={cfg.private_key ? "Configured — leave blank to keep" : "Generate a key pair below"} type="password" value={privateKey} /></label>
+          <label className="field"><span>Persistent keepalive (s)</span><input defaultValue={cfg.persistent_keepalive ?? 25} min="0" max="65535" name="client_keepalive" type="number" required /></label>
+          <label className="field"><span>Preshared key (optional)</span><input autoComplete="new-password" disabled={removePreshared} name="client_preshared_key" placeholder={cfg.preshared_key ? "Leave blank to keep saved key" : "Optional"} type="password" /></label>
+          <label className="field"><span>Local private key</span><input autoComplete="new-password" ref={privateKeyInput} disabled={generating} name="client_private_key" onChange={() => setLocalPublicKey("")} placeholder="Leave blank to keep saved key" type="password" /></label>
+          {cfg.preshared_key && <label className="checkbox-row"><input type="checkbox" name="remove_preshared_key" checked={removePreshared} disabled={busy} onChange={e => setRemovePreshared(e.target.checked)} /><span>Remove stored preshared key</span></label>}
         </div>
         <div className="wg-client-keygen">
           <button className="button secondary" disabled={busy || generating} onClick={() => void generateKeys()} type="button">
             {generating ? "Generating…" : "Generate key pair"}
           </button>
-          {keys && (
+          {localPublicKey && (
             <span className="wg-client-keygen-hint">
               {copied ? "Public key copied — paste it on the remote side." : "New key pair ready — add this public key on the remote peer:"}
             </span>
           )}
-          {keys && <code className="wg-client-pubkey">{keys.public_key}</code>}
+          {localPublicKey && <code className="wg-client-pubkey">{localPublicKey}</code>}
         </div>
         <p className="form-note">The remote site sees your traffic from the local tunnel address only, and it can never initiate a connection back into your home network — established replies are the only thing allowed through.</p>
-        <div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save client tunnel</button></div>
+        <div className="form-actions"><button className="button primary" disabled={busy || generating} type="submit">Save client tunnel</button></div>
       </form>
     </article>
   );
@@ -292,36 +305,42 @@ function WiFiRadioFields({ band, channel }: { band: string; channel: number }) {
 }
 
 export default function DashboardSections({
-  active, health, config, gatewaySummary, gatewaySettings, runtime, leases, busy,
+  active, health, config, gatewaySummary, gatewaySettings, runtime, leases, busy: saving, networkChangePending,
   load, applyConfig, applyGatewayMonitoring, submitCloudflare, submitSquid,
-  submitWiFi, submitQoS, submitWireGuardClient, runSpeedTest, toggleQoS, toggleCloudflare, toggleSquid, toggleWiFi, toggleWGClient, speedTest, speedTesting, setError }: Props) {
-  const qosState = qosStatus(config, runtime.qos);
-
-  const [ddnsTab, setDdnsTab] = useState(config.cloudflare.ddns_provider || "noip");
-  // The status card reports the provider the router is actually running, which
-  // is not necessarily the tab the operator is looking at.
-  const configuredProvider = config.cloudflare.ddns_provider || "noip";
+  submitWiFi, submitWireGuardClient, toggleCloudflare, toggleSquid, toggleWiFi, toggleWGClient, setError }: Props) {
+  const readOnly = useReadOnlySession();
+  const busy = saving || readOnly;
+  const configuredProvider = config.cloudflare.ddns_provider || "cloudflare";
+  const [providerChoice, setDdnsTab] = useState<string | null>(null);
+  const ddnsTab = providerChoice ?? configuredProvider;
   const configuredProviderLabel = configuredProvider === "noip" ? "No-IP" : "Cloudflare";
   const viewingOtherProvider = ddnsTab !== configuredProvider;
-  const [wgConfig, setWgConfig] = useState<WireGuardClientArtifact | null>(null);
+  const [issued, setWgConfig] = useState<WireGuardClientArtifact | null>(null);
   const [addingPeer, setAddingPeer] = useState(false);
-  const [confirmDeletePeer, setConfirmDeletePeer] = useState<{ id: string, name: string } | null>(null);
   const [peerActionID, setPeerActionID] = useState<string | null>(null);
-  const [peerActionError, setPeerActionError] = useState("");
+  const peerBusy = busy || addingPeer || peerActionID !== null;
+  const wgConfig = issued && (config.revision === issued.issuedAtRevision || config.wireguard.peers?.some(
+    peer => peer.id === issued.peerId && (!issued.publicKey || peer.public_key === issued.publicKey)
+  )) ? issued : null;
   const [renamingPeer, setRenamingPeer] = useState<{ id: string; name: string } | null>(null);
   const [peerDetails, setPeerDetails] = useState<PeerDetails | null>(null);
   const [wgPreview, setWgPreview] = useState<(WireGuardProvisioningPreview & { configRevision: number }) | null>(null);
   // Secret placeholders intentionally reveal no key-presence information.
-  const serverKeyConfigured = wgPreview?.configRevision === config.revision ? wgPreview.server_key_configured : undefined;
+  const preview = wgPreview?.configRevision === config.revision ? wgPreview : null;
+  const serverKeyConfigured = preview?.server_key_configured;
+  const wanOff = config.wan.enabled === false;
+  const peerUnavailable = wanOff || !config.cloudflare.domain?.trim() || Boolean(preview?.error);
   const needsWireGuardSetup = !config.wireguard.enabled && serverKeyConfigured === false;
   const wireGuardSetupUnknown = !config.wireguard.enabled && typeof serverKeyConfigured !== "boolean";
 
   const submitPeerRename = async () => {
-    if (!renamingPeer) return;
+    if (peerBusy || !renamingPeer?.name.trim()) return;
     const name = renamingPeer.name.trim();
-    const saved = await applyConfig((next) => {
-      const selected = next.wireguard.peers?.find((item: WireGuardPeer) => item.id === renamingPeer.id);
-      if (selected && name) selected.name = name;
+    const saved = await applyConfig(next => {
+      const selected = next.wireguard.peers?.find(peer => peer.id === renamingPeer.id);
+      if (!selected) throw new Error("This peer no longer exists.");
+      assertUnchanged(config.wireguard.peers?.find(peer => peer.id === renamingPeer.id), selected);
+      selected.name = name;
     }, `Peer renamed to ${name}.`);
     if (saved) setRenamingPeer(null);
   };
@@ -334,17 +353,18 @@ export default function DashboardSections({
       const body = await response.json() as WireGuardProvisioningPreview;
       // Allocation can be blocked (WAN/domain/capacity) while key status remains authoritative.
       if (!response.ok && typeof body.server_key_configured !== "boolean") throw new Error("WireGuard preview unavailable");
-      if (!signal.aborted) setWgPreview({ ...body, configRevision: config.revision });
+      if (!signal.aborted) setWgPreview({
+        ...body, configRevision: config.revision,
+        error: [409, 422].includes(response.status) && typeof body.error === "string" ? body.error : undefined,
+      });
     } catch { if (!signal.aborted) setWgPreview(null); }
   }, [config.revision]);
   useVisiblePolling(refreshWGPreview, 15_000, active === "wireguard");
 
   const handleAddPeer = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!config.cloudflare.domain?.trim()) {
-      setError("Configure and save a Dynamic DNS hostname before adding a WireGuard device.");
-      return;
-    }
+    if (peerBusy || peerUnavailable) return;
+    setError("");
     setAddingPeer(true);
     try {
       const data = new FormData(e.currentTarget);
@@ -354,14 +374,13 @@ export default function DashboardSections({
           name: data.get("name")
         })
       });
-      if (res.ok) {
-        const body = await res.json();
-        const artifact = {peerId: body.peer.id, name: body.peer.name, config: body.client_config, qr: body.qr_code_data};
+      if (!res.ok) throw new Error(await apiErrorMessage(res, "Failed to add peer"));
+      try {
+        const artifact = await readPeerArtifact(res, config.revision);
         setWgConfig(artifact);
         downloadWireGuardConfig(artifact);
-        if (body.tx?.state === "AwaitingConfirmation") void load();
-      } else {
-        setError(await apiErrorMessage(res, "Failed to add peer"));
+      } finally {
+        await load();
       }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to add peer");
@@ -387,14 +406,16 @@ export default function DashboardSections({
     try {
       const response = await apiFetch(`/api/v1/wireguard/peers/${encodeURIComponent(peer.id)}/configuration`, {
         method: "POST",
-        body: JSON.stringify({ server_endpoint: wgPreview?.server_endpoint || "" }),
+        body: JSON.stringify({}),
       });
       if (!response.ok) throw new Error(await apiErrorMessage(response, "Failed to generate peer configuration"));
-      const body = await response.json();
-      const artifact = {peerId: body.peer.id, name: body.peer.name, config: body.client_config, qr: body.qr_code_data};
-      showWireGuardArtifact(artifact);
-      if (download) downloadWireGuardConfig(artifact);
-      if (body.tx?.state === "AwaitingConfirmation") void load();
+      try {
+        const artifact = await readPeerArtifact(response, config.revision);
+        showWireGuardArtifact(artifact);
+        if (download) downloadWireGuardConfig(artifact);
+      } finally {
+        await load();
+      }
     } catch (error: unknown) {
       setError(error instanceof Error ? error.message : "Failed to generate peer configuration");
     } finally {
@@ -402,97 +423,38 @@ export default function DashboardSections({
     }
   };
 
-  const handleDeletePeer = async () => {
-    if (!confirmDeletePeer) return;
-    setPeerActionID(confirmDeletePeer.id);
-    setPeerActionError("");
+  const handleDeletePeer = async (peer: WireGuardPeer) => {
+    if (peerBusy || !await confirmAction(`This permanently removes ${peer.name}. Its configuration and QR code will stop working.`, {
+      title: `Delete ${peer.name}?`, confirmLabel: "Delete", danger: true,
+    })) return;
+    setPeerActionID(peer.id);
     setError("");
     try {
-      const response = await apiFetch(`/api/v1/wireguard/peers/${encodeURIComponent(confirmDeletePeer.id)}`, { method: "DELETE" });
+      const response = await apiFetch(`/api/v1/wireguard/peers/${encodeURIComponent(peer.id)}`, { method: "DELETE" });
       if (!response.ok) throw new Error(await apiErrorMessage(response, "Failed to delete peer"));
-      setConfirmDeletePeer(null);
+      if (issued?.peerId === peer.id) setWgConfig(null);
+      if (renamingPeer?.id === peer.id) setRenamingPeer(null);
       await load();
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : "Failed to delete peer";
-      setPeerActionError(message);
-      setError(message);
+      setError(error instanceof Error ? error.message : "Failed to delete peer");
     } finally {
       setPeerActionID(null);
     }
   };
 
-  return <>
+  return <SectionBoundary><Suspense fallback={<p role="status">Loading section…</p>}>
 {active === "overview" && <section className="dashboard-section overview-devices" id="overview-devices"><DeviceLeasesTable view="active" leases={leases} config={config} /></section>}
 
-{active === "gateway" && <GatewayQualityPanel busy={busy} onApply={applyGatewayMonitoring} onError={setError} settings={gatewaySettings} summary={gatewaySummary} />}
+{active === "gateway" && <GatewayQualityPanel busy={busy} onApply={applyGatewayMonitoring} settings={gatewaySettings} summary={gatewaySummary} />}
 
-{active === "network" && <NetworkPage config={config} busy={busy} applyConfig={applyConfig} health={health}/>}
+{active === "network" && <NetworkPage config={config} busy={saving} pending={networkChangePending} applyConfig={applyConfig} health={health}/>}
 
 {active === "firewall" && <FirewallPage config={config} runtime={runtime} busy={busy} applyConfig={applyConfig}/>}
 
-{active === "traffic" && <TrafficPanel applyConfig={applyConfig} busy={busy} config={config} />}
+{active === "traffic" && <TrafficPanel key={String(config.accounting?.enabled)} applyConfig={applyConfig} busy={saving} config={config} />}
 {active === "dns-activity" && <DNSActivityPanel busy={busy} />}
 
-{active === "qos" && <section className="dashboard-section" id="qos">
-  <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Bufferbloat control</p><h2>QoS / Smart Queue Management</h2><p className="dns-filter-intro">Shapes WAN bandwidth with CAKE or FQ-CoDel to keep latency low under load. Configured target: {config.wan.enabled ? "ppp0" : config.wan.interface || "eth0"}.</p></div><span className={`classic-status-chip ${qosState === "Active" ? "" : "is-off"}`}>{qosState === "QoS unavailable" ? qosState : `QoS ${qosState}`}</span></div><dl className="subpage-hero-facts"><div><dt>Algorithm</dt><dd>{config.qos.algorithm}</dd><small>{qosState === "Active" ? "qdisc detected" : qosState === "Off" ? "inactive" : qosState}</small></div><div><dt>Download</dt><dd>{config.qos.download_limit_mbps} Mbps</dd><small>ingress limit</small></div><div><dt>Upload</dt><dd>{config.qos.upload_limit_mbps} Mbps</dd><small>egress limit</small></div><div><dt>Interface</dt><dd>{config.wan.enabled ? "ppp0" : config.wan.interface || "eth0"}</dd><small>shaping target</small></div></dl></div>
-  <div className="qos-speedtest">
-    <div className="qos-speedtest-head">
-      <div><h4>Speed test</h4><p>Measures your real WAN speed and suggests QoS limits (90% of the result — the standard CAKE/SQM recommendation).</p></div>
-      <button className="button secondary" disabled={busy || speedTesting} onClick={() => void runSpeedTest()} type="button">{speedTesting ? "Testing…" : "Test speed"}</button>
-    </div>
-    {speedTest && (
-      <div className="qos-speedtest-result">
-        <div className="qos-speedtest-measured"><small>Measured</small><b>{speedTest.download_mbps.toFixed(1)} Mbps ↓</b><span>{speedTest.upload_mbps.toFixed(1)} Mbps ↑</span></div>
-        <div className="qos-speedtest-suggested"><small>Suggested for QoS</small><b>{speedTest.suggested_download_mbps.toFixed(1)} Mbps ↓</b><span>{speedTest.suggested_upload_mbps.toFixed(1)} Mbps ↑</span></div>
-        <button
-          className="button primary small"
-          onClick={() => {
-            const root = document.getElementById("qos");
-            const down = root?.querySelector<HTMLInputElement>('input[name="download_limit_mbps"]');
-            const up = root?.querySelector<HTMLInputElement>('input[name="upload_limit_mbps"]');
-            const form = root?.querySelector<HTMLFormElement>("form.settings-form");
-            if (down && up && form && speedTest) {
-              down.value = String(speedTest.suggested_download_mbps);
-              up.value = String(speedTest.suggested_upload_mbps);
-              form.requestSubmit();
-            }
-          }}
-          type="button"
-        >Apply suggested</button>
-      </div>
-    )}
-  </div>
-  <label className="checkbox-row"><input checked={config.qos.enabled} type="checkbox" onChange={(e) => toggleQoS(e.target.checked)} /><span>Enable QoS traffic shaping</span></label>
-  <form className="settings-form" key={JSON.stringify(config.qos)} onSubmit={submitQoS}>
-    <div className="form-grid two">
-      <label className="field"><span>Algorithm</span><select defaultValue={config.qos.algorithm} name="algorithm"><option value="cake">CAKE (recommended)</option><option value="fq_codel">FQ-CoDel</option></select></label>
-      <label className="field"><span>Download limit (Mbps)</span><input defaultValue={config.qos.download_limit_mbps} max="100000" min="1" name="download_limit_mbps" required type="number" /></label>
-      <label className="field form-span"><span>Upload limit (Mbps)</span><input defaultValue={config.qos.upload_limit_mbps} max="100000" min="1" name="upload_limit_mbps" required type="number" /></label>
-    </div>
-    <p className="form-note">Set limits to ~90% of your measured WAN speed. Enabling QoS on a link with no congestion has little effect; measure latency before/after to confirm bufferbloat is reduced.</p>
-    <div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div>
-  </form>
-
-  <div className="speedtest-block">
-    <div className="speedtest-heading">
-      <div>
-        <strong>Measure your line speed</strong>
-        <small>{config.qos.enabled
-          ? `QoS (${config.qos.download_limit_mbps}/${config.qos.upload_limit_mbps} Mbps) is paused for the test and restored afterwards, so the result is your real line speed.`
-          : "Run the test, then apply the suggested 90% limits below."}</small>
-      </div>
-      <button className="button secondary" disabled={busy || speedTesting} onClick={() => void runSpeedTest()} type="button">{speedTesting ? "Measuring…" : "Run speed test"}</button>
-    </div>
-    {speedTest && (
-      <div className="metric-grid compact">
-        <article><span>Measured download</span><strong>{speedTest.download_mbps.toFixed(1)} Mbps</strong><small>peak during test</small></article>
-        <article><span>Measured upload</span><strong>{speedTest.upload_mbps.toFixed(1)} Mbps</strong><small>peak during test</small></article>
-        <article><span>Suggested download</span><strong>{speedTest.suggested_download_mbps} Mbps</strong><small>90% of measured</small></article>
-        <article><span>Suggested upload</span><strong>{speedTest.suggested_upload_mbps} Mbps</strong><small>90% of measured</small></article>
-      </div>
-    )}
-  </div>
-</section>}
+{active === "qos" && <QoSPanel config={config} runtime={runtime.qos} busy={busy} applyConfig={applyConfig} />}
 
 {active === "wireguard" && <section className="dashboard-section wireguard-workspace" id="wireguard">
   <section className="wg-page-hero" aria-labelledby="wg-page-title">
@@ -502,16 +464,18 @@ export default function DashboardSections({
         <div><p className="eyebrow">Encrypted remote access</p><h2 id="wg-page-title">Private network access</h2><p>Manage devices that can securely reach this router and its local network.</p></div>
       </div>
       <div className="wg-hero-actions">
-        <span className={`wg-interface-state ${config.wireguard.enabled ? "is-active" : ""}`}><i aria-hidden="true" />{config.wireguard.enabled ? "Interface active" : "Interface disabled"}</span>
-        {needsWireGuardSetup ? (
-          <button className="wg-interface-toggle" disabled={busy} aria-describedby="wg-setup-note" onClick={() => document.getElementById("wg-device-name")?.focus()} type="button">Set up WireGuard</button>
+        <span className={`wg-interface-state ${config.wireguard.enabled ? "is-active" : ""}`}><i aria-hidden="true" />{config.wireguard.enabled ? "Interface enabled" : "Interface disabled"}</span>
+        {wanOff && !config.wireguard.enabled ? (
+          <a className="wg-interface-toggle" href="#network">Configure WAN</a>
+        ) : needsWireGuardSetup ? (
+          <button className="wg-interface-toggle" disabled={peerBusy} aria-describedby="wg-setup-note" onClick={() => document.getElementById("wg-device-name")?.focus()} type="button">Set up WireGuard</button>
         ) : (
-          <button className="wg-interface-toggle" disabled={busy} aria-describedby={wireGuardSetupUnknown ? "wg-setup-unknown" : undefined} onClick={() => void applyConfig((next) => { next.wireguard.enabled = !next.wireguard.enabled; }, `WireGuard ${config.wireguard.enabled ? "disabled" : "enabled"}.`)} type="button">{config.wireguard.enabled ? "Disable interface" : wireGuardSetupUnknown ? "Check and enable" : "Enable interface"}</button>
+          <button className="wg-interface-toggle" disabled={peerBusy} aria-describedby={wireGuardSetupUnknown ? "wg-setup-unknown" : undefined} onClick={() => void applyConfig((next) => { assertUnchanged(config.wireguard.enabled, next.wireguard.enabled); next.wireguard.enabled = !config.wireguard.enabled; }, `WireGuard ${config.wireguard.enabled ? "disabled" : "enabled"}.`)} type="button">{config.wireguard.enabled ? "Disable interface" : wireGuardSetupUnknown ? "Check and enable" : "Enable interface"}</button>
         )}
       </div>
     </div>
-    {needsWireGuardSetup && <p className="form-note" id="wg-setup-note">Add your first remote device below to set up and enable WireGuard.</p>}
-    {wireGuardSetupUnknown && <p className="form-note" id="wg-setup-unknown">Server setup status is unavailable. Enabling will check the saved configuration first; add a remote device below if setup is needed.</p>}
+    {!wanOff && needsWireGuardSetup && <p className="form-note" id="wg-setup-note">Add your first remote device below to set up and enable WireGuard.</p>}
+    {!wanOff && wireGuardSetupUnknown && <p className="form-note" id="wg-setup-unknown">Server setup status is unavailable. Enabling will check the saved configuration first; add a remote device below if setup is needed.</p>}
     <dl className="wg-hero-metrics">
       <div><dt>Interface</dt><dd>{config.wireguard.interface}</dd><small>{config.wireguard.address}</small></div>
       <div><dt>Listen port</dt><dd>{config.wireguard.listen_port}</dd><small>UDP</small></div>
@@ -529,7 +493,7 @@ export default function DashboardSections({
       {(config.wireguard.peers || []).length === 0 ? (
         <div className="wg-peer-empty"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round"><path d="M8 12h8M12 8v8" /><circle cx="12" cy="12" r="9" /></svg></span><div><strong>No remote devices yet</strong><p>Generate a configuration below to add the first peer.</p></div></div>
       ) : config.wireguard.peers.map((peer: WireGuardPeer) => {
-        const live = runtime.wireguard_peers?.find((item) => item.public_key === peer.public_key);
+        const live = peer.public_key ? runtime.wireguard_peers?.find(item => item.public_key === peer.public_key) : undefined;
         const online = Boolean(peer.enabled && live?.online);
         const handshake = live?.last_handshake_epoch;
         const endpoint = live?.endpoint || peer.endpoint;
@@ -538,7 +502,7 @@ export default function DashboardSections({
           <article className={`wg-peer-row ${peerState}`} key={peer.id}>
             <div className="wg-peer-identity">
               <span className="wg-peer-device" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><rect x="4" y="3" width="16" height="18" rx="3" /><path d="M9 17h6M9 7h6" /></svg></span>
-              <div>{renamingPeer?.id === peer.id ? <form onSubmit={(event) => { event.preventDefault(); submitPeerRename(); }} className="wg-peer-rename-form"><input aria-label="Peer name" autoFocus onChange={(event) => setRenamingPeer({ id: peer.id, name: event.target.value })} value={renamingPeer.name} /></form> : <strong>{peer.name}</strong>}<code>{peer.public_key.slice(0, 18)}…</code></div>
+              <div>{renamingPeer?.id === peer.id ? <form onSubmit={(event) => { event.preventDefault(); submitPeerRename(); }} className="wg-peer-rename-form"><input aria-label="Peer name" autoFocus onChange={(event) => setRenamingPeer({ id: peer.id, name: event.target.value })} value={renamingPeer.name} /></form> : <strong>{peer.name}</strong>}<code>{peer.public_key ? `${peer.public_key.slice(0, 18)}…` : "Public key unavailable"}</code></div>
             </div>
             <div className="wg-peer-state"><span><i aria-hidden="true" />{!peer.enabled ? "Disabled" : online ? "Connected" : "Awaiting handshake"}</span><small>{handshake ? formatHandshake(handshake) : "Not connected yet"}</small></div>
             <dl className="wg-peer-details">
@@ -546,43 +510,30 @@ export default function DashboardSections({
               <div><dt>Transfer</dt><dd><span className="is-rx">↓ {formatBytes(live?.rx_bytes || 0)}</span><span>↑ {formatBytes(live?.tx_bytes || 0)}</span></dd></div>
             </dl>
             <div className="wg-peer-actions">
-              <button className="wg-peer-config" disabled={busy} onClick={(event) => { event.currentTarget.focus(); setPeerDetails({ peer, live, endpoint, online, handshake }); }} type="button">More info</button>
+              <button className="wg-peer-config" disabled={saving} onClick={(event) => { event.currentTarget.focus(); setPeerDetails({ peer, live, endpoint, online, handshake }); }} type="button">More info</button>
               {renamingPeer?.id === peer.id ? (
                 <>
-                  <button className="wg-peer-config" disabled={busy || peerActionID !== null || !renamingPeer.name.trim()} onClick={() => void submitPeerRename()} type="button">Save</button>
-                  <button className="wg-peer-config" disabled={busy || peerActionID !== null} onClick={() => setRenamingPeer(null)} type="button">Cancel</button>
+                  <button className="wg-peer-config" disabled={peerBusy || !renamingPeer.name.trim()} onClick={() => void submitPeerRename()} type="button">Save</button>
+                  <button className="wg-peer-config" disabled={peerBusy} onClick={() => setRenamingPeer(null)} type="button">Cancel</button>
                 </>
               ) : (
-                <button className="wg-peer-config" disabled={busy || peerActionID !== null} onClick={() => setRenamingPeer({ id: peer.id, name: peer.name })} type="button">Rename</button>
+                <button className="wg-peer-config" disabled={peerBusy} onClick={() => setRenamingPeer({ id: peer.id, name: peer.name })} type="button">Rename</button>
               )}
-              <button className="wg-peer-config" disabled={busy || peerActionID !== null} onClick={() => void handlePeerConfiguration(peer, false)} type="button">QR code</button>
-              <button className="wg-peer-config" disabled={busy || peerActionID !== null} onClick={() => void handlePeerConfiguration(peer, true)} type="button">Download settings</button>
-              <button className="wg-peer-toggle" disabled={busy || peerActionID !== null} onClick={() => void applyConfig((next) => {
+              <button className="wg-peer-config" disabled={peerBusy} onClick={() => void handlePeerConfiguration(peer, false)} type="button">QR code</button>
+              <button className="wg-peer-config" disabled={peerBusy} onClick={() => void handlePeerConfiguration(peer, true)} type="button">Download settings</button>
+              <button className="wg-peer-toggle" disabled={peerBusy} onClick={() => void applyConfig((next) => {
                 const selected = next.wireguard.peers?.find((item: WireGuardPeer) => item.id === peer.id);
-                if (selected) selected.enabled = !selected.enabled;
+                if (!selected) throw new Error("This peer no longer exists.");
+                assertUnchanged(peer, selected);
+                selected.enabled = !peer.enabled;
               }, `Peer ${peer.name} ${peer.enabled ? "disabled" : "enabled"}.`)} type="button">{peer.enabled ? "Disable" : "Enable"}</button>
-              <button className="wg-peer-delete" disabled={busy || peerActionID !== null} onClick={() => { setPeerActionError(""); setConfirmDeletePeer({ id: peer.id, name: peer.name }); }} type="button" aria-label={`Delete peer ${peer.name}`} title={`Delete ${peer.name}`}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M9 7V4h6v3M6.5 7l.7 13h9.6l.7-13M10 11v5M14 11v5" /></svg></button>
+              <button className="wg-peer-delete" disabled={peerBusy} onClick={() => void handleDeletePeer(peer)} type="button" aria-label={`Delete peer ${peer.name}`} title={`Delete ${peer.name}`}><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M9 7V4h6v3M6.5 7l.7 13h9.6l.7-13M10 11v5M14 11v5" /></svg></button>
             </div>
           </article>
         );
       })}
     </div>
   </section>
-
-  {confirmDeletePeer && (
-    <div className="modal-backdrop" onClick={() => setConfirmDeletePeer(null)}>
-      <div className="modal destructive-modal" role="dialog" aria-modal="true" aria-labelledby="delete-peer-title" onClick={(e) => e.stopPropagation()}>
-        <button className="modal-close" aria-label="Close" onClick={() => setConfirmDeletePeer(null)} type="button">✕</button>
-        <h2 id="delete-peer-title">Delete {confirmDeletePeer.name}?</h2>
-        <p className="modal-copy">This permanently removes the peer <strong>{confirmDeletePeer.name}</strong> from the WireGuard configuration. Its client config and QR code will no longer work, and this cannot be undone.</p>
-        {peerActionError && <p className="form-note is-error" role="alert">{peerActionError}</p>}
-        <div className="modal-actions">
-          <button className="button secondary" disabled={peerActionID !== null} onClick={() => setConfirmDeletePeer(null)} type="button">Cancel</button>
-          <button className="button danger" disabled={busy || peerActionID !== null} type="button" onClick={() => void handleDeletePeer()}>{peerActionID === confirmDeletePeer.id ? "Deleting…" : "Delete"}</button>
-        </div>
-      </div>
-    </div>
-  )}
 
   {wgConfig ? (
     <div className="dashboard-callout wg-callout" id="wg-client-artifact">
@@ -596,7 +547,7 @@ export default function DashboardSections({
         <p>WireGuard does not store your private key for security reasons. You MUST download this file or scan the QR code now, as it cannot be retrieved later.</p>
         <div className="wg-actions">
           <button className="button primary" onClick={() => downloadWireGuardConfig(wgConfig)}>Download .conf file</button>
-          <button className="button secondary" onClick={() => { setWgConfig(null); void load(); }}>Done</button>
+          <button className="button secondary" onClick={() => setWgConfig(null)}>Done</button>
         </div>
       </div>
     </div>
@@ -614,26 +565,29 @@ export default function DashboardSections({
             <div className="wg-add-assign">
               <span className="wg-assign-copy">Minimal Router will assign</span>
               <dl>
-                <div><dt>Client IP</dt><dd><code>{wgPreview?.client_ip || "…"}</code></dd></div>
-                <div><dt>Server endpoint</dt><dd><code>{breakable(wgPreview?.server_endpoint || endpointFor(config))}</code></dd></div>
+                <div><dt>Client IP</dt><dd><code>{preview?.client_ip || (preview?.error ? "Unavailable" : "…")}</code></dd></div>
+                <div><dt>Server endpoint</dt><dd><code>{breakable(preview?.server_endpoint || endpointFor(config))}</code></dd></div>
               </dl>
             </div>
           </div>
         </div>
-        {!config.cloudflare.domain?.trim() && <p className="form-note">Save a Dynamic DNS hostname first. The backend will not generate a remote client with a guessed or stale public IP.</p>}
-        <div className="form-actions"><button className="button primary" disabled={addingPeer || busy || !config.cloudflare.domain?.trim()} type="submit">{addingPeer ? "Generating..." : "Generate and Download"}</button></div>
+        {wanOff && <p className="form-note">Enable and verify WAN before adding a remote device.</p>}
+        {!config.cloudflare.domain?.trim() && <p className="form-note">Save a Dynamic DNS hostname first. <a href="#cloudflare">Open Dynamic DNS</a></p>}
+        {preview?.error && <p className="form-note is-error" role="alert">{preview.error}</p>}
+        <div className="form-actions"><button className="button primary" disabled={peerBusy || peerUnavailable} type="submit">{addingPeer ? "Generating..." : "Generate and Download"}</button></div>
       </form>
     </article>
   )}
 
-  <WGClientPanel
-    busy={busy}
+  {config.wg_client ? <WGClientPanel
+    key={JSON.stringify({ ...config.wg_client, enabled: undefined })}
+    busy={peerBusy}
     cfg={config.wg_client}
     onError={setError}
     onSubmit={submitWireGuardClient}
     onToggle={toggleWGClient}
     runtime={runtime.wireguard_client}
-  />
+  /> : <p className="form-note">Outbound client settings are unavailable on this router.</p>}
   <WireGuardPeerDetails details={peerDetails} onClose={() => setPeerDetails(null)} />
 </section>}
 
@@ -644,21 +598,22 @@ export default function DashboardSections({
   </div>
 
   <div className="ddns-provider" role="tablist" aria-label="Dynamic DNS provider">
-    <button type="button" className={ddnsTab === "noip" ? "is-active" : ""} role="tab" aria-selected={ddnsTab === "noip"} onClick={() => setDdnsTab("noip")}>No-IP</button>
-    <button type="button" className={ddnsTab === "cloudflare" ? "is-active" : ""} role="tab" aria-selected={ddnsTab === "cloudflare"} onClick={() => setDdnsTab("cloudflare")}>Cloudflare</button>
+    <button type="button" className={ddnsTab === "noip" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "noip"} onClick={() => setDdnsTab("noip")}>No-IP</button>
+    <button type="button" className={ddnsTab === "cloudflare" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "cloudflare"} onClick={() => setDdnsTab("cloudflare")}>Cloudflare</button>
   </div>
 
-  <form className="settings-form ddns-form" key={JSON.stringify([config.cloudflare, ddnsTab])} onSubmit={submitCloudflare}>
+  <form className="settings-form ddns-form" key={JSON.stringify([{ ...config.cloudflare, ddns_enabled: undefined }, ddnsTab])} onSubmit={submitCloudflare}>
     <input type="hidden" name="provider" value={ddnsTab} />
     <label className="checkbox-row">
       <input
         checked={config.cloudflare.ddns_enabled}
-        disabled={viewingOtherProvider && !config.cloudflare.ddns_enabled}
+        disabled={busy || ((viewingOtherProvider || wanOff) && !config.cloudflare.ddns_enabled)}
         onChange={(e) => toggleCloudflare(e.target.checked)}
         type="checkbox"
       />
       <span>Enable {configuredProviderLabel} Dynamic DNS</span>
     </label>
+    {wanOff && !config.cloudflare.ddns_enabled && <p className="form-note">You can save a hostname now. <a href="#network">Enable WAN</a> before turning on updates.</p>}
     {viewingOtherProvider && (
       <p className="form-note is-warning">
         {configuredProviderLabel} is the configured provider. Save this form to switch to {ddnsTab === "noip" ? "No-IP" : "Cloudflare"};
@@ -668,15 +623,15 @@ export default function DashboardSections({
 
     {ddnsTab === "noip" ? (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9][A-Za-z0-9.-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
+        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
         <label className="field"><span>No-IP username / DDNS Key username</span><input autoComplete="username" defaultValue={config.cloudflare.ddns_username || ""} name="username" /></label>
-        <label className="field form-span"><span>Provider credential</span><input autoComplete="new-password" name="credential" placeholder="Configured — leave blank to keep" type="password" /></label>
+        <label className="field form-span"><span>Provider credential</span><input autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     ) : (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9][A-Za-z0-9.-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
-        <label className="field"><span>Cloudflare zone</span><input defaultValue={config.cloudflare.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.-]*\.[A-Za-z0-9][A-Za-z0-9.-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
-        <label className="field form-span"><span>API token</span><input autoComplete="new-password" name="credential" placeholder="Configured — leave blank to keep" type="password" /></label>
+        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
+        <label className="field"><span>Cloudflare zone</span><input defaultValue={config.cloudflare.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
+        <label className="field form-span"><span>API token</span><input autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     )}
 
@@ -694,27 +649,28 @@ export default function DashboardSections({
   <article className="service-config-card">
     <header className="service-config-header">
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M6 7v10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M9 4h6M9 12h6" /></svg></span><div><p>Service controls</p><h3>Authenticated proxy listener</h3><span>One compact workspace for access, identity and the local listening port.</span></div></div>
-      <label className="service-toggle"><input checked={config.squid_proxy.enabled} type="checkbox" onChange={(e) => toggleSquid(e.target.checked)} /><span><b>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}</b><small>Non-caching proxy</small></span></label>
+      <label className="service-toggle"><input checked={config.squid_proxy.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleSquid(e.target.checked)} /><span><b>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}</b><small>Non-caching proxy</small></span></label>
     </header>
-    <form className="settings-form" key={JSON.stringify(config.squid_proxy)} onSubmit={submitSquid}><div className="form-grid two"><label className="field"><span>Port</span><input defaultValue={config.squid_proxy.port} max={65535} min={1} name="port" type="number" /></label><label className="field"><span>Username</span><input defaultValue={config.squid_proxy.username} maxLength={64} name="username" pattern="^[A-Za-z0-9][A-Za-z0-9_.-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form className="settings-form" key={JSON.stringify([config.squid_proxy.port, config.squid_proxy.username])} onSubmit={submitSquid}><div className="form-grid two"><label className="field"><span>Port</span><input defaultValue={config.squid_proxy.port} max={65535} min={1} name="port" required type="number" /></label><label className="field"><span>Username</span><input defaultValue={config.squid_proxy.username} maxLength={64} name="username" required pattern="^[A-Za-z0-9][A-Za-z0-9_.\-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
   </article>
+  <SquidRestrictions config={config} leases={leases} busy={busy} applyConfig={applyConfig} />
 </section>}
 
-{active === "dns-filter" && <Suspense fallback={<p role="status">Loading DNS protection…</p>}><DNSFilterPanel apiConnected onError={setError} leases={leases} /></Suspense>}
+{active === "dns-filter" && <DNSFilterPanel apiConnected onError={setError} leases={leases} />}
 
 {active === "wifi" && <section className="dashboard-section" id="wifi">
   <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Optional hardware</p><h2>Wi-Fi access point</h2><p className="section-copy">Control the local radio, network identity and channel settings when compatible wireless hardware is installed.</p></div><span className={`classic-status-chip ${config.wifi.enabled ? "" : "is-off"}`}>Wi-Fi {config.wifi.enabled ? "Enabled" : "Off"}</span></div><dl className="subpage-hero-facts"><div><dt>Radio configuration</dt><dd>{config.wifi.enabled ? "Enabled" : "Off"}</dd><small>{config.wifi.interface || "no interface"}</small></div><div><dt>Network</dt><dd>{breakable(config.wifi.ssid || "Not set")}</dd><small>{config.wifi.hide_ssid ? "hidden SSID" : "visible SSID"}</small></div><div><dt>Band</dt><dd>{config.wifi.band}</dd><small>wireless spectrum</small></div><div><dt>Channel</dt><dd>{config.wifi.channel}</dd><small>manual selection</small></div></dl></div>
   <article className="service-config-card">
     <header className="service-config-header">
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01M2 9a16 16 0 0 1 20 0" /></svg></span><div><p>Radio controls</p><h3>Local wireless network</h3><span>Identity, spectrum and access policy in a single card.</span></div></div>
-      <label className="service-toggle"><input checked={config.wifi.enabled} type="checkbox" onChange={(e) => toggleWiFi(e.target.checked)} /><span><b>{config.wifi.enabled ? "Enabled" : "Disabled"}</b><small>Access point</small></span></label>
+      <label className="service-toggle"><input checked={config.wifi.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleWiFi(e.target.checked)} /><span><b>{config.wifi.enabled ? "Enabled" : "Disabled"}</b><small>Access point</small></span></label>
     </header>
-    <form className="settings-form" key={JSON.stringify(config.wifi)} onSubmit={submitWiFi}><div className="form-grid two"><label className="field"><span>Radio interface</span><input defaultValue={config.wifi.interface} name="interface" /></label><label className="field"><span>SSID</span><input defaultValue={config.wifi.ssid} maxLength={32} name="ssid" /></label><WiFiRadioFields band={config.wifi.band} channel={config.wifi.channel} /><label className="field form-span"><span>New passphrase</span><input autoComplete="new-password" maxLength={63} minLength={12} name="passphrase" placeholder="Leave blank to keep stored secret" title="12-63 characters" type="password" /></label></div><label className="checkbox-row"><input defaultChecked={config.wifi.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form className="settings-form" key={JSON.stringify({ ...config.wifi, enabled: undefined })} onSubmit={submitWiFi}><div className="form-grid two"><label className="field"><span>Radio interface</span><input defaultValue={config.wifi.interface} name="interface" /></label><label className="field"><span>SSID</span><input defaultValue={config.wifi.ssid} maxLength={32} name="ssid" required /></label><WiFiRadioFields band={config.wifi.band} channel={config.wifi.channel} /><label className="field form-span"><span>New passphrase</span><input autoComplete="new-password" maxLength={63} name="passphrase" placeholder="Leave blank to keep stored secret" title="12–63 UTF-8 bytes" type="password" /></label></div><label className="checkbox-row"><input defaultChecked={config.wifi.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
   </article>
 </section>}
 
 {active === "recovery" && <RecoveryPanel config={config} />}
 
 {active === "logs" && <AuditLogPanel />}
-  </>;
+  </Suspense></SectionBoundary>;
 }

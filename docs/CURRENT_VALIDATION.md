@@ -5,9 +5,64 @@ evidence, lab evidence and real owner-Proxmox/ISP evidence are kept separate.
 Per-release history is in [`CHANGELOG.md`](../CHANGELOG.md); older dated reports
 are in the git history.
 
-## Release line: v0.4.2 candidate
+## Release line: v0.5.0 candidate
 
-Prepared 2026-11-15. The [release notes](releases/v0.4.2.md) describe the
+The [v0.5.0 preparation](releases/v0.5.0.md) includes the unpublished v0.4.2
+changes. Release qualification requires the
+exact-commit checks in [the release process](RELEASE_PROCESS.md), the complete
+unfiltered Lab and the full install test against the signed release ISO.
+
+### Local checks on 2026-12-12
+
+The working tree was based on `28c7af3`. These results include uncommitted
+changes and do not identify a releasable commit.
+
+- Windows Rust tests with the slow cases enabled passed, including the
+  90-second rollback, 3,000 API contract requests, all 38 MCP tools, competing
+  saves, process exits around SQLite commit and interrupted firmware preparation.
+  The truncated gzip regression failed before the fix. The memory and disk
+  cases exercised SQLite allocation and page limits in isolated tests.
+- The [capacity tests](DEVELOPMENT.md#local-reliability-and-capacity-tests)
+  covered 500, 512 and 1,000 simulated devices, one million DNS records and
+  300,000 filter entries. The inventory reports its 512-row activity limit.
+  The larger test exercises stored counters, without certifying live forwarding
+  for 1,000 clients. The first local 24-hour API run stopped after 35 minutes
+  without a final result. It does not count as a completed soak.
+- The Dashboard passed lint, type checking, production build, 107 unit tests,
+  precompression and 298 Chromium desktop-project tests. The prior checkout
+  also differed from 29 Windows screenshots. Compared on the same machine, 21
+  of those captures matched byte for byte across the two builds. Reviewed and
+  refreshed references cover the current UI and corrected fixture fields.
+  A second run passed without updating references. Mobile Chromium passed 30
+  targeted cases. The mobile demo passed in Chromium and WebKit.
+- On an isolated QEMU appliance, local x86-64 musl test binaries ran as an
+  unprivileged account. The selected engine, SQLite, interrupted update,
+  device inventory and TLS/MCP regressions passed.
+
+### QEMU installation and network scope
+
+The available development ISO identified itself as **v0.4.2** from CI
+commit `0e42e2c81e05c94e10cdf7ba0a580faa6facd554`. It was flashed to a
+blank virtual disk, rebooted through firstboot and checked over serial, SSH
+and HTTPS. The installed kernel was `6.18.65-0-lts`.
+
+Separate Linux guests provided the PPPoE service, synthetic upstream DNS
+and a LAN client. Checks covered a DHCP lease with gateway and DNS options,
+local and forwarded IPv4 DNS, NAT across PPPoE, a WireGuard handshake and
+a DNS query through the tunnel. An encrypted export was restored after a
+hostname change. The DNS restore completed, the redacted configuration
+matched apart from revision and timestamp, and routing still worked.
+
+On a fresh disk overlay, the VM was stopped through QMP while a LAN address
+change awaited confirmation. After cold boot the complete redacted API
+configuration matched the previous revision, the pending change was gone
+and management and firewall checks passed. This simulates an abrupt guest
+stop. Physical storage failure, real ISP authentication and a signed v0.5.0
+ISO remain untested.
+
+## Historical v0.4.2 preparation evidence
+
+Prepared 2026-11-15. The [archived release notes](https://github.com/vladimirperovic/minimalrouter/blob/28c7af3d389516f7f91377d19ae2e96b9213d6cd/docs/releases/v0.4.2.md) describe the
 candidate. This includes the unpublished v0.4.1 preparation plus the HTTP,
 SSH/logging, firmware-staging, service-state, PPPoE and login-limit audit fixes.
 No v0.4.2 release has been published. Earlier green commits do not qualify the

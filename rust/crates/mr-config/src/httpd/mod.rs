@@ -409,14 +409,24 @@ pub fn status_text(status: u16) -> &'static str {
     }
 }
 
-/// mime.ParseMediaType's media type, lowercased; Err on a malformed value.
-pub fn media_type(value: &str) -> Result<(String, Vec<(String, String)>), ()> {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InvalidMediaType;
+
+impl std::fmt::Display for InvalidMediaType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("invalid media type")
+    }
+}
+
+impl std::error::Error for InvalidMediaType {}
+
+/// Returns the lowercased media type and its parameters.
+pub fn media_type(value: &str) -> Result<(String, Vec<(String, String)>), InvalidMediaType> {
     let mut parts = value.split(';');
     let media = parts.next().unwrap_or("").trim().to_ascii_lowercase();
-    let token = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b));
-    let (kind, sub) = media.split_once('/').ok_or(())?;
-    if !token(kind) || !token(sub) {
-        return Err(());
+    let (kind, sub) = media.split_once('/').ok_or(InvalidMediaType)?;
+    if !valid_header_name(kind) || !valid_header_name(sub) {
+        return Err(InvalidMediaType);
     }
     let mut params = Vec::new();
     for param in parts {
@@ -424,10 +434,10 @@ pub fn media_type(value: &str) -> Result<(String, Vec<(String, String)>), ()> {
         if param.is_empty() {
             continue;
         }
-        let (k, v) = param.split_once('=').ok_or(())?;
+        let (k, v) = param.split_once('=').ok_or(InvalidMediaType)?;
         let k = k.trim().to_ascii_lowercase();
-        if !token(&k) {
-            return Err(());
+        if !valid_header_name(&k) {
+            return Err(InvalidMediaType);
         }
         let v = v.trim();
         let v = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')).map(|v| v.replace("\\\"", "\"")).unwrap_or_else(|| v.to_string());

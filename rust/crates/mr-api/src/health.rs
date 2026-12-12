@@ -2,6 +2,7 @@
 //! management plane already collects, plus read-only runtime facts.
 
 use serde::{Deserialize, Serialize};
+use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 
 use crate::apply::EngineStatus;
@@ -39,7 +40,7 @@ pub struct Snapshot {
 
 #[derive(Clone, Debug, Default)]
 pub struct Input {
-    pub config: SystemConfig,
+    pub config: Arc<SystemConfig>,
     pub runtime: RuntimeStatus,
     pub engine: EngineStatus,
     pub gateway: gateway::Summary,
@@ -506,8 +507,8 @@ mod tests {
 
     #[test]
     fn dns_probe_treats_nxdomain_as_functional() {
-        assert_eq!(probe_with(&Fixed(|| Err(LookupError::NotFound)), StdDuration::from_secs(1), "x.example.com.").0, true);
-        assert_eq!(probe_with(&Fixed(|| Ok(vec!["192.0.2.1".into()])), StdDuration::from_secs(1), "x.example.com.").0, true);
+        assert!(probe_with(&Fixed(|| Err(LookupError::NotFound)), StdDuration::from_secs(1), "x.example.com.").0);
+        assert!(probe_with(&Fixed(|| Ok(vec!["192.0.2.1".into()])), StdDuration::from_secs(1), "x.example.com.").0);
         let (ok, err) = probe_with(&Fixed(|| Err(LookupError::Other("server misbehaving".into()))), StdDuration::from_secs(1), "x.example.com.");
         assert!(!ok && err.as_deref() == Some("server misbehaving"));
     }

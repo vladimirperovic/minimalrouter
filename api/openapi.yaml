@@ -21,12 +21,80 @@ components:
       name: X-CSRF-Token
 
   schemas:
+    GatewaySummary:
+      type: object
+      required: [available, enabled, state, timestamp, link]
+      properties:
+        available: {type: boolean}
+        enabled: {type: boolean}
+        state: {type: string, enum: [unknown, healthy, degraded, offline, flapping]}
+        timestamp: {type: string, format: date-time}
+        link: {type: object}
+        targets: {type: array, items: {type: object}}
+        peer_probe: {type: object}
+        latency_ms: {type: number}
+        jitter_ms: {type: number}
+        packet_loss_percent: {type: number}
+        pppoe_uptime: {type: integer}
+    GatewaySettings:
+      type: object
+      required: [enabled, targets, interval_seconds]
+      properties:
+        enabled: {type: boolean}
+        targets:
+          type: array
+          description: Two distinct public unicast IPv4 addresses in dotted decimal form
+          minItems: 2
+          maxItems: 2
+          uniqueItems: true
+          items: {type: string, format: ipv4}
+        interval_seconds: {type: integer, minimum: 15, maximum: 300}
+    DevicePauses:
+      type: object
+      required: [pauses]
+      properties:
+        success: {type: boolean, description: Included after a successful change}
+        pauses:
+          type: array
+          items:
+            type: object
+            required: [ip, until_unix]
+            properties:
+              ip: {type: string, format: ipv4}
+              until_unix: {type: integer, format: int64, description: Unix timestamp or zero for an indefinite pause}
+    FirmwareStatus:
+      type: object
+      properties:
+        enabled: {type: boolean}
+        current_version: {type: string}
+        running_version: {type: string}
+        previous_version: {type: string}
+        pending_version: {type: string}
+        channel: {type: string}
+        latest_version: {type: string}
+        target_version: {type: string}
+        candidate_id: {type: string}
+        update_available: {type: boolean}
+        can_install: {type: boolean}
+        blocked_reason: {type: string}
+        prerelease: {type: boolean}
+        published_at: {type: string}
+        release_url: {type: string}
+        release_notes: {type: string}
+        checked_at: {type: string}
+        last_successful_check_at: {type: string}
+        stale: {type: boolean}
+        check_error: {type: string}
+        rate_limited: {type: boolean}
+        next_check_not_before: {type: string}
+        manual_check_not_before: {type: string}
+        operation: {type: object}
     DHCPLeaseStatus:
       type: object
       required: [available, collected_at, truncated, rejected_entries]
       properties:
-        available: {type: boolean, description: False means observation failed, not an empty network}
-        collected_at: {type: string, format: date-time, description: Collection time, not proof of client presence}
+        available: {type: boolean, description: "False means observation failed, not an empty network"}
+        collected_at: {type: string, format: date-time, description: "Collection time, not proof of client presence"}
         truncated: {type: boolean, description: At most 4096 valid leases and 1 MiB are read}
         rejected_entries: {type: integer, minimum: 0}
         error: {type: string}
@@ -121,7 +189,7 @@ components:
               id: {type: string}
               name: {type: string}
               scope: {type: string, enum: [router, wan, all]}
-              packets: {type: integer, format: int64, nullable: true, description: Since table generation; null when unavailable, stale, paused, not emitted or revision-mismatched. Helper projects at most 1024 counters.}
+              packets: {type: integer, format: int64, nullable: true, description: "Since table generation; null when unavailable, stale, paused, not emitted or revision-mismatched. Helper projects at most 1024 counters."}
               last_increase_observed_at: {type: string, format: date-time, nullable: true, description: Sample time when counter increase was observed; not a packet timestamp}
         warnings: {type: array, items: {type: string}}
         limitations: {type: array, items: {type: string}}
@@ -192,7 +260,7 @@ components:
             ads: {type: boolean}
             adult: {type: boolean}
             gambling: {type: boolean}
-            bypass: {type: boolean, description: Encrypted DNS, Apple relay, VPN, Tor and proxy endpoints}
+            bypass: {type: boolean, description: "Encrypted DNS, Apple relay, VPN, Tor and proxy endpoints"}
         exceptions:
           type: array
           maxItems: 200
@@ -200,7 +268,7 @@ components:
             type: object
             required: [domain]
             properties:
-              domain: {type: string, maxLength: 253, description: Canonical public domain and all its subdomains; no URL, IP, wildcard or public suffix}
+              domain: {type: string, maxLength: 253, description: "Canonical public domain and all its subdomains; no URL, IP, wildcard or public suffix"}
               reason: {type: string, maxLength: 200}
     DNSFilterStatus:
       type: object
@@ -252,7 +320,7 @@ components:
         base_revision: {type: integer, format: int64}
         target_revision: {type: integer, format: int64}
         applied_revision: {type: integer, format: int64}
-        target_hash: {type: string, description: SHA-256 of the normalized requested policy, excluding revision}
+        target_hash: {type: string, description: "SHA-256 of the normalized requested policy, excluding revision"}
         started_at: {type: string, format: date-time}
         updated_at: {type: string, format: date-time}
         finished_at: {type: string, format: date-time}
@@ -435,7 +503,7 @@ components:
         history_started_at: {type: string, format: date-time, nullable: true}
         collected_at: {type: string, format: date-time, nullable: true}
         total_lookups: {type: integer, format: int64, minimum: 0}
-        unitemized_lookups: {type: integer, format: int64, minimum: 0, description: Lookups counted after a memory or per-day row bound was reached, without a device or site}
+        unitemized_lookups: {type: integer, format: int64, minimum: 0, description: "Lookups counted after a memory or per-day row bound was reached, without a device or site"}
         site_count: {type: integer, minimum: 0}
         points:
           type: array
@@ -465,7 +533,7 @@ components:
             required: [site, lookups, devices, first_seen, last_seen]
             properties:
               site: {type: string}
-              category: {type: string, description: Device-profile service the site belongs to, e.g. adult}
+              category: {type: string, description: "Device-profile service the site belongs to, e.g. adult"}
               lookups: {type: integer, format: int64, minimum: 0}
               devices: {type: integer, minimum: 0}
               first_seen: {type: integer, format: int64}
@@ -506,7 +574,7 @@ components:
               samples: {type: integer, minimum: 0}
     InterfaceInfo:
       type: object
-      required: [name, up, carrier, physical, default_route, score]
+      required: [name, up, carrier, carrier_known, physical, default_route, score]
       properties:
         name:
           type: string
@@ -518,6 +586,9 @@ components:
           type: boolean
         carrier:
           type: boolean
+        carrier_known:
+          type: boolean
+          description: A false value means the carrier state could not be observed
         physical:
           type: boolean
         default_route:
@@ -528,7 +599,7 @@ components:
 
     InterfaceDiscovery:
       type: object
-      required: [interfaces, warnings]
+      required: [interfaces]
       properties:
         wan:
           type: string
@@ -716,6 +787,432 @@ components:
           description: Compatibility JSON key; user-facing name is DNS Filter
 
 paths:
+  /gateway/summary:
+    get:
+      summary: Read the most recent gateway measurement
+      operationId: getGatewaySummary
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Cached link and monitoring results
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GatewaySummary'}
+        '503': {description: Gateway monitor unavailable}
+  /gateway/history:
+    get:
+      summary: Read gateway measurements for a time window
+      operationId: getGatewayHistory
+      security: [{sessionCookie: []}]
+      parameters:
+        - in: query
+          name: window
+          schema: {type: string, enum: [1h, 24h, 7d, 30d], default: 1h}
+      responses:
+        '200':
+          description: Time series for the selected window
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [window, points]
+                properties:
+                  window: {type: string}
+                  points:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        timestamp: {type: string, format: date-time}
+                        state: {type: string}
+                        latency_ms: {type: number}
+                        jitter_ms: {type: number}
+                        packet_loss_percent: {type: number}
+                        pppoe_uptime: {type: integer}
+        '400': {description: Unsupported window}
+        '503': {description: History unavailable}
+  /gateway/insights:
+    get:
+      summary: Read measured gateway uptime, outages and public IP changes
+      operationId: getGatewayInsights
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Aggregate results over the retained monitoring window
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  window_days: {type: integer}
+                  available: {type: boolean}
+                  sampled_hours: {type: integer}
+                  samples: {type: integer}
+                  up_samples: {type: integer}
+                  uptime_percent: {type: number}
+                  outages: {type: integer}
+                  first_sample: {type: string, format: date-time}
+                  last_sample: {type: string, format: date-time}
+                  public_ip_changes: {type: array, items: {type: object}}
+        '503': {description: Insights unavailable}
+  /gateway/settings:
+    get:
+      summary: Read gateway monitoring settings
+      operationId: getGatewaySettings
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Current monitoring settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GatewaySettings'}
+        '503': {description: Monitoring settings unavailable}
+    put:
+      summary: Change gateway monitoring settings
+      operationId: updateGatewaySettings
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/GatewaySettings'}
+      responses:
+        '200':
+          description: Saved monitoring settings
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/GatewaySettings'}
+        '400': {description: Invalid settings}
+        '503': {description: Monitor unavailable}
+  /gateway/diagnose:
+    post:
+      summary: Check the link, internet reachability, DNS and HTTPS
+      operationId: diagnoseGateway
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '200':
+          description: Individual checks with an overall result and likely cause
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [overall, cause, checks]
+                properties:
+                  overall: {type: string, enum: [healthy, degraded, failed]}
+                  cause: {type: string}
+                  checks:
+                    type: object
+                    additionalProperties:
+                      type: object
+                      properties:
+                        ok: {type: boolean}
+                        detail: {type: string}
+        '409': {description: Probe unavailable or in cooldown}
+        '503': {description: Monitor unavailable}
+  /system/actions/{action}:
+    post:
+      summary: Run an allowlisted service recovery action
+      operationId: runServiceAction
+      security: [{sessionCookie: [], csrfToken: []}]
+      parameters:
+        - in: path
+          name: action
+          required: true
+          schema: {type: string, enum: [wan-reconnect, dns-dhcp-restart, wireguard-restart]}
+      responses:
+        '200':
+          description: Completed service action
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  action: {type: string}
+        '404': {description: Unsupported action}
+        '409': {description: Action blocked or unsuccessful}
+  /devices/pauses:
+    get:
+      summary: List active device internet pauses
+      operationId: getDevicePauses
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Current pauses
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DevicePauses'}
+        '503': {description: Device pause status unavailable}
+  /devices/pause:
+    post:
+      summary: Pause internet access for one LAN device
+      operationId: pauseDevice
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ip]
+              properties:
+                ip: {type: string, format: ipv4}
+                seconds: {type: integer, enum: [0, 900, 3600], default: 0, description: Zero keeps the pause until manually resumed}
+      responses:
+        '200':
+          description: Updated list of pauses
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DevicePauses'}
+        '400': {description: Invalid address or duration}
+        '409': {description: Operation conflicts with router state}
+        '503': {description: Device pause helper unavailable}
+  /devices/resume:
+    post:
+      summary: Restore internet access for one paused LAN device
+      operationId: resumeDevice
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ip]
+              properties:
+                ip: {type: string, format: ipv4}
+      responses:
+        '200':
+          description: Updated list of pauses
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/DevicePauses'}
+        '400': {description: Invalid address or unexpected duration}
+        '409': {description: Operation conflicts with router state}
+        '503': {description: Device pause helper unavailable}
+  /health:
+    get:
+      summary: Read overall appliance health and individual checks
+      operationId: getHealth
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Read overall appliance health and individual checks
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [state, headline, checks, generated_at]
+                properties:
+                  state: {type: string}
+                  headline: {type: string}
+                  generated_at: {type: string, format: date-time}
+                  checks:
+                    type: array
+                    items:
+                      type: object
+                      properties:
+                        id: {type: string}
+                        label: {type: string}
+                        state: {type: string}
+                        summary: {type: string}
+        '401': {description: Authentication required}
+  /startup/boots:
+    get:
+      summary: List summaries of retained startup captures
+      operationId: listStartupBoots
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: List summaries of retained startup captures
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  boots: {type: array, items: {type: object}}
+                  retained_boots: {type: integer}
+                  capture_minutes: {type: integer}
+                  generated_at: {type: string, format: date-time}
+        '503': {description: Startup diagnostics unavailable}
+  /startup/boots/{id}:
+    get:
+      summary: Read a retained boot and its startup samples
+      operationId: getStartupBoot
+      security: [{sessionCookie: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Read a retained boot and its startup samples
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  boot: {type: object}
+                  status: {type: string}
+                  generated_at: {type: string, format: date-time}
+        '404': {description: Capture not found}
+        '503': {description: Capture unavailable}
+  /snapshots/{id}:
+    delete:
+      summary: Delete a saved configuration snapshot
+      operationId: deleteSnapshot
+      security: [{sessionCookie: [], csrfToken: []}]
+      parameters:
+        - {in: path, name: id, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Delete a saved configuration snapshot
+          content:
+            application/json:
+              schema: {type: object, properties: {success: {type: boolean}}}
+        '404': {description: Snapshot not found}
+        '422': {description: Snapshot integrity check failed}
+        '500': {description: Snapshot store unavailable}
+        '503': {description: Snapshot storage unavailable}
+  /wireguard/client/keys:
+    post:
+      summary: Generate a WireGuard client key pair
+      operationId: generateWireGuardClientKeys
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '200':
+          description: Fresh client keys for the caller to store securely
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [private_key, public_key]
+                properties:
+                  private_key: {type: string, format: password, description: Keep this private key confidential}
+                  public_key: {type: string}
+        '500': {description: Key generation failed}
+  /firmware/status:
+    get:
+      summary: Read release availability and installation readiness
+      operationId: getFirmwareStatus
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Read release availability and installation readiness
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FirmwareStatus'}
+        '401': {description: Authentication required}
+  /firmware/local-status:
+    get:
+      summary: Read the locally installed firmware slots
+      operationId: getLocalFirmwareStatus
+      security: [{sessionCookie: []}]
+      responses:
+        '200':
+          description: Read the locally installed firmware slots
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FirmwareStatus'}
+        '503': {description: Local update state unavailable}
+  /firmware/check:
+    post:
+      summary: Check for a signed release on the selected channel
+      operationId: checkFirmware
+      security: [{sessionCookie: [], csrfToken: []}]
+      responses:
+        '200':
+          description: Updated status including any check error
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FirmwareStatus'}
+        '429': {description: Check requested too soon}
+        '503': {description: Release checking unavailable}
+  /firmware/channel:
+    post:
+      summary: Select the release channel
+      operationId: changeFirmwareChannel
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [channel]
+              properties:
+                channel: {type: string, enum: [stable, beta]}
+      responses:
+        '200':
+          description: Select the release channel
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/FirmwareStatus'}
+        '400': {description: Invalid JSON}
+        '422': {description: Channel must be stable or beta}
+        '500': {description: Failed to store the channel}
+  /firmware/update:
+    post:
+      summary: Start installation of the selected release
+      operationId: installFirmware
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [candidate_id, target_version]
+              properties:
+                candidate_id: {type: string}
+                target_version: {type: string}
+                idempotency_key: {type: string}
+      responses:
+        '202':
+          description: Operation accepted. Poll firmware status for the outcome.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  operation: {type: object}
+                  status: {$ref: '#/components/schemas/FirmwareStatus'}
+        '400': {description: Missing candidate or target version}
+        '409': {description: Update blocked or candidate superseded}
+        '500': {description: Could not record the operation}
+  /firmware/upload:
+    post:
+      summary: Verify and stage an uploaded signed release
+      operationId: uploadFirmware
+      security: [{sessionCookie: [], csrfToken: []}]
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [manifest, archive]
+              additionalProperties: false
+              properties:
+                manifest: {type: string, format: binary, description: Signed release manifest}
+                archive: {type: string, format: binary, description: Release tar.gz archive}
+      responses:
+        '202':
+          description: Signed release staged and activation requested
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  success: {type: boolean}
+                  operation: {type: object}
+                  state: {type: string}
+                  version: {type: string}
+                  message: {type: string}
+        '400': {description: Invalid multipart upload}
+        '409': {description: Update blocked or release is not newer}
+        '413': {description: Request or file exceeds size limit}
+        '422': {description: Release rejected or staging failed}
+        '507': {description: Insufficient staging space}
   /gateway/probe:
     post:
       summary: Collect a fresh gateway measurement without changing network configuration
@@ -726,19 +1223,10 @@ paths:
           description: Fresh gateway summary with timestamp, link and per-target probe results
           content:
             application/json:
-              schema:
-                type: object
-                required: [available, enabled, state, timestamp, link]
-                properties:
-                  available: {type: boolean}
-                  enabled: {type: boolean}
-                  state: {type: string, enum: [unknown, healthy, degraded, offline, flapping]}
-                  timestamp: {type: string, format: date-time}
-                  link: {type: object}
-                  targets: {type: array, items: {type: object}}
+              schema: {$ref: '#/components/schemas/GatewaySummary'}
         '401': {description: Authentication required}
-        '403': {description: Untrusted network, read-only session or missing CSRF token}
-        '409': {description: Disabled monitoring, concurrent check, cooldown or failed measurement}
+        '403': {description: "Untrusted network, read-only session or missing CSRF token"}
+        '409': {description: "Disabled monitoring, concurrent check, cooldown or failed measurement"}
         '503': {description: Monitoring unavailable}
   /gateway/recovery:
     get:
@@ -1039,7 +1527,7 @@ paths:
         '200': {description: Alert reviewed}
         '400': {description: Invalid ID}
         '401': {description: Authentication required}
-        '403': {description: Untrusted network, invalid CSRF token or read-only session}
+        '403': {description: "Untrusted network, invalid CSRF token or read-only session"}
         '404': {description: Alert not found}
         '503': {description: Monitoring unavailable}
   /dns-activity/alerts/{id}/ignore:
@@ -1053,7 +1541,7 @@ paths:
         '200': {description: Exception saved}
         '400': {description: Invalid ID}
         '401': {description: Authentication required}
-        '403': {description: Untrusted network, invalid CSRF token or read-only session}
+        '403': {description: "Untrusted network, invalid CSRF token or read-only session"}
         '404': {description: Alert not found}
         '503': {description: Monitoring unavailable or exception limit reached}
   /dns-activity/alerts/exceptions:
@@ -1083,7 +1571,7 @@ paths:
         '200': {description: Exception removed; unreviewed retained matches can alert again}
         '400': {description: Invalid ID}
         '401': {description: Authentication required}
-        '403': {description: Untrusted network, invalid CSRF token or read-only session}
+        '403': {description: "Untrusted network, invalid CSRF token or read-only session"}
         '404': {description: Exception not found}
         '503': {description: Monitoring unavailable}
   /dns-activity/alerts/refresh:
@@ -1094,7 +1582,7 @@ paths:
       responses:
         '202': {description: Update queued; poll summary for source state}
         '401': {description: Authentication required}
-        '403': {description: Untrusted network, invalid CSRF token or read-only session}
+        '403': {description: "Untrusted network, invalid CSRF token or read-only session"}
         '409': {description: Recording is disabled}
         '429': {description: Refresh requested too recently; Retry-After is 300 seconds}
         '503': {description: Monitoring unavailable}
@@ -1119,7 +1607,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/DNSActivity'}
-        '400': {description: Unsupported period, device or search}
+        '400': {description: "Unsupported period, device or search"}
         '401': {description: Authentication required}
         '403': {description: Untrusted management network}
         '503': {description: DNS activity storage unavailable}
@@ -1160,7 +1648,7 @@ paths:
               schema: {$ref: '#/components/schemas/DNSActivitySettings'}
         '400': {description: Invalid setting}
         '401': {description: Authentication required}
-        '403': {description: Untrusted management network, missing CSRF token or read-only session}
+        '403': {description: "Untrusted management network, missing CSRF token or read-only session"}
         '503': {description: DNS activity unavailable}
   /dns-activity/recent:
     get:
@@ -1209,7 +1697,7 @@ paths:
       responses:
         '200': {description: History deleted}
         '401': {description: Authentication required}
-        '403': {description: Untrusted management network, missing CSRF token or read-only session}
+        '403': {description: "Untrusted management network, missing CSRF token or read-only session"}
         '503': {description: DNS activity unavailable}
   /firewall/activity:
     get:
@@ -1254,7 +1742,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/FirewallExplanation'}
-        '400': {description: Invalid IPv4 address, protocol or port}
+        '400': {description: "Invalid IPv4 address, protocol or port"}
         '401': {description: Authentication required}
         '403': {description: Untrusted management network}
   /config/preview:
@@ -1426,22 +1914,6 @@ paths:
                             hostname:
                               type: string
 
-  /system/interfaces:
-    get:
-      summary: Discover current Linux interface candidates
-      operationId: discoverSystemInterfaces
-      security:
-        - sessionCookie: []
-      responses:
-        '200':
-          description: Candidate interfaces and recommendation signals
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/InterfaceDiscovery'
-        '503':
-          description: Linux interface discovery is unavailable
-
   /config:
     get:
       summary: Get active canonical configuration model
@@ -1563,7 +2035,7 @@ paths:
         - sessionCookie: []
       responses:
         '200': {description: Recovery status; operation and pending are null when absent}
-        '503': {description: Recovery, export history or snapshot storage unavailable; do not infer an empty history}
+        '503': {description: "Recovery, export history or snapshot storage unavailable; do not infer an empty history"}
 
   /recovery/operations/{id}/dns:
     post:
@@ -1577,7 +2049,7 @@ paths:
       responses:
         '202': {description: DNS restore accepted; operation is dns_running}
         '404': {description: Operation unavailable}
-        '409': {description: Pending change, wrong operation state or concurrent DNS update}
+        '409': {description: "Pending change, wrong operation state or concurrent DNS update"}
         '503': {description: DNS service or durable storage unavailable}
 
   /recovery/operations/{id}/dismiss:
@@ -1807,6 +2279,10 @@ paths:
   /transactions/pending:
     get:
       summary: Read the current commit-confirm transaction
+      description: |
+        When pending is true, remaining_ms is the remaining confirmation time
+        measured on the router. It is null once a committed change is waiting
+        for recovery. Offer manual rollback only while rollback_available is true.
       operationId: getPendingTransaction
       security:
         - sessionCookie: []
@@ -1828,6 +2304,39 @@ paths:
       responses:
         '200': { description: Transaction committed }
         '409': { description: Transaction is not awaiting confirmation }
+
+  /transactions/{id}/rollback:
+    post:
+      summary: Restore the previous configuration before confirmation expires
+      description: |
+        Discards only the named unconfirmed change. A verified restore cancels
+        its timer. An unverified attempt keeps automatic rollback armed and
+        blocks confirmation. This operation accepts no request body.
+      operationId: rollbackTransaction
+      security:
+        - sessionCookie: []
+          csrfToken: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string }
+      responses:
+        '200':
+          description: Previous configuration restored and verified
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, state]
+                properties:
+                  id: { type: string }
+                  state: { type: string, enum: [RolledBack] }
+        '400': { description: Request body supplied }
+        '401': { description: Session required }
+        '403': { description: Write access and a valid CSRF token required }
+        '409': { description: The named change is no longer awaiting confirmation }
+        '503': { description: Restore could not be verified and automatic rollback remains scheduled }
 
   /recovery/reconcile:
     post:
@@ -1866,7 +2375,7 @@ paths:
       responses:
         '200': { description: Import applied }
         '202': { description: Import awaits connectivity confirmation }
-        '404': { description: Preview expired, replaced, consumed or owned by a different session }
+        '404': { description: "Preview expired, replaced, consumed or owned by a different session" }
         '409': { description: Current revision differs from the reviewed revision or another restore is unfinished }
         '422': { description: Unsafe transition or apply failure; inspect transaction and recovery status }
 
@@ -1943,7 +2452,7 @@ paths:
       responses:
         '200': { description: Backup applied }
         '202': { description: Backup awaits connectivity confirmation }
-        '404': { description: Preview expired, replaced, consumed or owned by a different session }
+        '404': { description: "Preview expired, replaced, consumed or owned by a different session" }
         '409': { description: Current revision differs from the reviewed revision or another restore is unfinished }
         '422': { description: Unsafe transition or apply failure; inspect transaction and recovery status }
 
@@ -1991,6 +2500,7 @@ paths:
                     properties:
                       available: {type: boolean}
                       enabled: {type: boolean}
+                      truncated: {type: boolean, description: More devices have accounting activity than fit in this response}
                       devices:
                         type: array
                         maxItems: 512
@@ -1998,7 +2508,7 @@ paths:
                           type: object
                           properties:
                             address: {type: string}
-                            last_seen_epoch: {type: integer, format: int64, description: Traffic sample time at this address, not proof of a device identity}
+                            last_seen_epoch: {type: integer, format: int64, description: "Traffic sample time at this address, not proof of a device identity"}
                             month_bytes: {type: integer, format: int64}
                             new_this_month: {type: boolean}
   /network/leases:
@@ -2040,7 +2550,7 @@ paths:
           content:
             application/json:
               schema: {$ref: '#/components/schemas/LANAddressAssessment'}
-        '400': {description: Invalid address, MAC or reservation ID}
+        '400': {description: "Invalid address, MAC or reservation ID"}
   /system/interfaces:
     get:
       summary: Discover management-visible interface and carrier observations
@@ -2048,23 +2558,10 @@ paths:
       security: [{sessionCookie: []}]
       responses:
         '200':
-          description: Available interfaces and discovery warnings; carrier is unknown when carrier_known is false. Partial inventory may be returned; setup still requires two eligible interfaces.
+          description: A partial inventory is returned when fewer than two interfaces are available. Roles remain empty until a pair can be recommended. Carrier is unknown when carrier_known is false.
           content:
             application/json:
-              schema:
-                type: object
-                properties:
-                  interfaces:
-                    type: array
-                    items:
-                      type: object
-                      properties:
-                        name: {type: string}
-                        mac_address: {type: string}
-                        up: {type: boolean}
-                        carrier: {type: boolean}
-                        carrier_known: {type: boolean}
-                  warnings: {type: array, items: {type: string}}
+              schema: {$ref: '#/components/schemas/InterfaceDiscovery'}
         '503': {description: Interface inventory unavailable}
 
   /network/wol:

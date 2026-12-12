@@ -1,7 +1,7 @@
 import ReservationDialog from "./ReservationDialog";
 import { useCallback, useMemo, useRef, useState } from "react";
 import type { AccountingSnapshot, DeviceUsage, RouterConfig } from "../api-types";
-import { apiFetch } from "../lib/api";
+import { useReadOnlySession, apiFetch } from "../lib/api";
 import { recentDeviceActivity } from "../lib/deviceActivity";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import "./DeviceLeasesTable.css";
@@ -82,6 +82,7 @@ function deviceIdentity(device: { mac?: string; address?: string }) {
 }
 
 export default function DeviceLeasesTable({ leases, config, onReservationSaved, view = "known", compact = false }: Props) {
+  const readOnly = useReadOnlySession();
   const activeOnly = view === "active";
   const [searchQuery, setSearchQuery] = useState("");
   const [accounting, setAccounting] = useState<AccountingSnapshot | null>(null);
@@ -344,16 +345,16 @@ export default function DeviceLeasesTable({ leases, config, onReservationSaved, 
                     {showData && <td data-label="Data" className="elegant-cell-data" title="Traffic this month">{typeof row.monthBytes === "number" ? formatBytes(row.monthBytes) : "—"}</td>}
                   <td data-label="Actions" className="elegant-cell-actions">
                     <div className="device-row-actions">
-                      {row.mac && <button type="button" disabled={wakeBusyMac === row.mac} onClick={() => void wakeDevice(row.mac!)} className="device-reserve-button device-action-wake" title="Send a Wake-on-LAN magic packet" aria-label={`Wake ${row.hostname || row.mac}`}>{wakeBusyMac === row.mac ? "Waking…" : "Wake"}</button>}
+                      {row.mac && <button type="button" disabled={readOnly || wakeBusyMac === row.mac} onClick={() => void wakeDevice(row.mac!)} className="device-reserve-button device-action-wake" title="Send a Wake-on-LAN magic packet" aria-label={`Wake ${row.hostname || row.mac}`}>{wakeBusyMac === row.mac ? "Waking…" : "Wake"}</button>}
                       {pause ? (
-                        <button className="device-pause-button is-resume" disabled={busy} onClick={() => void resumeDevice(row.ip_address)} type="button">{busy ? "Working…" : "Resume"}</button>
+                        <button className="device-pause-button is-resume" disabled={readOnly || busy} onClick={() => void resumeDevice(row.ip_address)} type="button">{busy ? "Working…" : "Resume"}</button>
                       ) : (
                         <div className="device-pause-control">
-                          <button className="device-pause-button" disabled={busy} onClick={() => setPauseMenuIP(pauseMenuIP === row.ip_address ? null : row.ip_address)} type="button">Pause Internet</button>
+                          <button className="device-pause-button" disabled={readOnly || busy} onClick={() => setPauseMenuIP(pauseMenuIP === row.ip_address ? null : row.ip_address)} type="button">Pause Internet</button>
                           {pauseMenuIP === row.ip_address && <div className="device-pause-menu" role="menu"><button onClick={() => void setDevicePause(row.ip_address, 900)} type="button">15 min</button><button onClick={() => void setDevicePause(row.ip_address, 3600)} type="button">1 hour</button><button onClick={() => void setDevicePause(row.ip_address, 0)} type="button">Until resumed</button></div>}
                         </div>
                       )}
-                      {row.liveLease && !isStatic && <button type="button" onClick={e => { e.currentTarget.focus(); openReservationDialog({ ...row.liveLease!, hostname: row.hostname }); }} className="device-reserve-button device-action-reserve" title="Add static DHCP reservation" aria-label={`Reserve an IP address for ${row.hostname || row.mac}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg><span>Reserve IP</span></button>}
+                      {row.liveLease && !isStatic && <button disabled={readOnly} type="button" onClick={e => { e.currentTarget.focus(); openReservationDialog({ ...row.liveLease!, hostname: row.hostname }); }} className="device-reserve-button device-action-reserve" title="Add static DHCP reservation" aria-label={`Reserve an IP address for ${row.hostname || row.mac}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg><span>Reserve IP</span></button>}
                     </div>
                   </td>
                 </tr>

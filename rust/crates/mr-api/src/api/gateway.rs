@@ -228,7 +228,7 @@ impl Server {
             }
         }
         if let Some(list) = recoveries.as_mut() {
-            list.sort_by(|a, b| b.timestamp.cmp(&a.timestamp));
+            list.sort_by_key(|event| std::cmp::Reverse(event.timestamp));
             list.truncate(20);
         }
         write_json(200, &json!({"outages": outages, "outage_window_days": 7, "recoveries": recoveries, "recovery_history_available": available}))
@@ -247,10 +247,10 @@ impl Server {
             return write_json(200, &previous);
         }
         let mut result = recovery_status(
-            self.engine.get_current_config().wan.enabled,
+            self.engine.config_snapshot().wan.enabled,
             &monitor.summary(),
             &self.engine.get_status(),
-            self.engine.get_pending_transaction().is_some(),
+            self.engine.has_pending_transaction(),
             previous.disconnected_since,
             previous.last_attempt_at,
             Time::now(),
@@ -341,7 +341,7 @@ impl Server {
         let Ok(candidate) = decode_json::<SystemConfig>(r) else {
             return write_json(400, &json!({"error": "Invalid configuration payload."}));
         };
-        let current = self.engine.get_current_config();
+        let current = self.engine.config_snapshot();
         let candidate = restore_redacted_config(&candidate, &current);
         if let Err(err) = management_continuity_err(&candidate, &r.remote_addr) {
             return write_json(403, &json!({"error": err}));
@@ -363,7 +363,7 @@ impl Server {
     }
 
     pub(crate) fn handle_discover_interfaces(&self, _r: &mut Request<'_>) -> Response {
-        match crate::network::discover() {
+        match crate::network::inventory() {
             Ok(result) => write_json(200, &result),
             Err(err) => Response::json(503, &json!({"error": err})),
         }
@@ -377,16 +377,16 @@ fn run_gateway_auto_recovery(server: std::sync::Weak<Server>, monitor: Arc<Monit
     let (mut down, mut last, mut last_result): (Option<Time>, Option<Time>, String) = (None, None, String::new());
     while stop.sleep(AUTO_RECOVERY_POLL_INTERVAL) {
         let Some(server) = server.upgrade() else { return };
-        let cfg = server.engine.get_current_config();
+        let wan_enabled = server.engine.config_snapshot().wan.enabled;
         let summary = monitor.summary();
         let now = Time::now();
         let status = server.engine.get_status();
-        let pending = server.engine.get_pending_transaction().is_some();
-        let mut view = recovery_status(cfg.wan.enabled, &summary, &status, pending, down, last, now);
+        let pending = server.engine.has_pending_transaction();
+        let mut view = recovery_status(wan_enabled, &summary, &status, pending, down, last, now);
         view.last_result = last_result.clone();
         server.store_recovery_view(&view);
         // Unmeasurable evidence restarts the outage clock.
-        if !cfg.wan.enabled || !usable_outage_evidence(&summary, now) {
+        if !wan_enabled || !usable_outage_evidence(&summary, now) {
             down = None;
             view.disconnected_since = None;
             view.next_attempt_at = None;
@@ -399,7 +399,7 @@ fn run_gateway_auto_recovery(server: std::sync::Weak<Server>, monitor: Arc<Monit
             server.store_recovery_view(&view);
             continue;
         }
-        if !auto_recovery_due(cfg.wan.enabled, &summary, &status, pending, down, last, now) {
+        if !auto_recovery_due(wan_enabled, &summary, &status, pending, down, last, now) {
             continue;
         }
         last = Some(now);

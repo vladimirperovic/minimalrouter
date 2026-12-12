@@ -66,7 +66,7 @@ export default function WireGuardPeerDetails({ details, onClose }: Props) {
     { label: "Last handshake", value: formatHandshake(handshake), hint: peer.enabled && !online ? "The peer has not completed a handshake yet. It appears once the device connects." : undefined },
     { label: "Tunnel IP", value: tunnelIP, mono: true, hint: "The address this device holds inside the tunnel." },
     { label: "Endpoint", value: endpoint || "Not learned", mono: true, hint: "The public address and port the peer last contacted the router from. It is learned from traffic, so it stays empty until the device connects and can change when the device moves network." },
-    { label: "Public key", value: peer.public_key, mono: true, hint: "Identifies the peer. Safe to share; the private key never leaves the device." },
+    { label: "Public key", value: peer.public_key || "Unavailable", mono: true, hint: "Identifies the peer. Only share the public key." },
     { label: "Preshared key", value: peer.preshared_key ? "Configured" : "Not used", hint: "An optional extra symmetric secret layered on top of the key exchange." },
     { label: "Received", value: formatBytes(live?.rx_bytes || 0), mono: true },
     { label: "Sent", value: formatBytes(live?.tx_bytes || 0), mono: true },

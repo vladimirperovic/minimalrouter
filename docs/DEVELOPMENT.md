@@ -1,6 +1,6 @@
 # Development guide
 
-Minimal Router OS is a **Beta (v0.4.2)** Rust and React project. The production
+Minimal Router OS is a **Beta (v0.5.0)** Rust and React project. The production
 appliance runs on Alpine Linux; ordinary unit and frontend work can be done on
 macOS or Linux without altering the developer's network.
 
@@ -66,6 +66,32 @@ make dist
 ```
 
 Generated archives are local build output and must not be committed.
+
+## Local reliability and capacity tests
+
+Run these commands from `rust/` with the project's Rust toolchain. Tests use
+temporary databases and synthetic accounts. The disk and memory tests impose
+SQLite limits inside a fixture or a disposable process.
+
+```sh
+MINIMALROUTER_SLOW_TESTS=1 cargo test --workspace --locked
+cargo test --release --locked --test capacity inventory_signals -- --nocapture
+cargo test --release --locked --test capacity million_dns_rows -- --ignored --nocapture
+cargo test --release --locked -p mr-services --lib full_catalog_round -- --ignored --nocapture
+python tools/soak.py --seconds 86400 --interval 30
+```
+
+The last command needs Python 3 and `psutil`. It runs four authenticated
+in-process API reads per second, records 1,000 synthetic device counters each
+minute and renews the read-only session each hour. Choose up to 259,200 seconds
+for a three-day run. Keep the machine awake and avoid cleaning the Cargo
+target directory while the test is active.
+
+Each run writes `status.json`, `samples.jsonl` and `worker.log` under
+`target/soak/<UTC start>/`. Check the final status, duration, sample gaps
+and worker result. Compare RSS and CPU over equal intervals with the same
+workload. This measures the API and SQLite process only. Use the separate
+appliance Lab for forwarding, helper and driver behavior.
 
 ## Clean Alpine smoke test
 

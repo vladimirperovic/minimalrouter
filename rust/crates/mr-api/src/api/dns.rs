@@ -67,6 +67,11 @@ fn merge<A: Serialize, B: Serialize>(a: &A, b: &B) -> Value {
     left
 }
 
+struct DNSActivityRuntime {
+    store: Arc<crate::accounting::Store>,
+    collector: Arc<DNSCollector>,
+}
+
 #[derive(Serialize, Clone)]
 struct DNSFilterDevice {
     ip: String,
@@ -245,7 +250,7 @@ impl Server {
     }
 
     fn dns_filter_context(&self) -> DNSFilterContext {
-        let (cfg, now) = (self.engine.get_current_config(), Time::now());
+        let (cfg, now) = (self.engine.config_snapshot(), Time::now());
         let mut devices: BTreeMap<String, DNSFilterDevice> = BTreeMap::new();
         for lease in telemetry::current_dhcp_leases() {
             devices.insert(lease.ip_address.clone(), DNSFilterDevice { ip: lease.ip_address.clone(), name: lease.hostname.clone(), reserved: false });
@@ -254,7 +259,7 @@ impl Server {
             devices.insert(lease.ip_address.clone(), DNSFilterDevice { ip: lease.ip_address.clone(), name: lease.hostname.clone(), reserved: true });
         }
         let mut blockers = Vec::new();
-        if self.engine.get_pending_transaction().is_some() {
+        if self.engine.has_pending_transaction() {
             blockers.push("Confirm or roll back the pending network change first.".to_string());
         }
         if self.engine.get_status().recovery_required {
@@ -341,7 +346,7 @@ impl Server {
         }
         let trimmed = req.domain.trim();
         let domain = trimmed.strip_suffix('.').unwrap_or(trimmed).to_lowercase();
-        let (cfg, leases) = (self.engine.get_current_config(), telemetry::current_dhcp_leases());
+        let (cfg, leases) = (self.engine.config_snapshot(), telemetry::current_dhcp_leases());
         let check = if local_dns_match(&cfg, &leases, &domain).is_some() {
             let Ok(status) = filter.status(Instant::now() + STATUS_DEADLINE) else { return Response::error("DNS filter status unavailable", 503) };
             dnsfilter::Check {
@@ -375,27 +380,29 @@ impl Server {
 
     /// Without the accounting store there is nowhere to keep the setting or
     /// the history.
-    fn dns_activity_settings(&self) -> Result<(Option<Arc<crate::accounting::Store>>, Option<Arc<DNSCollector>>, DNSSettings)> {
+    fn dns_activity_settings(&self) -> Result<(Option<DNSActivityRuntime>, DNSSettings)> {
         let subsystems = self.subsystems();
         let (Some(store), Some(collector)) = (subsystems.accounting.clone(), subsystems.dns_collector.clone()) else {
-            return Ok((None, None, DNSSettings { enabled: false, retention_days: DEFAULT_DNS_RETENTION_DAYS }));
+            return Ok((None, DNSSettings { enabled: false, retention_days: DEFAULT_DNS_RETENTION_DAYS }));
         };
         drop(subsystems);
         let settings = store.dns_settings()?;
-        Ok((Some(store), Some(collector), settings))
+        Ok((Some(DNSActivityRuntime { store, collector }), settings))
     }
 
     pub(crate) fn handle_get_dns_activity_settings(&self, _r: &mut Request<'_>) -> Response {
         match self.dns_activity_settings() {
-            Ok((store, _, settings)) => {
-                write_json(200, &json!({"available": store.is_some(), "enabled": settings.enabled, "retention_days": settings.retention_days}))
+            Ok((runtime, settings)) => {
+                write_json(200, &json!({"available": runtime.is_some(), "enabled": settings.enabled, "retention_days": settings.retention_days}))
             }
             Err(_) => Response::error("DNS activity settings are unavailable", 503),
         }
     }
 
     pub(crate) fn handle_put_dns_activity_settings(&self, r: &mut Request<'_>) -> Response {
-        let Ok((Some(store), Some(collector), previous)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
+        let Ok((Some(DNSActivityRuntime { store, collector }), previous)) = self.dns_activity_settings() else {
+            return Response::error("DNS activity is unavailable", 503);
+        };
         let Ok(next) = decode_json::<DNSSettings>(r) else { return Response::error("Invalid DNS activity settings", 400) };
         if let Err(err) = store.set_dns_settings(&next) {
             return Response::error(&err.to_string(), 400);
@@ -426,9 +433,9 @@ impl Server {
             Ok(range) => range,
             Err(err) => return Response::error(&err.to_string(), 400),
         };
-        let Ok((store, collector, settings)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
+        let Ok((runtime, settings)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
         let mut result = DNSActivity {
-            available: store.is_some() && collector.is_some(),
+            available: runtime.is_some(),
             enabled: settings.enabled,
             retention_days: settings.retention_days,
             period: period.clone(),
@@ -439,14 +446,14 @@ impl Server {
             ..Default::default()
         };
         // Rows awaiting deletion after a disable are never served.
-        if let (true, true, Some(store)) = (result.available, settings.enabled, store) {
+        if let Some(DNSActivityRuntime { store, .. }) = runtime.as_ref().filter(|_| settings.enabled) {
             let sites: Vec<String> = DNS_CATEGORIES.keys().cloned().collect();
             let Ok(mut activity) = store.dns_activity(now, &DNSQuery { period: period.clone(), device, search, flagged_sites: sites, site_limit: 0 }) else {
                 return Response::error("DNS activity is unavailable", 503);
             };
             activity.enabled = true;
             activity.retention_days = settings.retention_days;
-            let labels = device_labels(&self.engine.get_current_config());
+            let labels = device_labels(&self.engine.config_snapshot());
             for device in activity.devices.iter_mut() {
                 if let Some((hostname, mac)) = labels.get(&device.address) {
                     device.hostname = hostname.clone();
@@ -464,7 +471,8 @@ impl Server {
             }
             result = activity;
         }
-        result.collection = collector.map(|c| c.status(now)).unwrap_or_else(|| DNSCollectionStatus { state: "unavailable".into(), ..Default::default() });
+        result.collection =
+            runtime.map(|r| r.collector.status(now)).unwrap_or_else(|| DNSCollectionStatus { state: "unavailable".into(), ..Default::default() });
         if !settings.enabled {
             result.collection.state = "disabled".into();
         }
@@ -482,11 +490,11 @@ impl Server {
                 None => return Response::error("limit must be between 1 and 2000", 400),
             }
         }
-        let Ok((_, collector, settings)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
+        let Ok((runtime, settings)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
         let mut entries = Vec::new();
-        if let Some(collector) = collector.as_ref().filter(|_| settings.enabled) {
+        if let Some(DNSActivityRuntime { collector, .. }) = runtime.as_ref().filter(|_| settings.enabled) {
             entries = collector.recent(&device, limit);
-            let labels: HashMap<String, (String, String)> = device_labels(&self.engine.get_current_config());
+            let labels: HashMap<String, (String, String)> = device_labels(&self.engine.config_snapshot());
             for entry in entries.iter_mut() {
                 entry.category = category(&entry.site);
                 if let Some((hostname, _)) = labels.get(&entry.address) {
@@ -494,7 +502,7 @@ impl Server {
                 }
             }
         }
-        write_json(200, &json!({"available": collector.is_some(), "enabled": settings.enabled, "entries": entries}))
+        write_json(200, &json!({"available": runtime.is_some(), "enabled": settings.enabled, "entries": entries}))
     }
 
     pub(crate) fn handle_dns_activity_clear(&self, r: &mut Request<'_>) -> Response {

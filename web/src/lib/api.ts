@@ -1,8 +1,16 @@
+import { useSyncExternalStore } from "react";
 import { demoApiFetch, isDemoMode } from "./demoApi";
 
 let csrfToken = "";
-
-const WAN_ESTIMATE_STORAGE_KEY = "minimalrouter:wan-speed-estimate";
+let readOnly = false;
+const sessionListeners = new Set<() => void>();
+function subscribeSession(listener: () => void) {
+  sessionListeners.add(listener);
+  return () => { sessionListeners.delete(listener); };
+}
+export function useReadOnlySession() {
+  return useSyncExternalStore(subscribeSession, () => readOnly);
+}
 
 type CachedResponse = {
   response: Response;
@@ -16,7 +24,6 @@ type CachedResponse = {
 // wait for a polling TTL to become visible.
 const PASSIVE_GET_TTL_MS = new Map<string, number>([
   ["/api/v1/system", 5_000],
-  ["/api/v1/transactions/pending", 5_000],
   ["/api/v1/config", 30_000],
   ["/api/v1/gateway/summary", 30_000],
   ["/api/v1/gateway/settings", 30_000],
@@ -26,18 +33,23 @@ const PASSIVE_GET_TTL_MS = new Map<string, number>([
   ["/api/v1/health", 30_000],
 ]);
 
+type PendingGet = { response: Promise<Response>; controller: AbortController; readers: number };
+const MAX_PASSIVE_RESPONSES = 32;
 const passiveGetCache = new Map<string, CachedResponse>();
-const passiveGetInFlight = new Map<string, Promise<Response>>();
-let passiveGetEpoch = 0;
+const passiveGetInFlight = new Map<string, PendingGet>();
 
-export function setCSRFToken(token: string) {
-  if (csrfToken !== token) clearPassiveGetCache();
+export function setCSRFToken(token: string, isReadOnly = false) {
+  if (csrfToken !== token || readOnly !== isReadOnly) clearPassiveGetCache();
   csrfToken = token;
+  if (readOnly !== isReadOnly) {
+    readOnly = isReadOnly;
+    sessionListeners.forEach(listener => listener());
+  }
 }
 
 export async function refreshSession(): Promise<boolean> {
   if (isDemoMode) {
-    csrfToken = "public-demo";
+    setCSRFToken("public-demo");
     return true;
   }
   try {
@@ -46,82 +58,60 @@ export async function refreshSession(): Promise<boolean> {
       cache: "no-store",
     });
     if (!response.ok) {
-      csrfToken = "";
+      setCSRFToken("");
       return false;
     }
     const contentType = response.headers.get("content-type") ?? "";
     if (!contentType.includes("application/json")) {
-      csrfToken = "";
+      setCSRFToken("");
       return false;
     }
-    const session = (await response.json()) as { csrf_token?: string };
-    csrfToken = session.csrf_token ?? "";
+    const session = (await response.json()) as { csrf_token?: string; read_only?: boolean };
+    setCSRFToken(session.csrf_token ?? "", session.read_only === true);
     return csrfToken !== "";
   } catch {
-    csrfToken = "";
+    setCSRFToken("");
     return false;
   }
 }
 
-function requestPath(input: RequestInfo | URL): string {
-  const rawURL = typeof input === "string" ? input : input instanceof URL ? input.pathname : input.url;
-  try {
-    return new URL(rawURL, window.location.origin).pathname;
-  } catch {
-    return rawURL;
-  }
-}
-
-function trackWANSpeedEstimate(input: RequestInfo | URL, method: string, response: Response) {
-  if (method !== "POST" || !response.ok || requestPath(input) !== "/api/v1/qos/speedtest") return;
-  void response.clone().json().then((body: { download_mbps?: unknown; upload_mbps?: unknown }) => {
-    const download = Number(body.download_mbps);
-    const upload = Number(body.upload_mbps);
-    if (!Number.isFinite(download) || download <= 0 || !Number.isFinite(upload) || upload <= 0) return;
-    try {
-      window.localStorage.setItem(WAN_ESTIMATE_STORAGE_KEY, JSON.stringify({
-        download_mbps: download,
-        upload_mbps: upload,
-        measured_at: Date.now(),
-      }));
-      window.dispatchEvent(new Event("minimalrouter:wan-speed-estimate"));
-    } catch {
-      // Browser storage is optional. The speed test result itself is still valid.
-    }
-  }).catch(() => undefined);
-}
-
-function requestCacheKey(input: RequestInfo | URL): string {
-  const rawURL = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-  try {
-    const url = new URL(rawURL, window.location.origin);
-    return `${url.pathname}${url.search}`;
-  } catch {
-    return rawURL;
-  }
-}
-
-function passiveTTL(path: string): number | null {
-  for (const [prefix, ttl] of PASSIVE_GET_TTL_MS) {
-    if (path === prefix || path.startsWith(`${prefix}?`)) return ttl;
-  }
-  return null;
+function requestURL(input: RequestInfo | URL): URL {
+  return input instanceof URL ? input : new URL(typeof input === "string" ? input : input.url, window.location.origin);
 }
 
 function clearPassiveGetCache() {
-  // An older GET may already be on the wire when a mutation succeeds. Bumping
-  // the epoch prevents that pre-mutation response from repopulating the cache
-  // after invalidation and hiding the freshly committed configuration/status.
-  passiveGetEpoch += 1;
   passiveGetCache.clear();
   passiveGetInFlight.clear();
+}
+
+// Subscribers get independent bodies and cancellation. Only the last one
+// leaving should interrupt the underlying download.
+async function readPassiveResponse(key: string, flight: PendingGet, signal?: AbortSignal | null): Promise<Response> {
+  flight.readers++;
+  if (!signal) return (await flight.response).clone();
+  let abort: () => void;
+  const response = new Promise<Response>((resolve, reject) => {
+    abort = () => {
+      if (--flight.readers === 0) {
+        if (passiveGetInFlight.get(key) === flight) passiveGetInFlight.delete(key);
+        flight.controller.abort();
+      }
+      reject(signal.reason);
+    };
+    signal.addEventListener("abort", abort, { once: true });
+    flight.response.then(resolve, reject);
+  });
+  try {
+    return (await response).clone();
+  } finally {
+    signal.removeEventListener("abort", abort!);
+  }
 }
 
 async function networkFetch(
   input: RequestInfo | URL,
   init: RequestInit,
   headers: Headers,
-  method: string,
 ): Promise<Response> {
   const response = await fetch(input, {
     ...init,
@@ -137,7 +127,6 @@ async function networkFetch(
     clearPassiveGetCache();
     window.dispatchEvent(new Event("minimalrouter:unauthorized"));
   }
-  trackWANSpeedEstimate(input, method, response);
   return response;
 }
 
@@ -145,6 +134,9 @@ export async function apiFetch(
   input: RequestInfo | URL,
   init: RequestInit = {},
 ): Promise<Response> {
+  if (input instanceof Request) {
+    init = { method: input.method, headers: input.headers, signal: input.signal, cache: input.cache, ...init };
+  }
   if (init.signal?.aborted) throw init.signal.reason || new DOMException("Request aborted", "AbortError");
   if (isDemoMode) return demoApiFetch(input, init);
 
@@ -152,6 +144,10 @@ export async function apiFetch(
   const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);
   if (mutating && !csrfToken && !(await refreshSession())) {
     throw new Error("Authenticated session required");
+  }
+  // Mirror the server's session policy, including the one allowed mutation.
+  if (mutating && readOnly && requestURL(input).pathname !== "/api/v1/auth/logout") {
+    return Response.json({ error: "This session is read-only. Sign out and sign back in to make changes." }, { status: 403 });
   }
 
   const headers = new Headers(init.headers);
@@ -166,55 +162,43 @@ export async function apiFetch(
     headers.set("Content-Type", "application/json");
   }
 
-  if (method === "GET") {
-    const path = requestPath(input);
-    const ttl = passiveTTL(path);
-    if (ttl !== null) {
-      const key = requestCacheKey(input);
+  if (method === "GET" && init.cache !== "no-store") {
+    const url = requestURL(input);
+    const ttl = url.origin === window.location.origin ? PASSIVE_GET_TTL_MS.get(url.pathname) : undefined;
+    if (ttl !== undefined) {
+      const key = url.pathname + url.search;
       const cached = passiveGetCache.get(key);
-      const now = Date.now();
-      // Background tabs must not keep waking the router. A stale last-known-good
-      // passive snapshot is preferable until the operator returns to the page.
-      if (init.cache !== "reload" && init.cache !== "no-store" && cached && (document.hidden || now - cached.storedAt < ttl)) {
+      if (init.cache !== "reload" && cached && (document.hidden || Date.now() - cached.storedAt < ttl)) {
         return cached.response.clone();
       }
-
-      // Only coalesce requests that do not carry their own AbortSignal. A
-      // component-owned signal must retain its cancellation semantics.
-      if (!init.signal) {
-        const existing = init.cache === "reload" || init.cache === "no-store" ? undefined : passiveGetInFlight.get(key);
-        if (existing) return (await existing).clone();
-
-        const epoch = passiveGetEpoch;
-        const inFlight = networkFetch(input, init, headers, method).then(async (response) => {
-          const master = await materializeResponse(response);
-          if (response.ok && epoch === passiveGetEpoch) {
-            passiveGetCache.set(key, { response: master.clone(), storedAt: Date.now() });
-          }
-          return master;
-        }).finally(() => {
-          // Cache invalidation intentionally clears the in-flight registry so a
-          // post-mutation caller cannot coalesce onto a stale request. If that
-          // older request completes after a newer one has claimed the same key,
-          // it must not delete the newer coalescing entry.
-          if (passiveGetInFlight.get(key) === inFlight) {
-            passiveGetInFlight.delete(key);
-          }
-        });
-        passiveGetInFlight.set(key, inFlight);
-        return (await inFlight).clone();
+      passiveGetCache.delete(key);
+      let flight = passiveGetInFlight.get(key);
+      if (!flight || init.cache === "reload") {
+        // The registry entry identifies the latest request. Mutation, session
+        // change or a newer reload revokes the old request's right to publish.
+        const controller = new AbortController();
+        const response = networkFetch(input, { ...init, signal: controller.signal }, headers)
+          .then(materializeResponse)
+          .then(master => {
+            if (master.ok && passiveGetInFlight.get(key)?.controller === controller) {
+              if (passiveGetCache.size >= MAX_PASSIVE_RESPONSES) {
+                const oldest = passiveGetCache.keys().next().value;
+                if (oldest !== undefined) passiveGetCache.delete(oldest);
+              }
+              passiveGetCache.set(key, { response: master, storedAt: Date.now() });
+            }
+            return master;
+          }).finally(() => {
+            if (passiveGetInFlight.get(key)?.controller === controller) passiveGetInFlight.delete(key);
+          });
+        flight = { response, controller, readers: 0 };
+        passiveGetInFlight.set(key, flight);
       }
-
-      const epoch = passiveGetEpoch;
-      const response = await materializeResponse(await networkFetch(input, init, headers, method));
-      if (response.ok && epoch === passiveGetEpoch) {
-        passiveGetCache.set(key, { response: response.clone(), storedAt: Date.now() });
-      }
-      return response;
+      return readPassiveResponse(key, flight, init.signal);
     }
   }
 
-  const response = await networkFetch(input, init, headers, method);
+  const response = await networkFetch(input, init, headers);
   if (mutating && response.ok) {
     clearPassiveGetCache();
   }

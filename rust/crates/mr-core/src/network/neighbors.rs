@@ -20,35 +20,31 @@ pub fn read_arp_table(path: &str, iface: &str) -> Vec<Neighbor> {
     let Ok(data) = std::fs::read_to_string(path) else {
         return Vec::new();
     };
-    let lines: Vec<&str> = data.split('\n').collect();
-    if lines.len() < 2 {
-        return Vec::new();
-    }
     let mut out = Vec::new();
-    for line in &lines[1..] {
+    for line in data.lines().skip(1) {
         // IP address, HW type, Flags, HW address, Mask, Device
-        let fields: Vec<&str> = line.split_whitespace().collect();
-        if fields.len() < 6 {
+        let mut fields = line.split_whitespace();
+        let [Some(address), _, Some(flags), Some(hw), _, Some(device)] = std::array::from_fn(|_| fields.next()) else {
             continue;
-        }
-        let Ok(flags) = u32::from_str_radix(fields[2].trim_start_matches("0x"), 16) else {
+        };
+        let Ok(flags) = u32::from_str_radix(flags.trim_start_matches("0x"), 16) else {
             continue;
         };
         if flags & 0x2 == 0 {
             continue;
         }
-        if !iface.is_empty() && fields[5] != iface {
+        if !iface.is_empty() && device != iface {
             continue;
         }
-        let ip = net::parse_ipv4(fields[0]);
-        let mac = net::parse_mac(fields[3]);
+        let ip = net::parse_ipv4(address);
+        let mac = net::parse_mac(hw);
         let (Some(ip), Some(mac)) = (ip, mac) else {
             continue;
         };
-        if mac.len() != 6 || net::mac_string(&mac) == "00:00:00:00:00:00" {
+        if mac.len() != 6 || mac.iter().all(|&b| b == 0) {
             continue;
         }
-        out.push(Neighbor { ip: ip.to_string(), mac: net::mac_string(&mac), interface: fields[5].to_string() });
+        out.push(Neighbor { ip: ip.to_string(), mac: net::mac_string(&mac), interface: device.to_string() });
     }
     out
 }

@@ -23,6 +23,7 @@ export type DeviceInventory = {
   activity: {
     available: boolean;
     enabled: boolean;
+    truncated?: boolean;
     devices: Array<{
       address: string;
       last_seen_epoch: number;
@@ -116,11 +117,14 @@ export function addressInLAN(
   return "";
 }
 export function managementURL(
-  config: Pick<RouterConfig, "lan" | "system">,
+  config: Pick<RouterConfig, "lan" | "system" | "wireguard">,
 ): string {
   const protocol = config.system.https_enabled ? "https:" : "http:";
   const port = config.system.https_enabled
     ? config.system.https_port || 8443
     : 8080;
-  return `${protocol}//${config.lan.ip_address}:${port}/#network`;
+  const host = config.system.management_access === "wireguard_only"
+    ? config.wireguard.address.split("/")[0]
+    : config.lan.ip_address;
+  return `${protocol}//${host}:${port}/#network`;
 }

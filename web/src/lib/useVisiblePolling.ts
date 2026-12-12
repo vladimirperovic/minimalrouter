@@ -1,8 +1,8 @@
 import { useEffect } from "react";
 
-/** One in-flight request; hidden panels neither poll nor publish late results.
- * interval=0 loads on activation/refresh without periodic polling. */
-export function useVisiblePolling(task: (signal: AbortSignal) => Promise<void>, interval: number, enabled = true, refreshKey?: string) {
+/** Return a delay in milliseconds to override the next interval. Zero waits for
+ * activation or refresh. Tasks should check the signal before publishing data. */
+export function useVisiblePolling(task: (signal: AbortSignal) => Promise<void | number>, interval: number, enabled = true, refreshKey?: string) {
   useEffect(() => {
     if (!enabled) return;
     let timer = 0;
@@ -12,10 +12,14 @@ export function useVisiblePolling(task: (signal: AbortSignal) => Promise<void>, 
       if (stopped || document.hidden) return;
       const current = new AbortController();
       controller = current;
-      try { await task(current.signal); }
+      let delay = interval;
+      try {
+        const next = await task(current.signal);
+        if (typeof next === "number") delay = next;
+      }
       catch { /* The caller owns its visible error state. */ }
       finally {
-        if (interval > 0 && !stopped && !current.signal.aborted && !document.hidden) timer = window.setTimeout(() => void poll(), interval);
+        if (delay > 0 && !stopped && !current.signal.aborted && !document.hidden) timer = window.setTimeout(() => void poll(), delay);
       }
     };
     const visibility = () => {

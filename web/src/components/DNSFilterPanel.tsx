@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RouterConfig } from "../api-types";
+import { useReadOnlySession } from "../lib/api";
 import { previewAndApplyConfig, useConfiguration } from "../lib/configuration";
 import type { DeviceProfile } from "../lib/deviceProfiles";
 import { dnsClockZone, type DNSDevice } from "../lib/dnsProtection";
@@ -19,6 +20,7 @@ type Editor = { base: RouterConfig; profile?: DeviceProfile };
 export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
   const config = useConfiguration();
   const control = useDNSProtection(apiConnected);
+  const readOnly = useReadOnlySession();
   const [editor, setEditor] = useState<Editor | null>(null);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -37,7 +39,7 @@ export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
   for (const lease of leases) if (!deviceMap.has(lease.ip_address)) deviceMap.set(lease.ip_address,{ip:lease.ip_address,name:lease.hostname ?? "",reserved:false});
   for (const lease of config?.dhcp.static_leases ?? []) deviceMap.set(lease.ip_address,{ip:lease.ip_address,name:lease.hostname,reserved:true});
   const devices = [...deviceMap.values()].sort((a,b) => (a.name || a.ip).localeCompare(b.name || b.ip));
-  const canEdit = apiConnected && Boolean(config) && !saving;
+  const canEdit = apiConnected && Boolean(config) && !saving && !readOnly;
   const categoriesOn = Object.values(control.status?.policy.categories ?? {}).some(Boolean);
   const rulesInUse = categoriesOn || (enabled && profiles.some(profile => profile.enabled));
   function open(profile?: DeviceProfile) { if (config && canEdit) { setError(""); setEditor({base:structuredClone(config),profile}); } }

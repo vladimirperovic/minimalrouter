@@ -79,10 +79,10 @@ pub(crate) fn inspect_lan_observation(current: &SystemConfig, candidate: &System
         if candidate_gateway != current_gateway && candidate_gateway == lease_ip {
             return Err(errorf!("new LAN gateway is currently leased to {}", lease.mac));
         }
-        if let Some(mac) = changed_by_ip.get(&lease_ip) {
-            if *mac != mac_identity(&lease.mac) {
-                return Err(errorf!("reserved address {} is currently leased to {}", lease.ip_address, lease.mac));
-            }
+        if let Some(mac) = changed_by_ip.get(&lease_ip)
+            && *mac != mac_identity(&lease.mac)
+        {
+            return Err(errorf!("reserved address {} is currently leased to {}", lease.ip_address, lease.mac));
         }
     }
     if !snapshot.status.available || snapshot.status.truncated || snapshot.status.rejected_entries > 0 {

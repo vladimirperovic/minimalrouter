@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 use std::time::Duration as StdDuration;
 
@@ -187,10 +188,12 @@ impl Monitor {
                     }
                     _ if link.connected => {
                         live.connected_since = Some(now);
-                        if let Ok(Some(prev)) = &previous {
-                            if !prev.link.connected && now.sub(&prev.timestamp) <= recent_limit && self.store.nonessential_writes_allowed() {
-                                self.store.add_reconnect(now)?;
-                            }
+                        if let Ok(Some(prev)) = &previous
+                            && !prev.link.connected
+                            && now.sub(&prev.timestamp) <= recent_limit
+                            && self.store.nonessential_writes_allowed()
+                        {
+                            self.store.add_reconnect(now)?;
                         }
                     }
                     _ => {}
@@ -235,9 +238,9 @@ impl Monitor {
         let sample = Sample {
             timestamp: now,
             state: state.clone(),
-            link: link.clone(),
-            targets: targets.clone().into(),
-            peer_probe: peer_probe.clone(),
+            link,
+            targets: targets.into(),
+            peer_probe,
             latency_ms: latency,
             jitter_ms: jitter,
             packet_loss_percent: loss,
@@ -252,9 +255,9 @@ impl Monitor {
             enabled: true,
             state,
             timestamp: now,
-            link,
-            targets: targets.into(),
-            peer_probe,
+            link: sample.link,
+            targets: sample.targets,
+            peer_probe: sample.peer_probe,
             latency_ms: latency,
             jitter_ms: jitter,
             packet_loss_percent: loss,
@@ -333,26 +336,31 @@ impl Monitor {
     /// Most recent first, at most 20 episodes from the bounded raw store.
     pub fn outages(&self) -> Result<Vec<Outage>> {
         let now = Time::now_utc();
-        let rows = self.store.outage_rows(now.add(Duration(-RETENTION_PERIOD.0)).unix(), now.add(FUTURE_SAMPLE_TOLERANCE).unix())?;
-        let mut events = Vec::new();
+        const LIMIT: usize = 20;
+        let from = now.add(Duration(-RETENTION_PERIOD.0)).unix();
+        let to = now.add(FUTURE_SAMPLE_TOLERANCE).unix();
+        let mut events = VecDeque::with_capacity(LIMIT);
         let mut current: Option<Outage> = None;
         let mut previous: Option<Time> = None;
-        let finish = |current: &mut Option<Outage>, events: &mut Vec<Outage>, outcome: &str, end: Option<Time>| {
+        let finish = |current: &mut Option<Outage>, events: &mut VecDeque<Outage>, outcome: &str, end: Option<Time>| {
             if let Some(mut outage) = current.take() {
                 outage.outcome = outcome.into();
                 outage.ended_at = end;
                 let until = end.unwrap_or(outage.last_observed_at);
                 outage.duration_seconds = until.sub(&outage.started_at).0 / 1_000_000_000;
-                events.push(outage);
+                if events.len() == LIMIT {
+                    events.pop_back();
+                }
+                events.push_front(outage);
             }
         };
-        for (seconds, link_up, state) in rows {
+        self.store.visit_outage_rows(from, to, |seconds, link_up, offline| {
             let at = Time::from_unix(seconds, 0);
             let gap = previous.is_some_and(|p| at.sub(&p) > Duration::minutes(2));
             if gap {
                 finish(&mut current, &mut events, "unknown", None);
             }
-            if link_up && state != STATE_OFFLINE {
+            if link_up && !offline {
                 finish(&mut current, &mut events, "recovered", Some(at));
             } else {
                 let outage = current.get_or_insert_with(|| Outage {
@@ -367,15 +375,13 @@ impl Monitor {
                 outage.last_observed_at = at;
             }
             previous = Some(at);
-        }
+        })?;
         let summary = self.summary();
         let still_down = !summary.link.connected || summary.state == STATE_OFFLINE;
         let stale = previous.is_none_or(|p| now.sub(&p) > Duration::minutes(2));
         let state = if stale || !summary.enabled || !summary.available || !still_down { "unknown" } else { "ongoing" };
         finish(&mut current, &mut events, state, None);
-        events.reverse();
-        events.truncate(20);
-        Ok(events)
+        Ok(events.into())
     }
 }
 
@@ -394,6 +400,36 @@ mod tests {
         fn read(&self) -> LinkStatus {
             LinkStatus { connected: self.0, interface: "ppp0".into(), local_ip: "203.0.113.10".into(), ..Default::default() }
         }
+    }
+
+    #[test]
+    fn outages_keep_the_twenty_newest_episodes_in_reverse_time_order() {
+        let dir = std::env::temp_dir().join(format!("mr-outages-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let store = Arc::new(Store::open(dir.to_str().unwrap()).unwrap());
+        let monitor = Monitor::new(store.clone(), Arc::new(FixedProbe), Arc::new(FixedLink(true)));
+        let start = Time::now_utc().unix() - 600;
+        for i in 0..51 {
+            store
+                .save_sample(&Sample {
+                    timestamp: Time::from_unix(start + 10 * i, 0),
+                    link: LinkStatus { connected: i != 49, ..Default::default() },
+                    state: if i % 2 == 0 { STATE_HEALTHY } else { STATE_OFFLINE }.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let outages = monitor.outages().unwrap();
+        assert_eq!(outages.len(), 20);
+        assert_eq!(outages[0].cause, OUTAGE_CAUSE_PPPOE_LINK);
+        assert_eq!(outages[1].cause, OUTAGE_CAUSE_INTERNET);
+        for (index, event) in outages.iter().enumerate() {
+            assert_eq!(event.started_at.unix(), start + 490 - index as i64 * 20);
+            assert_eq!(event.duration_seconds, 10);
+            assert_eq!(event.outcome, "recovered");
+        }
+        drop(monitor);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

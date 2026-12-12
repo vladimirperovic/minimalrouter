@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use super::*;
 use crate::config::LANSettings;
 use crate::network::{self, Neighbor};
-use crate::telemetry::{DHCPLeaseSnapshot, DHCPLeaseStatus};
+use crate::telemetry::{DHCPLease, DHCPLeaseSnapshot, DHCPLeaseStatus};
 
 #[derive(Serialize)]
 struct LanPool {
@@ -150,9 +150,23 @@ fn assess_lan_address(
     result
 }
 
+fn matching_leases<'a>(leases: &'a [DHCPLease], search: &str, order: &str) -> Vec<&'a DHCPLease> {
+    let mut filtered: Vec<_> =
+        leases.iter().filter(|l| search.is_empty() || format!("{} {} {}", l.hostname, l.mac, l.ip_address).to_lowercase().contains(search)).collect();
+    // Parse each address once and keep the numeric IP tie-breaker for all sorts.
+    filtered.sort_by_cached_key(|l| {
+        (if order == "expiry" { l.expires_at } else { 0 }, if order == "hostname" { l.hostname.as_str() } else { "" }, ipv4_number(&l.ip_address).unwrap_or(0))
+    });
+    filtered
+}
+
+fn lan_neighbors(cfg: &SystemConfig, arp_path: &str) -> Vec<Neighbor> {
+    network::read_arp_table(arp_path, cfg.runtime_lan_interface())
+}
+
 impl Server {
     pub(crate) fn handle_lan_status(&self, _r: &mut Request<'_>) -> Response {
-        let cfg = self.engine.get_current_config();
+        let (cfg, pending) = self.engine.config_with_pending();
         let leases = telemetry::current_dhcp_lease_snapshot();
         let mut warnings: Vec<&str> = Vec::new();
         if !leases.status.available && cfg.dhcp.enabled {
@@ -165,7 +179,7 @@ impl Server {
         if cfg.dhcp.enabled && pool.capacity > 0 && pool.free.is_some_and(|free| free * 10 <= pool.capacity) {
             warnings.push("The dynamic DHCP pool is at least 90% allocated.");
         }
-        let pending = self.engine.get_pending_transaction().map(|tx| json!({"id": tx.id, "state": tx.current_state, "confirmation_deadline": tx.confirmation_deadline, "management_url": management_url(&tx.config)}));
+        let pending = pending.map(|tx| json!({"id": tx.id, "state": tx.current_state, "confirmation_deadline": tx.confirmation_deadline, "management_url": management_url(&tx.config)}));
         write_json(
             200,
             &json!({
@@ -180,21 +194,22 @@ impl Server {
     }
 
     pub(crate) fn handle_network_devices(&self, _r: &mut Request<'_>) -> Response {
-        let (cfg, now) = (self.engine.get_current_config(), Time::now_utc());
+        let (cfg, now) = (self.engine.config_snapshot(), Time::now_utc());
         let snapshot = telemetry::current_dhcp_lease_snapshot();
-        let (mut activity, mut available) = (Vec::new(), false);
-        if let Some(store) = self.subsystems().accounting.clone().filter(|_| cfg.accounting.enabled) {
-            if let Ok(devices) = store.device_activity(now) {
-                activity = devices;
-                available = true;
-            }
+        let (mut activity, mut available, mut truncated) = (Vec::new(), false, false);
+        if let Some(store) = self.subsystems().accounting.clone().filter(|_| cfg.accounting.enabled)
+            && let Ok((devices, more)) = store.device_activity_page(now)
+        {
+            activity = devices;
+            available = true;
+            truncated = more;
         }
         write_json(
             200,
             &json!({
                 "revision": cfg.revision, "updated_at": now, "lease_status": snapshot.status,
                 "leases": snapshot.leases, "reservations": cfg.dhcp.static_leases,
-                "activity": {"available": available, "enabled": cfg.accounting.enabled, "devices": activity},
+                "activity": {"available": available, "enabled": cfg.accounting.enabled, "truncated": truncated, "devices": activity},
             }),
         )
     }
@@ -226,17 +241,7 @@ impl Server {
             return write_json(400, &json!({"error": "Search is too long"}));
         }
         let snapshot = telemetry::current_dhcp_lease_snapshot();
-        let mut filtered: Vec<_> =
-            snapshot.leases.iter().filter(|l| format!("{} {} {}", l.hostname, l.mac, l.ip_address).to_lowercase().contains(&search)).cloned().collect();
-        filtered.sort_by(|a, b| {
-            if order == "expiry" && a.expires_at != b.expires_at {
-                return a.expires_at.cmp(&b.expires_at);
-            }
-            if order == "hostname" && a.hostname != b.hostname {
-                return a.hostname.cmp(&b.hostname);
-            }
-            ipv4_number(&a.ip_address).unwrap_or(0).cmp(&ipv4_number(&b.ip_address).unwrap_or(0))
-        });
+        let filtered = matching_leases(&snapshot.leases, &search, &order);
         let total = filtered.len();
         let offset = offset.min(total);
         let end = (offset + limit).min(total);
@@ -258,8 +263,8 @@ impl Server {
         if id.len() > 128 {
             return write_json(400, &json!({"error": "Reservation ID is too long"}));
         }
-        let cfg = self.engine.get_current_config();
-        let neighbors = network::read_arp_table(network::ARP_TABLE_PATH, &cfg.lan.interface);
+        let cfg = self.engine.config_snapshot();
+        let neighbors = lan_neighbors(&cfg, network::ARP_TABLE_PATH);
         write_json(200, &assess_lan_address(&cfg, &telemetry::current_dhcp_lease_snapshot(), &neighbors, &address, &mac, &id))
     }
 }
@@ -283,6 +288,41 @@ pub(crate) fn device_labels(cfg: &SystemConfig) -> HashMap<String, (String, Stri
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lease_search_and_order_use_numeric_ip_ties() {
+        let leases = [
+            DHCPLease { ip_address: "192.0.2.20".into(), hostname: "Phone".into(), expires_at: 3, ..Default::default() },
+            DHCPLease { ip_address: "192.0.2.3".into(), hostname: "Phone".into(), expires_at: 3, ..Default::default() },
+            DHCPLease { ip_address: "192.0.2.11".into(), hostname: "Desk".into(), expires_at: 1, ..Default::default() },
+        ];
+        assert_eq!(matching_leases(&leases, "", "ip"), [&leases[1], &leases[2], &leases[0]]);
+        for order in ["expiry", "hostname"] {
+            assert_eq!(matching_leases(&leases, "", order), [&leases[2], &leases[1], &leases[0]]);
+        }
+        assert_eq!(matching_leases(&leases, "phone", ""), [&leases[1], &leases[0]]);
+    }
+
+    #[test]
+    fn reservation_conflicts_follow_the_interface_owning_the_lan_address() {
+        let mut cfg = config::default_config();
+        cfg.lan.interface = "eth1".into();
+        let path = std::env::temp_dir().join(format!("mr-arp-{}-{}", std::process::id(), Time::now().unix_nano()));
+        std::fs::write(
+            &path,
+            "IP address HW type Flags HW address Mask Device\n192.168.1.8 0x1 0x2 02:00:00:00:00:08 * br-lan\n192.168.1.9 0x1 0x2 02:00:00:00:00:09 * eth1\n",
+        )
+        .unwrap();
+        let wired = lan_neighbors(&cfg, path.to_str().unwrap());
+        cfg.wifi.enabled = true;
+        let bridged = lan_neighbors(&cfg, path.to_str().unwrap());
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(wired.len(), 1);
+        assert_eq!(wired[0].ip, "192.168.1.9");
+        assert_eq!(bridged.len(), 1);
+        let result = assess_lan_address(&cfg, &DHCPLeaseSnapshot::default(), &bridged, "192.168.1.8", "", "");
+        assert_eq!(result.state, "conflict");
+    }
 
     #[test]
     fn suggests_an_address_outside_the_pool() {

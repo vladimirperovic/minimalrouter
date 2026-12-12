@@ -51,7 +51,7 @@ impl log::Log for GoLogger {
         if !self.enabled(record.metadata()) {
             return;
         }
-        let now = chrono::Local::now().format("%Y/%m/%d %H:%M:%S");
+        let now = super::time::Time::now().format("%Y/%m/%d %H:%M:%S");
         let _ = writeln!(std::io::stderr().lock(), "{} {}", now, sanitize(&record.args().to_string()));
     }
 

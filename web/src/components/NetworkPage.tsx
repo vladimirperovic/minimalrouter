@@ -6,7 +6,7 @@ import {
   type FormEvent,
 } from "react";
 import type { ApplianceHealth, RouterConfig } from "../api-types";
-import { apiFetch, responseError } from "../lib/api";
+import { apiFetch, responseError, useReadOnlySession } from "../lib/api";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import {
   addressInLAN,
@@ -29,6 +29,7 @@ type Apply = (
 type Props = {
   config: RouterConfig;
   busy: boolean;
+  pending: boolean;
   applyConfig: Apply;
   health?: ApplianceHealth | null;
 };
@@ -43,6 +44,7 @@ function SectionEditor<T>({
   validate,
   apply,
   busy,
+  pending,
   label,
   children,
 }: {
@@ -55,9 +57,11 @@ function SectionEditor<T>({
   validate?: (draft: T) => string;
   apply: Apply;
   busy: boolean;
+  pending: boolean;
   label: string;
   children: (draft: T, change: (draft: T) => void) => ReactNode;
 }) {
+  const readOnly = useReadOnlySession();
   const [base, setBase] = useState(value);
   const [draft, setDraft] = useState(value);
   const [error, setError] = useState("");
@@ -66,6 +70,9 @@ function SectionEditor<T>({
   const changedElsewhere = !sameValue(value, base) && dirty;
   useEffect(() => {
     if (!sameValue(value, base) && (!dirty || sameValue(value, draft))) {
+      // A provisional apply can leave the stored value unchanged. Never
+      // label that previous value as the result of a successful save.
+      if (!sameValue(value, draft)) setSaved(false);
       setBase(value);
       setDraft(value);
     }
@@ -78,6 +85,7 @@ function SectionEditor<T>({
   };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
+    if (busy || pending || readOnly) return;
     setError("");
     const issue = validate?.(draft);
     if (issue) {
@@ -130,7 +138,7 @@ function SectionEditor<T>({
       </div>
       <footer className="net-card-footer">
         <span role="status">
-          {saved
+          {saved && !pending && sameValue(value, base)
             ? "Saved"
             : dirty
               ? "Unsaved changes"
@@ -139,7 +147,7 @@ function SectionEditor<T>({
         <button
           className="button primary"
           type="submit"
-          disabled={busy || changedElsewhere}
+          disabled={busy || pending || readOnly || changedElsewhere}
         >
           {busy ? "Working…" : label}
         </button>
@@ -275,6 +283,7 @@ function AddressMap({
 export default function NetworkPage({
   config,
   busy,
+  pending,
   applyConfig,
   health,
 }: Props) {
@@ -333,7 +342,7 @@ export default function NetworkPage({
   });
   const wanRead = (cfg: RouterConfig) => ({ ...cfg.wan, password: "" });
   const recordsRead = (cfg: RouterConfig) => cfg.dns?.records || [];
-  const common = { apply: applyConfig, busy };
+  const common = { apply: applyConfig, busy, pending };
   return (
     <section className="dashboard-section net-workspace" id="network">
       <header className="net-hero">

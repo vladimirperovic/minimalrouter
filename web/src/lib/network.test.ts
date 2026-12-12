@@ -22,4 +22,8 @@ describe("LAN editing safety", () => {
   it("constructs the explicit candidate management address", () => {
     expect(managementURL({ lan: { ip_address: "192.168.1.254" }, system: { https_enabled: true, https_port: 8443 } } as RouterConfig)).toBe("https://192.168.1.254:8443/#network");
   });
+  it("uses the tunnel address when the previous dashboard only allowed WireGuard", () => {
+    const config = { system: { https_enabled: true, https_port: 8443, management_access: "wireguard_only" }, wireguard: { address: "10.6.0.1/24" } } as RouterConfig;
+    expect(managementURL(config)).toBe("https://10.6.0.1:8443/#network");
+  });
 });

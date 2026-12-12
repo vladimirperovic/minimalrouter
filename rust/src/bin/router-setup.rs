@@ -179,10 +179,10 @@ fn discover_pppoe(iface: &str) -> (bool, String) {
     }
     for line in text.lines() {
         let trimmed = line.trim();
-        if trimmed.to_lowercase().starts_with("access-concentrator:") {
-            if let Some((_, value)) = trimmed.split_once(':') {
-                return (true, value.trim().to_string());
-            }
+        if trimmed.to_lowercase().starts_with("access-concentrator:")
+            && let Some((_, value)) = trimmed.split_once(':')
+        {
+            return (true, value.trim().to_string());
         }
     }
     (true, String::new())
@@ -461,7 +461,7 @@ fn apply(args: &[String]) -> Result<()> {
     if fs.get_bool("offline") {
         // The live installer never runs the router stack: the first boot of
         // the installed disk reconciles this configuration natively.
-        cfg.revision = initial.revision + 1;
+        cfg.revision = initial.next_revision()?;
         return store.commit_initial_setup(cfg, &hashed).map_err(|e| errorf!("store initial configuration for first boot: {}", e));
     }
     let engine = Engine::new(initial, Some(store.clone()));

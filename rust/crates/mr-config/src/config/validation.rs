@@ -544,10 +544,11 @@ impl SystemConfig {
                     errs.add("dhcp.range", "cannot include the network or broadcast address");
                 }
             }
-            if let Some(lan_ip) = lan_ip {
-                if compare_ipv4(start, lan_ip).is_le() && compare_ipv4(lan_ip, end).is_le() {
-                    errs.add("dhcp.range", "cannot contain the LAN gateway address");
-                }
+            if let Some(lan_ip) = lan_ip
+                && compare_ipv4(start, lan_ip).is_le()
+                && compare_ipv4(lan_ip, end).is_le()
+            {
+                errs.add("dhcp.range", "cannot contain the LAN gateway address");
             }
         }
         match parse_duration(&c.dhcp.lease_time) {
@@ -578,18 +579,19 @@ impl SystemConfig {
                         errs.add(field.clone(), "cannot use the network address");
                     } else if ip.equal_opt(network.ipv4_broadcast().as_ref()) {
                         errs.add(field.clone(), "cannot use the broadcast address");
-                    } else if let (Some(start), Some(end)) = (&start_ip, &end_ip) {
-                        if compare_ipv4(ip, start).is_ge() && compare_ipv4(ip, end).is_le() {
-                            errs.add(field.clone(), "must not overlap the dynamic DHCP pool");
-                        }
+                    } else if let (Some(start), Some(end)) = (&start_ip, &end_ip)
+                        && compare_ipv4(ip, start).is_ge()
+                        && compare_ipv4(ip, end).is_le()
+                    {
+                        errs.add(field.clone(), "must not overlap the dynamic DHCP pool");
                     }
                 }
                 (Some(_), None) => {}
             }
-            if let Some(ip) = &ip {
-                if !seen_lease_ip.insert(ip.to_string()) {
-                    errs.add(field, "duplicates another static lease");
-                }
+            if let Some(ip) = &ip
+                && !seen_lease_ip.insert(ip.to_string())
+            {
+                errs.add(field, "duplicates another static lease");
             }
             if !lease.hostname.is_empty() && !HOSTNAME_PATTERN.is_match(&lease.hostname) {
                 errs.add(format!("dhcp.static_leases[{}].hostname", i), "must be a valid hostname");
@@ -704,10 +706,10 @@ impl SystemConfig {
     fn validate_extra_lans(&self, errs: &mut ValidationErrors, lan_network: Option<&IPNet>) {
         let c = self;
         let mut wg_network: Option<IPNet> = None;
-        if c.wireguard.enabled {
-            if let Some((_, wg_net)) = net::parse_cidr(&c.wireguard.address) {
-                wg_network = Some(wg_net);
-            }
+        if c.wireguard.enabled
+            && let Some((_, wg_net)) = net::parse_cidr(&c.wireguard.address)
+        {
+            wg_network = Some(wg_net);
         }
         let mut seen_extra_interfaces: HashSet<&str> = HashSet::new();
         let mut extra_networks: Vec<IPNet> = Vec::new();
@@ -754,12 +756,11 @@ impl SystemConfig {
                     if wg_network.as_ref().is_some_and(|n| networks_overlap(n, extra)) {
                         errs.add(format!("{prefix}.cidr"), "must not overlap the WireGuard subnet");
                     }
-                    if !c.wg_client.address.is_empty() {
-                        if let Some((_, client_net)) = net::parse_cidr(&c.wg_client.address) {
-                            if networks_overlap(&client_net, extra) {
-                                errs.add(format!("{prefix}.cidr"), "must not overlap the WireGuard client subnet");
-                            }
-                        }
+                    if !c.wg_client.address.is_empty()
+                        && let Some((_, client_net)) = net::parse_cidr(&c.wg_client.address)
+                        && networks_overlap(&client_net, extra)
+                    {
+                        errs.add(format!("{prefix}.cidr"), "must not overlap the WireGuard client subnet");
                     }
                     for previous in &extra_networks {
                         if networks_overlap(previous, extra) {
@@ -800,12 +801,11 @@ impl SystemConfig {
                     if dst.equal(&network_ip) || dst.equal_opt(extra.ipv4_broadcast().as_ref()) {
                         errs.add(format!("{prefix}.dst_ip"), "cannot use the network or broadcast address");
                     }
-                    if !lan.router_address.is_empty() {
-                        if let Some((router_ip, _)) = net::parse_cidr(&lan.router_address) {
-                            if dst.equal(&router_ip) {
-                                errs.add(format!("{prefix}.dst_ip"), "cannot be the router address");
-                            }
-                        }
+                    if !lan.router_address.is_empty()
+                        && let Some((router_ip, _)) = net::parse_cidr(&lan.router_address)
+                        && dst.equal(&router_ip)
+                    {
+                        errs.add(format!("{prefix}.dst_ip"), "cannot be the router address");
                     }
                 }
                 (Some(_), None) => {}
@@ -833,10 +833,8 @@ impl SystemConfig {
                 if let Some(zone) = lan_network {
                     trusted = zone.contains(&src_net.ip) && src_ones >= zone.mask.size().0;
                 }
-                if !trusted {
-                    if let Some(zone) = &wg_network {
-                        trusted = zone.contains(&src_net.ip) && src_ones >= zone.mask.size().0;
-                    }
+                if !trusted && let Some(zone) = &wg_network {
+                    trusted = zone.contains(&src_net.ip) && src_ones >= zone.mask.size().0;
                 }
                 if !trusted {
                     errs.add(format!("{prefix}.allow_from"), "only subnets of the LAN and WireGuard networks may reach an extra LAN");
@@ -1026,11 +1024,11 @@ fn validate_wg_client(c: &SystemConfig, _lan_ip: Option<&IP>, lan_network: Optio
             if !lan.enabled || lan.cidr.is_empty() {
                 continue;
             }
-            if let Some((_, extra)) = net::parse_cidr(&lan.cidr) {
-                if networks_overlap(&extra, &network) {
-                    errs.add(field.clone(), "must not overlap an extra LAN subnet");
-                    break;
-                }
+            if let Some((_, extra)) = net::parse_cidr(&lan.cidr)
+                && networks_overlap(&extra, &network)
+            {
+                errs.add(field.clone(), "must not overlap an extra LAN subnet");
+                break;
             }
         }
         if !seen_nets.insert(network.to_string()) {

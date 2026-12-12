@@ -216,3 +216,42 @@ fn catalog_match(conn: &Connection, name: &str) -> Result<String> {
     }
     Ok(String::new())
 }
+
+#[cfg(test)]
+#[test]
+#[ignore = "builds two 300,000-domain SQLite catalogs"]
+fn full_catalog_round_trips_and_rejects_an_oversized_refresh() {
+    let dir = std::env::temp_dir().join(format!("mr-full-catalog-{}-{}", std::process::id(), crate::goish::time::Time::now().unix_nano()));
+    std::fs::create_dir(&dir).unwrap();
+    let source = &super::policy::sources()[0];
+    let active = catalog_path(&dir, source.id, 0);
+    let next = catalog_path(&dir, source.id, 1);
+    let mut body = Vec::new();
+    for i in 0..MAX_FEED_DOMAINS {
+        writeln!(&mut body, "item-{i:06}.example.org").unwrap();
+    }
+    let start = std::time::Instant::now();
+    let meta = build_catalog(&active, source, &body[..], None).unwrap();
+    assert_eq!(meta.entries, MAX_FEED_DOMAINS as i64);
+    assert_eq!(meta.hash, hex::encode(Sha256::digest(&body)));
+    let build_time = start.elapsed();
+    let mut emitted = Vec::new();
+    emit_catalog(&active, &mut emitted).unwrap();
+    assert_eq!(body.len(), emitted.len());
+    assert!(body == emitted);
+    let index = read_catalog(&active, source).unwrap();
+    assert_eq!(index.meta.hash, meta.hash);
+    assert_eq!(index.find("sub.item-000000.example.org").unwrap(), "item-000000.example.org");
+    assert!(index.find("absent.example.org").unwrap().is_empty());
+    eprintln!("{} entries, build {build_time:?}, total including export {:?}", meta.entries, start.elapsed());
+
+    writeln!(&mut body, "overflow.example.org").unwrap();
+    let error = build_catalog(&next, source, &body[..], None).unwrap_err();
+    assert!(error.to_string().contains("domain limit"));
+    assert!(read_catalog(&next, source).is_err());
+    let last = format!("item-{:06}.example.org", MAX_FEED_DOMAINS - 1);
+    assert_eq!(index.find(&last).unwrap(), last);
+    drop(index);
+    assert_eq!(read_catalog(&active, source).unwrap().meta.hash, meta.hash);
+    std::fs::remove_dir_all(dir).unwrap();
+}

@@ -6,13 +6,14 @@ import { DESIGN_STORAGE_KEY, THEME_STORAGE_KEY, initialDesign, initialDark } fro
 import ClassicOverview from "./components/ClassicOverview";
 import SecuritySettings from "./components/SecuritySettings";
 import ProfileMenu from "./components/ProfileMenu";
+import PendingChangeBanner from "./components/PendingChangeBanner";
 import UpdateDialog from "./components/UpdateDialog";
 import { clearConfiguration, previewAndApplyConfig, readConfiguration, useConfiguration } from "./lib/configuration";
-import { apiFetch, responseError } from "./lib/api";
+import { apiFetch, responseError, useReadOnlySession } from "./lib/api";
 import { updateBadgeLabel, useUpdates } from "./lib/updates";
 import type { GatewaySettings, GatewaySummary, PendingTransaction, RouterConfig, SystemStatus } from "./api-types";
 import DashboardSections, { type SectionID } from "./components/DashboardSections";
-import { managementURL } from "./lib/network";
+import { assertUnchanged } from "./lib/network";
 import { useApplianceHealth } from "./components/HealthBanner";
 import { DNSRiskProvider, useDNSRisk } from "./lib/dnsRisk";
 import { DNSRiskCallout } from "./components/DNSRiskPanel";
@@ -28,6 +29,26 @@ const navigationGroups: Array<{ label: string; items: Array<[SectionID, string]>
 ];
 
 const navigation = navigationGroups.flatMap((group) => group.items);
+
+async function readStatus<T>(path: string, signal: AbortSignal, cache?: RequestCache): Promise<T | null> {
+  try {
+    const response = await apiFetch(path, { signal, cache });
+    if (!response.ok) return null;
+    const body = await response.json();
+    return body && typeof body === "object" && !Array.isArray(body) ? body as T : null;
+  } catch {
+    return null;
+  }
+}
+
+function pendingChange(tx: PendingTransaction) {
+  if (!tx.id || tx.pending === false) return null;
+  // The browser's wall clock may differ from the router's. Only older
+  // responses and the initial apply result need the absolute deadline.
+  const ms = tx.remaining_ms ?? (Date.parse(tx.confirmation_deadline ?? "") - Date.now());
+  const expiresAt = Number.isFinite(ms) ? (ms > 0 ? performance.now() + ms : 0) : null;
+  return { ...tx, expiresAt };
+}
 
 function sectionFromHash(): SectionID {
   const candidate = window.location.hash.slice(1);
@@ -52,29 +73,30 @@ const navIcons: Record<SectionID, ReactNode> = {
   "dns-activity": <><circle cx="12" cy="12" r="9" /><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18" /></>,
 };
 
+function rawField(form: FormData, name: string) {
+  return String(form.get(name) ?? "");
+}
+
 function field(form: FormData, name: string) {
-  return String(form.get(name) ?? "").trim();
+  return rawField(form, name).trim();
 }
 
 function Dashboard() {
   const [active, setActive] = useState<SectionID>(sectionFromHash);
   const config = useConfiguration();
+  const readOnly = useReadOnlySession();
   const [system, setSystem] = useState<SystemStatus>({});
   const [gatewaySummary, setGatewaySummary] = useState<GatewaySummary | null>(null);
-  const [gatewaySettings, setGatewaySettings] = useState<GatewaySettings>({ enabled: true, targets: ["1.1.1.1", "8.8.8.8"], interval_seconds: 30 });
+  const [gatewaySettings, setGatewaySettings] = useState<GatewaySettings | null>(null);
   const [error, setError] = useState("");
+  const [liveError, setLiveError] = useState("");
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [dark, setDark] = useState(initialDark);
   const [design, setDesign] = useState(initialDesign);
-  // Save feedback survives canonical updates alongside independent form drafts.
-  const [savedSection, setSavedSection] = useState("");
-  const savedSectionTimer = useRef(0);
-  const [pendingTx, setPendingTx] = useState<PendingTransaction | null>(null);
-  const [countdown, setCountdown] = useState(0);
+  const [pendingTx, setPendingTx] = useState<ReturnType<typeof pendingChange>>(null);
   const [lastRefresh, setLastRefresh] = useState<Date | null>(null);
-  const pollSequence = useRef(0);
   const pollController = useRef<AbortController | null>(null);
   const { health, unavailable: healthUnavailable } = useApplianceHealth();
   const { summary: dnsRisk } = useDNSRisk();
@@ -84,62 +106,40 @@ function Dashboard() {
   const updates = useUpdates(true);
   const updateBadge = updateBadgeLabel(updates.status);
 
-  const load = useCallback(async () => {
-    const sequence = ++pollSequence.current;
+  const load = useCallback(async (fresh = false) => {
     pollController.current?.abort();
     const controller = new AbortController();
     pollController.current = controller;
-    try {
-      const [configResult, systemResult, gatewayResult, gatewaySettingsResult, pendingResult] = await Promise.allSettled([
-        readConfiguration({ signal: controller.signal }),
-        apiFetch("/api/v1/system", { signal: controller.signal }),
-        apiFetch("/api/v1/gateway/summary", { signal: controller.signal }),
-        apiFetch("/api/v1/gateway/settings", { signal: controller.signal }),
-        apiFetch("/api/v1/transactions/pending", { signal: controller.signal }),
-      ]);
-      if (sequence !== pollSequence.current) return;
-      if (configResult.status === "fulfilled") {
-        const body = configResult.value;
-        if (!body) throw new Error("Configuration unavailable");
-      } else {
-        throw new Error("Configuration unavailable");
-      }
-
-      const unavailable: string[] = [];
-      if (systemResult.status === "fulfilled" && systemResult.value.ok) {
-        setSystem((await systemResult.value.json()) as SystemStatus);
-        setLastRefresh(new Date());
-      } else {
-        setSystem({});
-        setLastRefresh(null);
-        unavailable.push("system status");
-      }
-      if (gatewayResult.status === "fulfilled" && gatewayResult.value.ok) {
-        const body = (await gatewayResult.value.json()) as GatewaySummary | null;
-        if (body && typeof body === "object" && body.link && typeof body.link === "object") {
-          setGatewaySummary(body);
-        } else {
-          setGatewaySummary(null);
-          unavailable.push("gateway quality");
-        }
-      } else {
-        setGatewaySummary(null);
-        unavailable.push("gateway quality");
-      }
-      if (gatewaySettingsResult.status === "fulfilled" && gatewaySettingsResult.value.ok) {
-        const body = (await gatewaySettingsResult.value.json()) as GatewaySettings | null;
-        if (body && Array.isArray(body.targets)) setGatewaySettings(body);
-      }
-      if (pendingResult.status === "fulfilled" && pendingResult.value.ok) {
-        const body = (await pendingResult.value.json()) as PendingTransaction;
-        setPendingTx(body?.id ? body : null);
-      }
-      setError(unavailable.length > 0 ? `Live data unavailable: ${unavailable.join(", ")}.` : "");
-    } catch (loadError) {
-      if ((loadError as Error).name !== "AbortError" && sequence === pollSequence.current) {
-        setError(loadError instanceof Error ? loadError.message : "Router API unavailable");
-      }
+    const { signal } = controller;
+    // Finish parsing each response independently. A broken status endpoint
+    // must not suppress another endpoint's pending access confirmation.
+    const [configuration, status, gateway, settings, pending] = await Promise.all([
+      readConfiguration({ signal, cache: fresh ? "reload" : undefined }).catch(() => null),
+      readStatus<SystemStatus>("/api/v1/system", signal, fresh ? "reload" : undefined),
+      readStatus<GatewaySummary>("/api/v1/gateway/summary", signal),
+      readStatus<GatewaySettings>("/api/v1/gateway/settings", signal),
+      readStatus<PendingTransaction>("/api/v1/transactions/pending", signal).then(tx => {
+        if (tx && !signal.aborted) setPendingTx(pendingChange(tx));
+        return tx;
+      }),
+    ]);
+    if (signal.aborted) return;
+    const unavailable: string[] = [];
+    setSystem(status ?? {});
+    setLastRefresh(status ? new Date() : null);
+    if (!status) unavailable.push("system status");
+    if (gateway?.link && typeof gateway.link === "object") {
+      setGatewaySummary(gateway);
+    } else {
+      setGatewaySummary(null);
+      unavailable.push("gateway quality");
     }
+    const validSettings = settings && typeof settings.enabled === "boolean" && Array.isArray(settings.targets)
+      && settings.targets.length > 0 && settings.targets.length <= 2 && settings.targets.every(target => typeof target === "string")
+      && Number.isInteger(settings.interval_seconds) && settings.interval_seconds >= 15 && settings.interval_seconds <= 300;
+    setGatewaySettings(validSettings ? settings : null);
+    if (!pending) unavailable.push("pending changes");
+    setLiveError(!configuration ? "Configuration unavailable" : unavailable.length ? `Live data unavailable: ${unavailable.join(", ")}.` : "");
   }, []);
 
   useEffect(() => {
@@ -181,9 +181,17 @@ function Dashboard() {
 
   useEffect(() => {
     const applied = (event: Event) => {
+      // A poll started before apply could still report no pending transaction.
+      pollController.current?.abort();
       const { transaction: tx, refreshError } = (event as CustomEvent<{ transaction: PendingTransaction; refreshError?: string }>).detail;
       if (refreshError) setError(refreshError);
-      setPendingTx(tx?.state === "AwaitingConfirmation" ? tx : null);
+      const pending = tx?.state === "AwaitingConfirmation" ? pendingChange(tx) : null;
+      setPendingTx(pending);
+      if (pending) {
+        // The editor may be well below the banner, especially on a phone.
+        window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "instant" }));
+        void load();
+      }
     };
     const clear = () => clearConfiguration();
     window.addEventListener("minimalrouter:config-applied", applied);
@@ -193,30 +201,7 @@ function Dashboard() {
       window.removeEventListener("minimalrouter:unauthorized", clear);
       clearConfiguration();
     };
-  }, []);
-
-  // Depend on the deadline value rather than the object identity: the 30-second
-  // poll replaces pendingTx with an equal-but-new object, which used to restart
-  // this interval on every dashboard refresh.
-  const confirmationDeadline = pendingTx?.confirmation_deadline ?? null;
-  useEffect(() => {
-    if (!confirmationDeadline) {
-      setCountdown(0);
-      return;
-    }
-    // At the deadline the router rolls back on its own. Re-read the pending
-    // state shortly after, so the banner never offers to confirm a transaction
-    // that no longer exists.
-    let resync = 0;
-    const tick = () => {
-      const remaining = Math.max(0, Math.ceil((new Date(confirmationDeadline).getTime() - Date.now()) / 1000));
-      setCountdown(remaining);
-      if (remaining === 0 && !resync) resync = window.setTimeout(() => void load(), 3000);
-    };
-    tick();
-    const timer = window.setInterval(tick, 1000);
-    return () => { window.clearInterval(timer); window.clearTimeout(resync); };
-  }, [confirmationDeadline, load]);
+  }, [load]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
@@ -232,14 +217,6 @@ function Dashboard() {
     document.documentElement.dataset.design = design;
     try { localStorage.setItem(DESIGN_STORAGE_KEY, design); } catch { /* Storage is optional. */ }
   }, [design]);
-
-  useEffect(() => () => window.clearTimeout(savedSectionTimer.current), []);
-
-  const markSectionSaved = (section: string) => {
-    window.clearTimeout(savedSectionTimer.current);
-    setSavedSection(section);
-    savedSectionTimer.current = window.setTimeout(() => setSavedSection(""), 4000);
-  };
 
   const dashboardReady = Boolean(config);
 
@@ -273,6 +250,8 @@ function Dashboard() {
   // Returns whether the apply succeeded so callers can show a per-section
   // confirmation only when the write actually landed.
   const applyConfig = async (mutate: (next: RouterConfig) => void, success: string): Promise<boolean> => {
+    if (busy) return false;
+    if (readOnly) { setError("A read-only session cannot apply configuration changes."); return false; }
     setBusy(true);
     setNotice("");
     setError("");
@@ -282,9 +261,10 @@ function Dashboard() {
       const result = await previewAndApplyConfig(next);
       if (result.cancelled) return false;
       const body = result.transaction;
-      if (body.state === "AwaitingConfirmation" && body.id) setPendingTx(body as PendingTransaction);
-      setNotice(body.state === "AwaitingConfirmation" ? "Change is provisionally active and is waiting for access confirmation." : success);
-      await load();
+      if (body.state !== "AwaitingConfirmation") {
+        setNotice(success);
+        await load();
+      }
       return true;
     } catch (applyError) {
       setError(applyError instanceof Error ? applyError.message : "Configuration apply failed");
@@ -310,42 +290,44 @@ function Dashboard() {
     }
   };
 
-  const submitWireGuardClient = (event: FormEvent<HTMLFormElement>) => {
+  function saveService(event: FormEvent<HTMLFormElement>, success: string, mutate: (next: RouterConfig, fields: FormData) => void) {
     event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    const keepalive = Number(field(form, "client_keepalive"));
-    const persistentKeepalive = Number.isFinite(keepalive) && keepalive >= 0 ? keepalive : 25;
-    void applyConfig((next) => {
+    const form = event.currentTarget;
+    const fields = new FormData(form);
+    const secrets = Array.from(form.querySelectorAll<HTMLInputElement>('input[type="password"]'));
+    void applyConfig(next => {
+      if (secrets.some(input => rawField(fields, input.name) === "[REDACTED]")) {
+        throw new Error("Enter a new secret or leave the field blank to keep the saved value.");
+      }
+      mutate(next, fields);
+    }, success).then(saved => {
+      // Secret-only changes return the same masked config and do not remount the form.
+      if (saved) for (const input of secrets) {
+        if (input.value === fields.get(input.name)) input.value = "";
+      }
+    });
+  }
+
+  const submitWireGuardClient = (event: FormEvent<HTMLFormElement>) => {
+    saveService(event, "WireGuard client settings applied.", (next, form) => {
+      assertUnchanged(config?.wg_client, next.wg_client);
       next.wg_client = {
         ...next.wg_client,
-        enabled: next.wg_client.enabled,
         endpoint: field(form, "client_endpoint"),
         public_key: field(form, "client_public_key"),
-        preshared_key: field(form, "client_preshared_key") || next.wg_client.preshared_key,
+        preshared_key: form.has("remove_preshared_key") ? "" : field(form, "client_preshared_key") || next.wg_client.preshared_key,
         address: field(form, "client_address"),
-        allowed_ips: field(form, "client_allowed_ips").split(",").map((item) => item.trim()).filter(Boolean),
-        persistent_keepalive: persistentKeepalive,
+        allowed_ips: field(form, "client_allowed_ips").split(",").map(item => item.trim()).filter(Boolean),
+        persistent_keepalive: Number(field(form, "client_keepalive")),
         private_key: field(form, "client_private_key") || next.wg_client.private_key,
       };
-    }, "WireGuard client settings applied.");
+    });
   };
 
   const toggleWGClient = (enabled: boolean) => {
     void applyConfig((next) => {
       next.wg_client = { ...next.wg_client, enabled };
     }, enabled ? "WireGuard client enabled." : "WireGuard client disabled.");
-  };
-
-  const toggleWAN = (enabled: boolean) => {
-    void applyConfig((next) => {
-      next.wan = { ...next.wan, enabled };
-    }, enabled ? "WAN enabled." : "WAN disabled.");
-  };
-
-  const toggleDHCP = (enabled: boolean) => {
-    void applyConfig((next) => {
-      next.dhcp = { ...next.dhcp, enabled };
-    }, enabled ? "DHCP server enabled." : "DHCP server disabled.");
   };
 
   const applyGatewayMonitoring = (settings: GatewaySettings) => {
@@ -361,7 +343,6 @@ function Dashboard() {
         });
         const body = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(body.error || `Gateway settings update failed (${response.status})`);
-        setGatewaySettings(body as GatewaySettings);
         setNotice("Gateway monitoring settings applied.");
         await load();
       } catch (settingsError) {
@@ -371,74 +352,55 @@ function Dashboard() {
       }
     })();
   };
-
   const submitCloudflare = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void applyConfig((next) => {
-      const provider = field(form, "provider") || "noip";
+    saveService(event, "Dynamic DNS configuration applied.", (next, form) => {
+      assertUnchanged(config?.cloudflare, next.cloudflare);
+      const provider = field(form, "provider");
       const previousProvider = next.cloudflare.ddns_provider || "cloudflare";
-      const newCredential = field(form, "credential");
+      const credential = rawField(form, "credential");
+      if (provider !== previousProvider && !credential) throw new Error("Enter the new provider credential to switch Dynamic DNS providers.");
       next.cloudflare = {
         ...next.cloudflare,
-        ddns_enabled: next.cloudflare.ddns_enabled,
         ddns_provider: provider,
         ddns_username: field(form, "username"),
         domain: field(form, "domain"),
         zone_name: field(form, "zone"),
-        api_token: newCredential || (provider === previousProvider ? next.cloudflare.api_token : ""),
+        api_token: credential || next.cloudflare.api_token,
       };
-    }, "Dynamic DNS configuration applied.");
+    });
   };
 
   const submitSquid = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void applyConfig((next) => {
+    saveService(event, "Squid proxy configuration applied.", (next, form) => {
+      assertUnchanged(config?.squid_proxy, next.squid_proxy);
       next.squid_proxy = {
         ...next.squid_proxy,
-        enabled: next.squid_proxy.enabled,
-        port: Number(field(form, "port")) || 3128,
+        port: Number(field(form, "port")),
         username: field(form, "username"),
-        password: field(form, "password") || next.squid_proxy.password,
+        password: rawField(form, "password") || next.squid_proxy.password,
       };
-    }, "Squid proxy configuration applied.");
+    });
   };
 
   const submitWiFi = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void applyConfig((next) => {
+    saveService(event, "Wi-Fi configuration applied.", (next, form) => {
+      assertUnchanged(config?.wifi, next.wifi);
+      const ssid = rawField(form, "ssid");
+      const passphrase = rawField(form, "passphrase");
+      const encoder = new TextEncoder();
+      if (!ssid || encoder.encode(ssid).length > 32) throw new Error("SSID must contain 1–32 bytes.");
+      const bytes = encoder.encode(passphrase).length;
+      if (passphrase && (bytes < 12 || bytes > 63)) throw new Error("Wi-Fi passphrase must contain 12–63 bytes.");
       next.wifi = {
         ...next.wifi,
-        enabled: next.wifi.enabled,
         interface: field(form, "interface"),
-        ssid: field(form, "ssid"),
-        passphrase: field(form, "passphrase") || next.wifi.passphrase,
+        ssid,
+        passphrase: passphrase || next.wifi.passphrase,
         band: field(form, "band"),
         channel: Number(field(form, "channel")),
-        hide_ssid: form.get("hide_ssid") === "on",
+        hide_ssid: form.has("hide_ssid"),
       };
-    }, "Wi-Fi configuration applied.");
-  };
-
-  const submitQoS = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
-    void applyConfig((next) => {
-      next.qos = {
-        enabled: next.qos.enabled,
-        algorithm: field(form, "algorithm") || "cake",
-        download_limit_mbps: Number(field(form, "download_limit_mbps")) || 100,
-        upload_limit_mbps: Number(field(form, "upload_limit_mbps")) || 20,
-      };
-    }, "QoS configuration applied.");
-  };
-
-  const toggleQoS = (enabled: boolean) => {
-    void applyConfig((next) => {
-      next.qos = { ...next.qos, enabled };
-    }, enabled ? "QoS enabled." : "QoS disabled.");
+    });
   };
 
   const toggleCloudflare = (enabled: boolean) => {
@@ -459,41 +421,33 @@ function Dashboard() {
     }, enabled ? "Wi-Fi access point enabled." : "Wi-Fi access point disabled.");
   };
 
-  const [speedTest, setSpeedTest] = useState<{ download_mbps: number; upload_mbps: number; suggested_download_mbps: number; suggested_upload_mbps: number } | null>(null);
-  const [speedTesting, setSpeedTesting] = useState(false);
-
-  const runSpeedTest = async () => {
-    setSpeedTesting(true);
-    setSpeedTest(null);
-    setNotice("");
-    setError("");
-    try {
-      const response = await apiFetch("/api/v1/qos/speedtest", { method: "POST" });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `Speed test failed (${response.status})`);
-      setSpeedTest(body);
-      setNotice("Measured. Suggested limits are 90% of the result — apply to enable QoS.");
-    } catch (speedTestError) {
-      setError(speedTestError instanceof Error ? speedTestError.message : "Speed test failed");
-    } finally {
-      setSpeedTesting(false);
+  const resolvePending = async (action: "confirm" | "rollback") => {
+    if (!pendingTx?.id || busy || readOnly) return;
+    if (pendingTx.expiresAt === null || pendingTx.expiresAt <= performance.now()) {
+      await load(true);
+      return;
     }
-  };
-
-  const confirmPending = async () => {
-    if (!pendingTx?.id) return;
+    const { id } = pendingTx;
+    const undo = action === "rollback";
+    const failure = undo ? "Rollback could not be verified. Check the router at its previous address." : "Confirmation failed";
+    setError("");
+    setNotice("");
     setBusy(true);
     try {
-      const response = await apiFetch(`/api/v1/transactions/${encodeURIComponent(pendingTx.id)}/confirm`, { method: "POST" });
-      if (!response.ok) throw new Error(await responseError(response, `Confirmation failed (${response.status})`));
-      setPendingTx(null);
-      setNotice("Connectivity confirmed; configuration committed.");
-      await load();
-    } catch (confirmationError) {
-      setError(confirmationError instanceof Error ? confirmationError.message : "Confirmation failed");
-      // The transaction may already have been rolled back or replaced.
-      await load();
+      const response = await apiFetch(`/api/v1/transactions/${encodeURIComponent(id)}/${action}`, { method: "POST" });
+      if (!response.ok) throw new Error(await responseError(response, failure));
+      if (undo) {
+        const result = await response.json().catch(() => null);
+        if (result?.id !== id || result?.state !== "RolledBack") throw new Error(failure);
+      }
+      setPendingTx(current => current?.id === id ? null : current);
+      setNotice(undo ? "Previous settings restored and verified." : "Connectivity confirmed; configuration committed.");
+      window.dispatchEvent(new Event("minimalrouter:transaction-resolved"));
+    } catch (error) {
+      setError(error instanceof Error && !(error instanceof TypeError) ? error.message : failure);
     } finally {
+      // A different tab or the timeout may already have resolved this change.
+      await load(true);
       setBusy(false);
     }
   };
@@ -544,7 +498,7 @@ function Dashboard() {
   const leases = useMemo(() => runtime.dhcp_leases || [], [runtime.dhcp_leases]);
 
   if (!config) {
-    return <main className="dashboard-loading"><p>{error || "Loading secure router state…"}</p><button className="button secondary" onClick={() => void load()} type="button">Retry</button></main>;
+    return <main className="dashboard-loading"><p>{error || liveError || "Loading secure router state…"}</p><button className="button secondary" onClick={() => void load()} type="button">Retry</button></main>;
   }
 
   const activeLabel = navigation.find(([id]) => id === active)?.[1] || "Overview";
@@ -605,23 +559,26 @@ function Dashboard() {
           </div>
         </header>
 
-        {error && <div className="dashboard-alert is-error" role="alert">{error}<button aria-label="Dismiss error" onClick={() => setError("")} type="button">✕</button></div>}
+        {readOnly && <div className="dashboard-alert is-warning" role="status">Read-only session. Sign out and sign back in to make changes.</div>}
+        {(error || liveError) && <div className="dashboard-alert is-error" role="alert">{error || liveError}<button aria-label="Dismiss error" onClick={() => error ? setError("") : setLiveError("")} type="button">✕</button></div>}
         {notice && <div className="dashboard-alert is-success" role="status">{notice}<button aria-label="Dismiss notice" onClick={() => setNotice("")} type="button">✕</button></div>}
-        {system.recovery_required && <div className="dashboard-alert is-error" role="alert"><strong>Recovery required:</strong> {system.recovery_reason || "Canonical reconciliation failed."}<button className="button primary classic-alert-recover" disabled={busy} onClick={() => void triggerRecovery()} type="button">{busy ? "Recovering..." : "Reconcile now"}</button></div>}
-        {pendingTx && <div className="dashboard-alert is-warning"><span>A connectivity-critical change is awaiting confirmation. Automatic rollback in {countdown}s.{(pendingTx.management_url || pendingTx.config?.lan.ip_address !== config.lan.ip_address && pendingTx.config) && <span> Open <a href={pendingTx.management_url || managementURL(pendingTx.config!)}>the candidate dashboard address</a>, sign in if requested, then confirm access.</span>}</span><button className="button primary" disabled={busy || countdown <= 0} onClick={() => void confirmPending()} type="button">Confirm access</button></div>}
+        {system.recovery_required && <div className="dashboard-alert is-error" role="alert"><strong>Recovery required:</strong> {system.recovery_reason || "Canonical reconciliation failed."}<button className="button primary classic-alert-recover" disabled={busy || readOnly} onClick={() => void triggerRecovery()} type="button">{busy ? "Recovering..." : "Reconcile now"}</button></div>}
+        {pendingTx && <PendingChangeBanner key={pendingTx.id} transaction={pendingTx} config={config}
+          disabled={busy || readOnly} recoveryRequired={!!system.recovery_required || (pendingTx.state === "RecoveryRequired" && system.recovery_required !== false)}
+          refresh={load} resolve={resolvePending} />}
 
-        {active === "overview" && <Overview config={config} system={system} runtime={runtime} gatewaySummary={gatewaySummary} gatewayTargetCount={gatewaySettings.targets.length} memoryPercent={memoryPercent} diskPercent={diskPercent} lastRefresh={lastRefresh} health={health} healthUnavailable={healthUnavailable} onOpenUpdates={() => setUpdateDialogOpen(true)} />}
+        {active === "overview" && <Overview config={config} system={system} runtime={runtime} gatewaySummary={gatewaySummary} gatewayTargetCount={gatewaySettings?.targets.length ?? 0} memoryPercent={memoryPercent} diskPercent={diskPercent} lastRefresh={lastRefresh} health={health} healthUnavailable={healthUnavailable} onOpenUpdates={() => setUpdateDialogOpen(true)} />}
         {active !== "dns-activity" && (riskCount > 0 || active === "overview" || active === "security" || active === "dns-filter") && <DNSRiskCallout onOpen={() => showSection("dns-activity")} />}
         {active === "security" && <SecuritySettings config={config} onError={setError} />}
         {active !== "security" && !(active === "overview" && design === "studio") && (
           <DashboardSections
+            key={active}
             active={active}
             health={healthUnavailable ? null : health}
             applyConfig={applyConfig}
-            markSectionSaved={markSectionSaved}
-            savedSection={savedSection}
             applyGatewayMonitoring={applyGatewayMonitoring}
             busy={busy}
+            networkChangePending={!!pendingTx}
             config={config}
             gatewaySummary={gatewaySummary}
             gatewaySettings={gatewaySettings}
@@ -631,25 +588,17 @@ function Dashboard() {
             submitCloudflare={submitCloudflare}
             submitSquid={submitSquid}
             submitWiFi={submitWiFi}
-            submitQoS={submitQoS}
             submitWireGuardClient={submitWireGuardClient}
             toggleWGClient={toggleWGClient}
-            runSpeedTest={runSpeedTest}
-            toggleQoS={toggleQoS}
-            toggleWAN={toggleWAN}
-            toggleDHCP={toggleDHCP}
             toggleCloudflare={toggleCloudflare}
             toggleSquid={toggleSquid}
             toggleWiFi={toggleWiFi}
-            speedTest={speedTest}
-            speedTesting={speedTesting}
             runtime={runtime}
-            onNavigate={showSection}
           />
         )}
       </main>
 
-      {updateDialogOpen && <UpdateDialog controller={updates} onClose={() => setUpdateDialogOpen(false)} />}
+      {updateDialogOpen && <UpdateDialog controller={updates} readOnly={readOnly} onClose={() => setUpdateDialogOpen(false)} />}
     </div>
   );
 }

@@ -1,10 +1,10 @@
 import { test, expect, type Page } from "@playwright/test";
 import { CONFIG, SYSTEM, HEALTH, GW_SUMMARY, GW_SETTINGS } from "./fixtures/router";
 import type { DNSRiskAlert, DNSRiskException } from "../src/api-types";
-import { acceptConfirms } from "./fixtures/confirm";
+import { acceptConfirms, onConfirm } from "./fixtures/confirm";
 
 async function fixture(page: Page) {
-  let enabled = true, unavailable = false, stale = false;
+  let enabled = true, unavailable = false, stale = false, retention = 30;
   let exceptions: DNSRiskException[] = [];
   let alerts: DNSRiskAlert[] = Array.from({ length: 27 }, (_, i) => ({ id: i + 1, domain: `risk-${i + 1}.example`, category: i === 0 ? "adult" : "phishing", severity: i === 0 ? "warning" : "high", first_seen: 1791417600, last_seen: 1791417660, lookups: 8, last_address: "2001:db8::5", acknowledged_at: 0, ignored: false }));
   const mutations: string[] = [];
@@ -18,8 +18,8 @@ async function fixture(page: Page) {
       "/api/v1/gateway/summary": GW_SUMMARY, "/api/v1/gateway/settings": GW_SETTINGS, "/api/v1/snapshots": [], "/api/v1/devices/pauses": { pauses: [] },
     };
     if (path === "/api/v1/dns-activity/settings") {
-      if (method === "PUT") { enabled = req.postDataJSON().enabled; if (!enabled) alerts = []; }
-      return json({ available: true, enabled, retention_days: 30 });
+      if (method === "PUT") { enabled = req.postDataJSON().enabled; retention = req.postDataJSON().retention_days; if (!enabled) alerts = []; }
+      return json({ available: true, enabled, retention_days: retention });
     }
     if (path === "/api/v1/dns-activity/alerts/summary") {
       if (unavailable) return json({ error: "unavailable" }, 503);
@@ -137,6 +137,48 @@ for (const design of ["noema", "studio"]) for (const dark of [false, true]) {
     expect(errors).toEqual([]);
   });
 }
+
+test("DNS site search keeps working when recent lookups fail and does not fetch them again", async ({ page }) => {
+  await fixture(page);
+  let requests = 0;
+  await page.route("**/dns-activity/recent?*", async route => {
+    requests++;
+    await route.fulfill({ status: 503, json: { error: "unavailable" } });
+  });
+  await page.goto("/#dns-activity");
+  const recent = page.locator(".dns-activity-recent");
+  await expect(recent).toContainText("Recent lookups are unavailable");
+  const filtered = page.waitForRequest(req => new URL(req.url()).searchParams.get("q") === "example.org");
+  await page.getByLabel("Filter sites").fill("example.org");
+  await filtered;
+  await expect(page.getByText("No sites match the filter.")).toBeVisible();
+  expect(requests).toBe(1);
+  await page.route("**/dns-activity?*", route => route.fulfill({ json: { available: true, enabled: true, points: [], sites: [], period: "today" } }));
+  await page.getByLabel("Filter sites").clear();
+  await expect(page.getByText(/DNS activity data is incomplete/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Delete history" })).toBeVisible();
+});
+
+test("DNS custom retention persists and shortening it requires confirmation", async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto("/#dns-activity");
+  const retention = page.getByRole("combobox", { name: "Retention", exact: true });
+  await retention.selectOption("custom");
+  const days = page.getByLabel("Days to keep");
+  await days.fill("3");
+  await onConfirm(page, () => false, { once: true });
+  await page.getByRole("button", { name: "Save retention" }).click();
+  await expect(page.locator("dialog[open]")).toHaveCount(0);
+  await expect(days).toHaveValue("3");
+  expect(state.mutations).toEqual([]);
+  await acceptConfirms(page);
+  await page.getByRole("button", { name: "Save retention" }).click();
+  await expect(retention).toHaveValue("3");
+  await page.reload();
+  await expect(retention).toHaveValue("3");
+  await expect(page.getByText("Keep 3 days", { exact: true })).toHaveCount(1);
+  expect(state.mutations).toEqual(["PUT /api/v1/dns-activity/settings"]);
+});
 
 test("stale sources and failed monitoring never report safe traffic or retain old alert counts", async ({ page }) => {
   await page.clock.install();

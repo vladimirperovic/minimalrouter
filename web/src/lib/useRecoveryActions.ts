@@ -126,7 +126,9 @@ export function useRecoveryActions(refresh: () => void, onError: (message: strin
       const error = await publishAppliedTransaction(transaction);
       if (mounted.current) {
         if (error) onError(error);
-        setNotice(transaction.state === "AwaitingConfirmation" ? "Configuration is provisional. Confirm access using the dashboard banner before the deadline." : "Configuration restored. Check the recovery progress for any remaining DNS step.");
+        // The live banner and restore progress own provisional state. A static
+        // notice would keep asking for confirmation even after rollback.
+        if (transaction.state === "Committed") setNotice("Configuration restored. Check the recovery progress for any remaining DNS step.");
       }
     });
   }

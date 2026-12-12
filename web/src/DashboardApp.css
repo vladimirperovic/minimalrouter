@@ -248,6 +248,32 @@
   white-space: nowrap;
 }
 
+.pending-change {
+  flex-wrap: wrap;
+  line-height: 1.5;
+}
+
+.pending-change > :first-child {
+  flex: 1 1 300px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.pending-change [role="timer"] {
+  font-variant-numeric: tabular-nums;
+}
+
+.pending-change-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+@media (max-width: 760px) {
+  .pending-change > :first-child { flex-basis: auto; }
+  .pending-change-actions .button { flex: 1 1 auto; }
+}
+
 .wg-callout {
   display: flex;
   gap: 20px;

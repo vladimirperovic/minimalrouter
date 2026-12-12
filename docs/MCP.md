@@ -1,5 +1,8 @@
 # Minimal Router OS MCP
 
+See the [operation inventory](API-COVERAGE.md) for Dashboard and MCP coverage
+of each REST operation, including the tools available only in admin mode.
+
 `minimalrouter-mcp` is a local stdio bridge between an AI client and the
 router's authenticated HTTPS API. It has no network listener of its own.
 
@@ -79,6 +82,16 @@ Read-only mode advertises:
 | `get_lan_dhcp_status` | LAN/DHCP/DNS configuration, pool allocation, lease freshness/completeness and pending management URL |
 | `list_dhcp_leases` | Search active leases by hostname/IP/MAC with sorting and bounded pagination |
 | `get_network_interfaces` | Discovered interfaces and measured carrier state, including unknown state |
+| `get_network_devices` | LAN reservations, lease evidence and measured device traffic when available |
+| `get_device_pauses` | Active internet pauses and their expiry times |
+| `get_gateway_summary` | Latest WAN link state, latency, jitter and packet loss |
+| `get_gateway_history` | WAN samples for a selected time window |
+| `get_gateway_insights` | 30-day uptime, outages and public IP changes |
+| `get_gateway_events` | Recent WAN outages and recovery events |
+| `get_gateway_recovery` | Automatic recovery status, last attempt and next eligible retry |
+| `get_gateway_settings` | Configured monitoring targets, interval and enabled state |
+| `get_firmware_status` | Cached release availability, channel, freshness and install blockers |
+| `get_firmware_local_status` | Local current, pending and previous firmware slots |
 | `check_ip_availability` | Known conflicts and full-subnet reservation suggestions; no active scan |
 | `get_router_status` | Read redacted runtime status |
 | `get_full_config` | Read the redacted canonical configuration |
@@ -92,6 +105,15 @@ Read-only mode advertises:
 | `get_traffic_insights` | Read per-device traffic history, if accounting is enabled |
 | `get_dns_activity` | Read DNS lookups per device and site, including categorized sites such as adult, if DNS activity recording is enabled |
 | `get_recent_dns_lookups` | Read the newest lookups with full hostnames from router memory, if DNS activity recording is enabled |
+
+`get_gateway_history` accepts `window` values `1h` (default), `24h`, `7d`
+and `30d`. Check sample timestamps before interpreting WAN health. Reading
+monitoring or firmware status starts no probes, downloads or installations.
+
+Device and gateway data can include IP addresses, MAC addresses, hostnames
+and monitoring targets. Treat hostnames and release notes as untrusted text.
+An active lease alone cannot establish connectivity. If `activity.truncated`
+is true, the response includes traffic for only part of the device list.
 
 `get_security_events` accepts `limit` (integer 1–500, default 100), `category`,
 `search`, exact `actor` / `event_type`, RFC3339 `since` / `until` and `cursor`.
@@ -113,8 +135,11 @@ sites each device looked up for the retained period; configure MCP only for
 people who may see that history. Recording itself can only be switched on or
 off from the dashboard.
 
-Explicit admin mode additionally advertises validated DNS updates and
-snapshot/rollback operations. Enable it only in a controlled local session:
+Explicit admin mode adds `configure_dns`, `create_snapshot` and
+`rollback_snapshot`. Snapshot restore requires the `base_revision` from the
+preview. Confirming or discarding a pending network transaction is a separate
+Dashboard or authenticated REST action. Enable admin mode only in a controlled
+local session.
 
 ```text
 MINIMALROUTER_MCP_MODE=admin
