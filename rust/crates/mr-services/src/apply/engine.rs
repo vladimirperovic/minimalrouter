@@ -2,8 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak, mpsc};
 use std::time::{Duration, Instant};
 
 use super::ipc::{ApplyRequest, ApplyResponse, Client, DEFAULT_SOCKET_PATH, UnixClient, op};
@@ -55,7 +54,8 @@ pub struct Transaction {
     pub id: String,
     #[serde(rename = "state")]
     pub current_state: State,
-    pub config: SystemConfig,
+    /// A transaction and all its readers share the same immutable candidate.
+    pub config: Arc<SystemConfig>,
     pub diff: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub error: String,
@@ -85,34 +85,11 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-/// A cancellable one-shot timer (Go's time.AfterFunc).
-struct Timer {
-    cancelled: Arc<AtomicBool>,
-}
-
-impl Timer {
-    fn after(delay: Duration, f: impl FnOnce() + Send + 'static) -> Timer {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let flag = cancelled.clone();
-        std::thread::spawn(move || {
-            std::thread::sleep(delay);
-            if !flag.load(Ordering::SeqCst) {
-                f();
-            }
-        });
-        Timer { cancelled }
-    }
-
-    fn stop(&self) {
-        self.cancelled.store(true, Ordering::SeqCst);
-    }
-}
-
 struct PendingChange {
     tx: TxRef,
     handshake_not_before: i64,
-    previous: SystemConfig,
-    timer: Option<Timer>,
+    previous: Arc<SystemConfig>,
+    timer: Option<mpsc::Sender<Instant>>,
     rollback_attempts: u32,
     commit_attempts: u32,
     canonical_committed: bool,
@@ -135,7 +112,7 @@ pub struct EngineStatus {
 struct EngineState {
     active_tx: Option<TxRef>,
     applying: bool,
-    current_config: SystemConfig,
+    current_config: Arc<SystemConfig>,
     pending: Option<PendingChange>,
     recovery_required: bool,
     recovery_reason: String,
@@ -172,7 +149,7 @@ impl Engine {
             state: Mutex::new(EngineState {
                 active_tx: None,
                 applying: false,
-                current_config: initial,
+                current_config: Arc::new(initial),
                 pending: None,
                 recovery_required: false,
                 recovery_reason: String::new(),
@@ -245,17 +222,21 @@ impl Engine {
         let tx: TxRef = Arc::new(Mutex::new(Transaction {
             id: tx_id.into(),
             current_state: State::Received,
-            config: new_cfg.clone(),
             created_at: Time::now(),
             firewall_changed: !equal_section(&st.current_config.firewall, &new_cfg.firewall),
+            config: Arc::new(new_cfg),
             ..Default::default()
         }));
         let previous_revision = st.current_config.revision;
-        st.active_tx = Some(tx.clone());
-        let (st, result) = self.process_locked(st, &tx, tx_id, new_cfg, allow_interface_change, commit);
-        self.audit_transaction(&lock(&tx), previous_revision, "apply");
+        // A rejected second request must not hide the transaction whose
+        // confirmation or rollback is still outstanding.
+        if st.pending.is_none() {
+            st.active_tx = Some(tx.clone());
+        }
+        let (st, result) = self.process_locked(st, &tx, tx_id, allow_interface_change, commit);
         drop(st);
         let snapshot = lock(&tx).clone();
+        self.audit_transaction(&snapshot, previous_revision, "apply");
         (snapshot, result)
     }
 
@@ -264,7 +245,6 @@ impl Engine {
         st: MutexGuard<'a, EngineState>,
         tx: &TxRef,
         tx_id: &str,
-        mut new_cfg: SystemConfig,
         allow_interface_change: bool,
         commit: Option<CommitFn<'_>>,
     ) -> (MutexGuard<'a, EngineState>, Result<()>) {
@@ -294,6 +274,7 @@ impl Engine {
             reject!(State::Rejected, "another configuration is awaiting confirmation".into());
         }
         let current = st.current_config.clone();
+        let new_cfg = lock(tx).config.clone();
         if new_cfg.revision != current.revision {
             reject!(State::Rejected, format!("stale revision: expected {}, received {}", current.revision, new_cfg.revision));
         }
@@ -326,13 +307,21 @@ impl Engine {
             }
         }
 
-        let Some(revision) = current.revision.checked_add(1).filter(|r| *r <= i64::MAX as u64) else {
-            reject!(State::Rejected, "configuration revision limit reached".into());
+        let revision = match current.next_revision() {
+            Ok(revision) => revision,
+            Err(err) => reject!(State::Rejected, err.to_string()),
         };
-        new_cfg.revision = revision;
-        new_cfg.updated_at = Time::now();
-        lock(tx).config = new_cfg.clone();
-        set(State::Planned, None);
+        // Release the validation reference so the revision can be stamped
+        // in place before the first reader sees the candidate.
+        drop(new_cfg);
+        let new_cfg = {
+            let mut t = lock(tx);
+            let cfg = Arc::make_mut(&mut t.config);
+            cfg.revision = revision;
+            cfg.updated_at = Time::now();
+            t.current_state = State::Planned;
+            t.config.clone()
+        };
 
         let request = match build_apply_request(tx_id, &new_cfg) {
             Ok(req) => req,
@@ -343,15 +332,15 @@ impl Engine {
         };
         set(State::Generated, None);
 
-        if let Some(store) = &self.store {
-            if let Err(err) = store.create_snapshot(&current) {
-                set(State::Rejected, Some(format!("Pre-apply snapshot creation failed: {}", err)));
-                return (st, Err(err));
-            }
+        if let Some(store) = &self.store
+            && let Err(err) = store.create_snapshot(&current)
+        {
+            set(State::Rejected, Some(format!("Pre-apply snapshot creation failed: {}", err)));
+            return (st, Err(err));
         }
         set(State::Snapshotted, None);
 
-        let store_commit = |cfg: &SystemConfig| -> Result<()> { self.store.as_ref().expect("store").save_config(cfg.clone()) };
+        let store_commit = |cfg: &SystemConfig| -> Result<()> { self.store.as_ref().expect("store").save_config(cfg) };
         let commit_config: Option<CommitFn<'_>> = match commit {
             Some(c) => Some(c),
             None if self.store.is_some() => Some(&store_commit),
@@ -359,6 +348,14 @@ impl Engine {
         };
         let mut apply_req = request;
         apply_req.require_confirmation = !allow_interface_change && requires_confirmation(&current, &new_cfg);
+        let timer = if apply_req.require_confirmation {
+            match self.prepare_rollback(tx) {
+                Ok(timer) => Some(timer),
+                Err(err) => reject!(State::Rejected, format!("could not start rollback timer: {err}")),
+            }
+        } else {
+            None
+        };
         // Canonical persistence always precedes helper last-good persistence
         // when a commit callback exists, including first-run setup.
         apply_req.defer_last_good = !apply_req.require_confirmation && commit_config.is_some();
@@ -398,22 +395,21 @@ impl Engine {
             return (st, Err(errorf!("{}", msg)));
         }
         set(State::Verified, None);
-        lock(tx).config = new_cfg.clone();
 
-        if apply_req.require_confirmation {
+        if let Some(timer) = timer {
+            let expires = Instant::now() + CONFIRMATION_TIMEOUT;
             let deadline = Time::now().add(GoDuration::from_std(CONFIRMATION_TIMEOUT));
             {
                 let mut t = lock(tx);
                 t.current_state = State::AwaitingConfirmation;
                 t.confirmation_deadline = Some(deadline);
             }
-            let id = tx_id.to_string();
-            let this = self.this.clone();
-            let timer = Timer::after(CONFIRMATION_TIMEOUT, move || {
-                if let Some(engine) = this.upgrade() {
-                    engine.rollback_expired(&id);
-                }
-            });
+            if timer.send(expires).is_err() {
+                let msg = "rollback timer unavailable after apply; canonical reconciliation is required".to_string();
+                set(State::RecoveryRequired, Some(msg.clone()));
+                st.require_recovery(msg.clone());
+                return (st, Err(errorf!("{}", msg)));
+            }
             st.pending = Some(PendingChange {
                 tx: tx.clone(),
                 handshake_not_before,
@@ -454,13 +450,13 @@ impl Engine {
             // The durable store now holds new_cfg: the in-memory canon must
             // follow immediately, before the helper's last-good acknowledgement,
             // so a later Reconcile rebuilds from what is committed and running.
-            st.current_config = new_cfg.clone();
+            st.current_config = new_cfg;
             if apply_req.defer_last_good {
                 let ack = ApplyRequest {
                     id: format!("{}-commit-canonical-0", tx_id),
                     op: op::commit_confirmed(),
-                    revision: new_cfg.revision,
-                    config: new_cfg.clone(),
+                    revision: st.current_config.revision,
+                    config: st.current_config.as_ref().clone(),
                     skip_wan_verify: true,
                     ..Default::default()
                 };
@@ -479,15 +475,49 @@ impl Engine {
                     return (st, Err(errorf!("helper commit acknowledgement failed")));
                 }
             }
+        } else {
+            st.current_config = new_cfg;
         }
         set(State::Committed, None);
-        st.current_config = new_cfg;
         (st, Ok(()))
     }
 
     pub fn get_pending_transaction(&self) -> Option<Transaction> {
         let st = lock(&self.state);
         st.pending.as_ref().map(|p| lock(&p.tx).clone())
+    }
+
+    pub fn has_pending_transaction(&self) -> bool {
+        lock(&self.state).pending.is_some()
+    }
+
+    /// Read both management paths under one lock. Confirmation or rollback
+    /// must not mix an old active address with a newer pending state.
+    pub fn config_with_pending(&self) -> (Arc<SystemConfig>, Option<Transaction>) {
+        let st = lock(&self.state);
+        (st.current_config.clone(), st.pending.as_ref().map(|p| lock(&p.tx).clone()))
+    }
+
+    /// Only the transaction the operator saw may be discarded. Serialize the
+    /// check and restore with confirmation, the timeout worker and new applies.
+    /// None means the request no longer matches a live, uncommitted change.
+    pub fn rollback_transaction(&self, tx_id: &str) -> Option<Transaction> {
+        let _op = lock(&self.operation);
+        let st = lock(&self.state);
+        let pending = st.pending.as_ref()?;
+        let tx = pending.tx.clone();
+        {
+            let t = lock(&tx);
+            if t.id != tx_id
+                || pending.canonical_committed
+                || t.current_state != State::AwaitingConfirmation
+                || t.confirmation_deadline.is_none_or(|until| !Time::now().before(&until))
+            {
+                return None;
+            }
+        }
+        self.rollback_locked(st, None);
+        Some(lock(&tx).clone())
     }
 
     pub fn confirm_transaction(&self, tx_id: &str) -> (Option<Transaction>, Result<()>) {
@@ -502,9 +532,9 @@ impl Engine {
         let tx = pending.tx.clone();
         let previous_revision = pending.previous.revision;
         let (st, result) = self.confirm_locked(st, &tx, tx_id);
-        self.audit_transaction(&lock(&tx), previous_revision, "confirm");
         drop(st);
         let snapshot = lock(&tx).clone();
+        self.audit_transaction(&snapshot, previous_revision, "confirm");
         (Some(snapshot), result)
     }
 
@@ -515,11 +545,21 @@ impl Engine {
         };
         let candidate = lock(tx).config.clone();
         if !canonical_committed {
+            if st.recovery_required {
+                return (st, Err(errorf!("runtime recovery is required before confirmation")));
+            }
+            // The rollback worker also needs the operation lock. Never let a
+            // late HTTP request win that race, including during a retry delay.
+            let deadline = lock(tx).confirmation_deadline;
+            let expired = || deadline.is_none_or(|until| !Time::now().before(&until));
+            if expired() {
+                return (st, Err(errorf!("confirmation deadline expired")));
+            }
             if !equal_section(&previous.wg_client, &candidate.wg_client) && candidate.wg_client.enabled {
                 let status_req = ApplyRequest {
                     id: format!("{}-wg1-status", tx_id),
                     op: op::wg_tunnel_status(),
-                    config: candidate.clone(),
+                    config: candidate.as_ref().clone(),
                     tunnel_interface: candidate.wg_client.interface.clone(),
                     ..Default::default()
                 };
@@ -543,10 +583,13 @@ impl Engine {
                     lock(tx).error = format!("WireGuard client confirmation failed: {}", err);
                     return (st, Err(err));
                 }
+                if expired() {
+                    return (st, Err(errorf!("confirmation deadline expired")));
+                }
             }
             if let Some(store) = &self.store {
                 faultinject::run(faultinject::PRE_SQLITE_COMMIT);
-                if let Err(err) = store.save_config(candidate.clone()) {
+                if let Err(err) = store.save_config(candidate.as_ref()) {
                     let mut t = lock(tx);
                     t.current_state = State::RecoveryRequired;
                     t.error = "management-path confirmation succeeded but canonical configuration could not be committed; retry confirmation or allow verified rollback".into();
@@ -556,9 +599,8 @@ impl Engine {
             }
             let p = st.pending.as_mut().expect("pending");
             p.canonical_committed = true;
-            if let Some(timer) = &p.timer {
-                timer.stop();
-            }
+            p.timer = None;
+            lock(tx).confirmation_deadline = None;
             st.current_config = candidate.clone();
         }
 
@@ -571,7 +613,7 @@ impl Engine {
             id: format!("{}-commit-confirmed-{}", tx_id, attempt),
             op: op::commit_confirmed(),
             revision: candidate.revision,
-            config: candidate.clone(),
+            config: candidate.as_ref().clone(),
             skip_wan_verify: true,
             ..Default::default()
         };
@@ -631,8 +673,8 @@ impl Engine {
             let mut t = lock(tx);
             t.confirmed_at = Some(Time::now());
             t.current_state = State::Committed;
+            t.error.clear();
         }
-        st.current_config = candidate;
         st.pending = None;
         st.active_tx = Some(tx.clone());
         st.recovery_required = false;
@@ -640,18 +682,35 @@ impl Engine {
         (st, Ok(()))
     }
 
-    fn rollback_expired(&self, tx_id: &str) {
+    /// Reserve the worker before touching the runtime. Arm it only after
+    /// verification. Dropping the sender wakes it immediately on cancellation.
+    fn prepare_rollback(&self, tx: &TxRef) -> std::io::Result<mpsc::Sender<Instant>> {
+        let (timer, wait) = mpsc::channel::<Instant>();
+        let engine = self.this.clone();
+        let tx = Arc::downgrade(tx);
+        std::thread::Builder::new().name("config-rollback".into()).spawn(move || {
+            let Ok(mut deadline) = wait.recv() else { return };
+            while matches!(wait.recv_timeout(deadline.saturating_duration_since(Instant::now())), Err(mpsc::RecvTimeoutError::Timeout)) {
+                let (Some(engine), Some(tx)) = (engine.upgrade(), tx.upgrade()) else { return };
+                let Some(delay) = engine.rollback_expired(&tx) else { return };
+                deadline = Instant::now() + delay;
+            }
+        })?;
+        Ok(timer)
+    }
+
+    fn rollback_expired(&self, expected: &TxRef) -> Option<Duration> {
         let _op = lock(&self.operation);
         let mut st = lock(&self.state);
-        let Some(pending) = st.pending.as_mut() else { return };
-        if lock(&pending.tx).id != tx_id || pending.canonical_committed {
-            return;
+        let pending = st.pending.as_mut()?;
+        if !Arc::ptr_eq(&pending.tx, expected) || pending.canonical_committed {
+            return None;
         }
-        let tx = pending.tx.clone();
-        let previous = pending.previous.clone();
         pending.rollback_attempts += 1;
         let attempts = pending.rollback_attempts;
         if attempts > MAXIMUM_ROLLBACK_ATTEMPTS {
+            let tx = pending.tx.clone();
+            let previous_revision = pending.previous.revision;
             let msg = "confirmation deadline expired and automatic rollback attempts were exhausted".to_string();
             {
                 let mut t = lock(&tx);
@@ -660,50 +719,67 @@ impl Engine {
             }
             st.require_recovery(msg);
             st.pending = None;
-            self.audit_transaction(&lock(&tx), previous.revision, "timeout_rollback");
-            return;
+            drop(st);
+            let snapshot = lock(&tx).clone();
+            self.audit_transaction(&snapshot, previous_revision, "timeout_rollback");
+            return None;
         }
-        let rollback_id = format!("{}-timeout-rollback-{}", tx_id, attempts);
-        match build_apply_request(&rollback_id, &previous) {
-            Ok(req) => {
+        if self.rollback_locked(st, Some(attempts)) {
+            return None;
+        }
+        Some(ROLLBACK_RETRY_DELAY * (1u32 << (attempts - 1)))
+    }
+
+    /// Both paths restore the immutable pre-change snapshot. A manual attempt
+    /// never spends the timeout worker's retry budget or moves its deadline.
+    fn rollback_locked<'a>(&'a self, mut st: MutexGuard<'a, EngineState>, timeout_attempt: Option<u32>) -> bool {
+        let pending = st.pending.as_ref().expect("pending");
+        let previous = pending.previous.clone();
+        let tx = pending.tx.clone();
+        let tx_id = lock(&tx).id.clone();
+        let (rollback_id, phase) = match timeout_attempt {
+            Some(n) => (format!("{}-timeout-rollback-{}", tx_id, n), "timeout_rollback"),
+            None => (format!("{}-manual-rollback", tx_id), "manual_rollback"),
+        };
+        let restored = match build_apply_request(&rollback_id, &previous) {
+            Ok(mut req) => {
+                // An uncertain privileged outcome blocks ordinary applies in
+                // the helper journal. Only reconcile the unchanged canonical
+                // snapshot, never a candidate or a caller-provided config.
+                if timeout_attempt.is_some_and(|n| n > 1 || st.recovery_required) {
+                    req.op = op::reconcile();
+                }
                 let (next, result) = self.privileged(st, PRIVILEGED_APPLY_TIMEOUT, &req);
                 st = next;
-                if matches!(&result, Ok(r) if r.success && r.verified) {
-                    {
-                        let mut t = lock(&tx);
-                        t.current_state = State::RolledBack;
-                        t.error = "confirmation deadline expired; previous configuration restored".into();
-                    }
-                    if let Some(timer) = st.pending.as_ref().and_then(|p| p.timer.as_ref()) {
-                        timer.stop();
-                    }
-                    st.pending = None;
-                    st.recovery_required = false;
-                    st.recovery_reason.clear();
-                    self.audit_transaction(&lock(&tx), previous.revision, "timeout_rollback");
-                    return;
-                }
-                let mut t = lock(&tx);
-                t.current_state = State::RecoveryRequired;
-                t.error = "confirmation deadline expired and privileged rollback failed; retry scheduled while candidate access remains available".into();
+                matches!(result, Ok(r) if r.success && r.verified && !r.recovery_required)
             }
-            Err(_) => {
-                let mut t = lock(&tx);
-                t.current_state = State::RecoveryRequired;
-                t.error = "confirmation deadline expired and rollback generation failed; retry scheduled while candidate access remains available".into();
+            Err(_) => false,
+        };
+        let mut t = lock(&tx);
+        if restored {
+            t.current_state = State::RolledBack;
+            t.confirmation_deadline = None;
+            t.error.clear();
+            if timeout_attempt.is_some() {
+                t.error = "confirmation deadline expired; previous configuration restored".into();
+            }
+            st.pending = None;
+            st.recovery_required = false;
+            st.recovery_reason.clear();
+        } else {
+            t.current_state = State::RecoveryRequired;
+            if timeout_attempt.is_some() {
+                t.error = "confirmation deadline expired and rollback could not be verified; retry scheduled".into();
+            } else {
+                t.error = "Manual rollback could not be verified. Automatic rollback remains scheduled.".into();
+                st.require_recovery(t.error.clone());
             }
         }
-        let delay = ROLLBACK_RETRY_DELAY * (1u32 << (attempts - 1));
-        let id = tx_id.to_string();
-        let this = self.this.clone();
-        if let Some(p) = st.pending.as_mut() {
-            p.timer = Some(Timer::after(delay, move || {
-                if let Some(engine) = this.upgrade() {
-                    engine.rollback_expired(&id);
-                }
-            }));
-        }
-        self.audit_transaction(&lock(&tx), previous.revision, "timeout_rollback");
+        let snapshot = t.clone();
+        drop(t);
+        drop(st);
+        self.audit_transaction(&snapshot, previous.revision, phase);
+        restored
     }
 
     pub fn reconcile(&self, deadline: Instant) -> Result<()> {
@@ -732,9 +808,6 @@ impl Engine {
         // A verified reconcile completes an already committed candidate, or
         // restores the canonical state when the candidate was unconfirmed.
         if let Some(pending) = st.pending.take() {
-            if let Some(timer) = &pending.timer {
-                timer.stop();
-            }
             {
                 let mut t = lock(&pending.tx);
                 t.confirmation_deadline = None;
@@ -755,8 +828,15 @@ impl Engine {
     }
 
     /// A detached copy of the canonical in-memory configuration.
-    pub fn get_current_config(&self) -> SystemConfig {
+    /// A consistent read of the committed revision. No state lock is held
+    /// while the caller validates a request or builds a response.
+    pub fn config_snapshot(&self) -> Arc<SystemConfig> {
         lock(&self.state).current_config.clone()
+    }
+
+    /// An owned copy for editing a candidate without changing a live snapshot.
+    pub fn get_current_config(&self) -> SystemConfig {
+        self.config_snapshot().as_ref().clone()
     }
 
     pub fn get_status(&self) -> EngineStatus {
@@ -801,7 +881,7 @@ impl Engine {
         if !canonical.qos.enabled {
             return f();
         }
-        let mut bypass = canonical.clone();
+        let mut bypass = canonical.as_ref().clone();
         bypass.qos.enabled = false;
         let mut bypass_req = build_apply_request(&format!("speedtest-qos-bypass-{}", Time::now().unix_nano()), &bypass)
             .map_err(|(_, e)| wrapf("build temporary QoS bypass", e))?;
@@ -811,7 +891,12 @@ impl Engine {
         // Never return directly from here: the canonical RECONCILE below is the
         // safety boundary that proves the runtime is back in sync.
         let bypass_err = self.apply_temporary_runtime(&bypass_req).err().map(|e| wrapf("activate temporary QoS bypass", e));
-        let measurement_err = if bypass_err.is_none() { f().err() } else { None };
+        // A panicking measurement must also return through the restore path.
+        let measurement_err = if bypass_err.is_none() {
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err(errorf!("speed test interrupted by an internal error"))).err()
+        } else {
+            None
+        };
 
         // Restoration ignores request cancellation and also runs after an
         // unsuccessful or ambiguous bypass attempt.
@@ -871,10 +956,10 @@ impl Engine {
         .into_iter()
         .map(|(k, v)| (k.to_string(), v))
         .collect();
-        if tx.firewall_changed {
-            if let Err(err) = store.append_audit_event("firewall.transaction", "local", &details) {
-                log::warn!("[AUDIT] failed to persist firewall outcome: {}", err);
-            }
+        if tx.firewall_changed
+            && let Err(err) = store.append_audit_event("firewall.transaction", "local", &details)
+        {
+            log::warn!("[AUDIT] failed to persist firewall outcome: {}", err);
         }
         details.insert("has_error".into(), (!tx.error.is_empty()).to_string());
         if let Err(err) = store.append_audit_event("config.transaction", "local", &details) {
@@ -979,4 +1064,37 @@ fn _assert_send_sync() {
     fn check<T: Send + Sync>() {}
     check::<Engine>();
     let _ = config::SNAPSHOT_KIND_AUTOMATIC;
+}
+
+#[cfg(test)]
+mod confirmation_tests {
+    use super::*;
+
+    struct Verified;
+    impl Client for Verified {
+        fn apply(&self, _deadline: Instant, req: &ApplyRequest) -> Result<ApplyResponse> {
+            Ok(ApplyResponse { id: req.id.clone(), success: true, verified: true, ..Default::default() })
+        }
+    }
+
+    #[test]
+    fn overdue_confirmation_cannot_beat_a_waiting_rollback() {
+        let initial = config::default_config();
+        let engine = Engine::with_client(initial.clone(), None, Arc::new(Verified));
+        let mut candidate = initial.clone();
+        candidate.lan.ip_address = "192.168.1.2".into();
+        candidate.lan.cidr = "192.168.1.2/24".into();
+        engine.process_transaction("late", candidate).1.unwrap();
+        // The timer and HTTP threads compete for the same operation lock.
+        // Model the HTTP request acquiring it first, just after expiry.
+        let tx = lock(&engine.state).pending.as_ref().unwrap().tx.clone();
+        lock(&tx).confirmation_deadline = Some(Time::now());
+        let err = engine.confirm_transaction("late").1.unwrap_err();
+        assert!(err.to_string().contains("deadline expired"));
+        assert!(engine.rollback_transaction("late").is_none());
+        assert_eq!(engine.get_current_config(), initial);
+        assert_eq!(engine.rollback_expired(&tx), None);
+        assert!(engine.get_pending_transaction().is_none());
+        assert_eq!(engine.get_status().active_state, Some(State::RolledBack));
+    }
 }

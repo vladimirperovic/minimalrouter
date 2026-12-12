@@ -219,17 +219,18 @@ fn extra_lan_source_interface(cfg: &SystemConfig, src_cidr: &str) -> String {
         return String::new();
     };
     let src_ones = src_net.mask.size().0;
-    if let Some((_, lan_net)) = net::parse_cidr(&cfg.lan.cidr) {
-        if lan_net.contains(&src_net.ip) && src_ones >= lan_net.mask.size().0 {
-            return cfg.runtime_lan_interface().to_string();
-        }
+    if let Some((_, lan_net)) = net::parse_cidr(&cfg.lan.cidr)
+        && lan_net.contains(&src_net.ip)
+        && src_ones >= lan_net.mask.size().0
+    {
+        return cfg.runtime_lan_interface().to_string();
     }
-    if cfg.wireguard.enabled {
-        if let Some((_, wg_net)) = net::parse_cidr(&cfg.wireguard.address) {
-            if wg_net.contains(&src_net.ip) && src_ones >= wg_net.mask.size().0 {
-                return cfg.wireguard.interface.clone();
-            }
-        }
+    if cfg.wireguard.enabled
+        && let Some((_, wg_net)) = net::parse_cidr(&cfg.wireguard.address)
+        && wg_net.contains(&src_net.ip)
+        && src_ones >= wg_net.mask.size().0
+    {
+        return cfg.wireguard.interface.clone();
     }
     String::new()
 }

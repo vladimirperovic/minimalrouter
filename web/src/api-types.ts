@@ -6,6 +6,7 @@ export type WireGuardProvisioningPreview = {
   client_ip?: string;
   server_endpoint?: string;
   server_key_configured?: boolean;
+  error?: string;
 };
 
 export type WireGuardPeer = {
@@ -136,11 +137,13 @@ export type RouterConfig = {
 
 export type PendingTransaction = {
   management_url?: string;
+  remaining_ms?: number | null;
+  rollback_available?: boolean;
   config?: RouterConfig;
   pending?: boolean;
   id: string;
   state: string;
-  confirmation_deadline?: string;
+  confirmation_deadline?: string | null;
   management_access?: string;
   error?: string;
 };

@@ -1,5 +1,4 @@
 use rusqlite::{Connection, OptionalExtension, params};
-use std::collections::HashMap;
 use std::sync::{Mutex, MutexGuard};
 
 use super::*;
@@ -141,14 +140,16 @@ impl Store {
         .map_err(|e| wrapf("roll up gateway sample", e))?;
         tx.execute("DELETE FROM gateway_hourly WHERE hour_start < ?", params![sample.timestamp.add(Duration(-HOURLY_RETENTION.0)).unix()])
             .map_err(|e| wrapf("prune gateway rollup", e))?;
+        // The first excess key is an inclusive cutoff, even after pruning
+        // leaves gaps. With too few rows the subquery yields NULL (no delete).
         tx.execute(
-            "DELETE FROM gateway_hourly WHERE hour_start NOT IN (SELECT hour_start FROM gateway_hourly ORDER BY hour_start DESC LIMIT ?)",
+            "DELETE FROM gateway_hourly WHERE hour_start <= (SELECT hour_start FROM gateway_hourly ORDER BY hour_start DESC LIMIT 1 OFFSET ?)",
             params![MAX_HOURLY_ROWS],
         )
         .map_err(|e| wrapf("bound gateway rollup", e))?;
         tx.execute("DELETE FROM gateway_samples WHERE timestamp < ?", params![sample.timestamp.add(Duration(-RETENTION_PERIOD.0)).unix()])
             .map_err(|e| wrapf("prune old gateway samples", e))?;
-        tx.execute("DELETE FROM gateway_samples WHERE id NOT IN (SELECT id FROM gateway_samples ORDER BY id DESC LIMIT ?)", params![MAX_SAMPLE_ROWS])
+        tx.execute("DELETE FROM gateway_samples WHERE id <= (SELECT id FROM gateway_samples ORDER BY id DESC LIMIT 1 OFFSET ?)", params![MAX_SAMPLE_ROWS])
             .map_err(|e| wrapf("bound gateway samples", e))?;
         tx.commit()?;
         Ok(())
@@ -160,7 +161,7 @@ impl Store {
         tx.execute("INSERT INTO gateway_events(timestamp, type) VALUES (?, 'reconnect')", params![at.unix()]).map_err(|e| wrapf("save reconnect event", e))?;
         tx.execute("DELETE FROM gateway_events WHERE timestamp < ?", params![at.add(Duration(-RETENTION_PERIOD.0)).unix()])
             .map_err(|e| wrapf("prune reconnect events", e))?;
-        tx.execute("DELETE FROM gateway_events WHERE id NOT IN (SELECT id FROM gateway_events ORDER BY id DESC LIMIT ?)", params![MAX_EVENT_ROWS])
+        tx.execute("DELETE FROM gateway_events WHERE id <= (SELECT id FROM gateway_events ORDER BY id DESC LIMIT 1 OFFSET ?)", params![MAX_EVENT_ROWS])
             .map_err(|e| wrapf("bound reconnect events", e))?;
         tx.commit()?;
         Ok(())
@@ -174,13 +175,14 @@ impl Store {
         )?)
     }
 
-    /// The newest sample by insertion order, which survives a backward clock step.
+    /// Use insertion order across clock steps. A future sample cannot establish
+    /// connection uptime or a reconnect after a restart.
     pub fn latest_sample(&self) -> Result<Option<Sample>> {
         let row = self
             .lock()
             .query_row(
-                "SELECT timestamp, state, link_connected, local_ip, peer_ip, targets_json, peer_probe_json, latency_ms, jitter_ms, packet_loss_percent, pppoe_uptime_seconds FROM gateway_samples ORDER BY id DESC LIMIT 1",
-                [],
+                "SELECT timestamp, state, link_connected, local_ip, peer_ip, targets_json, peer_probe_json, latency_ms, jitter_ms, packet_loss_percent, pppoe_uptime_seconds FROM gateway_samples WHERE timestamp <= ? ORDER BY id DESC LIMIT 1",
+                [not_after()],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)?,
@@ -217,65 +219,41 @@ impl Store {
         }))
     }
 
-    fn hourly_history(&self, since: Time, max_points: usize) -> Result<Vec<HistoryPoint>> {
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT hour_start, samples, latency_sum, jitter_sum, loss_sum, worst_state, uptime_max FROM gateway_hourly WHERE hour_start >= ? AND hour_start <= ? ORDER BY hour_start ASC")?;
-        let since_hour = since.unix() - since.unix().rem_euclid(3600);
-        let rows = stmt.query_map(params![since_hour, not_after()], |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                r.get::<_, i64>(1)?,
-                r.get::<_, f64>(2)?,
-                r.get::<_, f64>(3)?,
-                r.get::<_, f64>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)?,
-            ))
-        })?;
-        let mut raw = Vec::new();
-        for row in rows {
-            let (hour, samples, latency, jitter, loss, worst, uptime) = row?;
-            if samples <= 0 {
-                continue;
-            }
-            let n = samples as f64;
-            raw.push(HistoryPoint {
-                timestamp: Time::from_unix(hour, 0),
-                state: worst,
-                latency_ms: latency / n,
-                jitter_ms: jitter / n,
-                packet_loss_percent: loss / n,
-                pppoe_uptime: uptime,
-            });
-        }
-        Ok(aggregate_history(raw, since, max_points))
-    }
-
     pub fn history(&self, since: Time, max_points: usize) -> Result<Vec<HistoryPoint>> {
         let max_points = max_points.clamp(1, 720);
-        if Time::now().sub(&since) > RAW_HISTORY_HORIZON {
-            return self.hourly_history(since, max_points);
-        }
-        let conn = self.lock();
-        let mut stmt = conn.prepare("SELECT timestamp, state, latency_ms, jitter_ms, packet_loss_percent, pppoe_uptime_seconds FROM gateway_samples WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp ASC")?;
-        let rows = stmt.query_map(params![since.unix(), not_after()], |r| {
-            Ok(HistoryPoint {
-                timestamp: Time::from_unix(r.get(0)?, 0),
-                state: r.get(1)?,
-                latency_ms: r.get(2)?,
-                jitter_ms: r.get(3)?,
-                packet_loss_percent: r.get(4)?,
-                pppoe_uptime: r.get(5)?,
-            })
-        })?;
-        let raw: Vec<HistoryPoint> = rows.collect::<rusqlite::Result<_>>()?;
-        Ok(aggregate_history(raw, since, max_points))
+        // Both sources yield a time, sample count, three sums, state and uptime.
+        // Read the size and the rows in the same snapshot so a concurrent write
+        // cannot change the bucket boundaries.
+        let (start, bounds, points) = if Time::now_utc().sub(&since) > RAW_HISTORY_HORIZON {
+            (
+                since.unix().div_euclid(3600) * 3600,
+                "SELECT COUNT(*), MAX(hour_start) FROM gateway_hourly WHERE hour_start BETWEEN ? AND ? AND samples > 0",
+                "SELECT hour_start, samples, latency_sum, jitter_sum, loss_sum, worst_state, uptime_max
+                 FROM gateway_hourly WHERE hour_start BETWEEN ? AND ? AND samples > 0 ORDER BY hour_start",
+            )
+        } else {
+            (
+                since.unix(),
+                "SELECT COUNT(*), MAX(timestamp) FROM gateway_samples WHERE timestamp BETWEEN ? AND ?",
+                "SELECT timestamp, 1, latency_ms, jitter_ms, packet_loss_percent, state, pppoe_uptime_seconds
+                 FROM gateway_samples WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp, id",
+            )
+        };
+        let range = [start, not_after()];
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let (count, last): (usize, Option<i64>) = tx.query_row(bounds, range, |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let Some(last) = last else { return Ok(Vec::new()) };
+        let mut stmt = tx.prepare(points)?;
+        let rows = stmt.query(range)?;
+        aggregate_history(rows, since.utc(), last, count, max_points)
     }
 
     /// Installs the derived-history tables and trigger; existing raw history is
     /// backfilled once. Must run before the monitor starts collecting.
     pub fn ensure_insights_schema(&self) -> Result<()> {
-        let conn = self.lock();
+        let mut db = self.lock();
+        let conn = db.transaction()?;
         conn.execute_batch(INSIGHTS_SCHEMA).map_err(|e| wrapf("migrate gateway insights", e))?;
         conn.execute_batch(
             "INSERT OR IGNORE INTO gateway_availability_hourly(hour_start, samples, up_samples, outage_starts)
@@ -288,10 +266,14 @@ impl Store {
         conn.execute_batch(
             "INSERT OR IGNORE INTO gateway_public_ip_events(timestamp, old_ip, new_ip)
              SELECT timestamp, previous_ip, local_ip FROM (
-               SELECT timestamp, local_ip, LAG(local_ip) OVER (ORDER BY id) AS previous_ip FROM gateway_samples WHERE local_ip != '')
-             WHERE previous_ip IS NOT NULL AND previous_ip != local_ip;",
+               SELECT * FROM (
+                 SELECT id, timestamp, local_ip, LAG(local_ip) OVER (ORDER BY id) AS previous_ip FROM gateway_samples WHERE local_ip != '')
+               WHERE previous_ip IS NOT NULL AND previous_ip != local_ip ORDER BY id DESC LIMIT 1024)
+             ORDER BY id;
+             DELETE FROM gateway_public_ip_events WHERE id <= (SELECT id FROM gateway_public_ip_events ORDER BY id DESC LIMIT 1 OFFSET 1024);",
         )
         .map_err(|e| wrapf("backfill public IP history", e))?;
+        conn.commit()?;
         Ok(())
     }
 
@@ -321,10 +303,12 @@ impl Store {
         result.first_sample = first.map(|h| Time::from_unix(h, 0));
         result.last_sample = last.map(|h| Time::from_unix(h + 3600, 0));
         let mut stmt = conn
-            .prepare("SELECT timestamp, old_ip, new_ip FROM gateway_public_ip_events ORDER BY timestamp DESC LIMIT ?")
+            .prepare("SELECT timestamp, old_ip, new_ip FROM gateway_public_ip_events WHERE timestamp <= ? ORDER BY timestamp DESC, id DESC LIMIT ?")
             .map_err(|e| wrapf("read public IP history", e))?;
         let rows = stmt
-            .query_map(params![ip_limit], |r| Ok(PublicIPChange { timestamp: Time::from_unix(r.get(0)?, 0), old_ip: r.get(1)?, new_ip: r.get(2)? }))
+            .query_map(params![not_after(), ip_limit], |r| {
+                Ok(PublicIPChange { timestamp: Time::from_unix(r.get(0)?, 0), old_ip: r.get(1)?, new_ip: r.get(2)? })
+            })
             .map_err(|e| wrapf("read public IP history", e))?;
         for row in rows {
             result.public_ip_changes.push(row.map_err(|e| wrapf("scan public IP history", e))?);
@@ -332,13 +316,16 @@ impl Store {
         Ok(result)
     }
 
-    /// (timestamp, link_connected, state) rows within the outage horizon.
-    pub(crate) fn outage_rows(&self, from: i64, to: i64) -> Result<Vec<(i64, bool, String)>> {
+    /// Stream samples in time order without keeping the entire week in memory.
+    pub(crate) fn visit_outage_rows(&self, from: i64, to: i64, mut visit: impl FnMut(i64, bool, bool)) -> Result<()> {
         let conn = self.lock();
         let mut stmt =
-            conn.prepare("SELECT timestamp, link_connected, state FROM gateway_samples WHERE timestamp >= ? AND timestamp <= ? ORDER BY timestamp, id")?;
-        let rows = stmt.query_map(params![from, to], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)? != 0, r.get::<_, String>(2)?)))?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+            conn.prepare("SELECT timestamp, link_connected, state = ? FROM gateway_samples WHERE timestamp BETWEEN ? AND ? ORDER BY timestamp, id")?;
+        let mut rows = stmt.query(params![STATE_OFFLINE, from, to])?;
+        while let Some(row) = rows.next()? {
+            visit(row.get(0)?, row.get(1)?, row.get(2)?);
+        }
+        Ok(())
     }
 }
 
@@ -366,7 +353,7 @@ BEGIN
     WHERE NEW.local_ip != '' AND previous.prev_ip != NEW.local_ip;
     DELETE FROM gateway_availability_hourly WHERE hour_start < NEW.timestamp - 34560000;
     DELETE FROM gateway_public_ip_events WHERE timestamp < NEW.timestamp - 34560000;
-    DELETE FROM gateway_public_ip_events WHERE id NOT IN (SELECT id FROM gateway_public_ip_events ORDER BY id DESC LIMIT 1024);
+    DELETE FROM gateway_public_ip_events WHERE id <= (SELECT id FROM gateway_public_ip_events ORDER BY id DESC LIMIT 1 OFFSET 1024);
 END;
 ";
 
@@ -401,55 +388,179 @@ fn migrate(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn aggregate_history(raw: Vec<HistoryPoint>, since: Time, max_points: usize) -> Vec<HistoryPoint> {
-    if raw.len() <= max_points {
-        return raw;
+/// Rows arrive in chronological order. Only the current bucket needs sums,
+/// and we copy a state string only when a bucket starts or gets worse.
+fn aggregate_history(mut rows: rusqlite::Rows<'_>, since: Time, last: i64, count: usize, limit: usize) -> Result<Vec<HistoryPoint>> {
+    // The database stores whole seconds. Keep the fractional start offset but
+    // construct a calendar timestamp only for points returned to the caller.
+    let start = since.unix();
+    let fraction = since.sub(&Time::from_unix(start, 0)).0;
+    let elapsed = |seconds: i64| seconds.saturating_sub(start).saturating_mul(Duration::SECOND.0).saturating_sub(fraction);
+    let step = (elapsed(last) / limit as i64).max(Duration::SECOND.0);
+    let mut points = Vec::with_capacity(count.min(limit));
+    let mut current = HistoryPoint::default();
+    let mut samples = 0.0;
+    let mut current_key = None;
+    let finish = |mut point: HistoryPoint, n: f64| {
+        point.latency_ms /= n;
+        point.jitter_ms /= n;
+        point.packet_loss_percent /= n;
+        point
+    };
+    while let Some(row) = rows.next()? {
+        let timestamp = row.get(0)?;
+        let key = (elapsed(timestamp) / step).clamp(0, limit as i64 - 1);
+        let state = row.get_ref(5)?.as_str().map_err(|e| wrapf("read gateway state", e))?;
+        if count <= limit || current_key != Some(key) {
+            if samples > 0.0 {
+                points.push(finish(current, samples));
+            }
+            current = HistoryPoint {
+                timestamp: if count <= limit { Time::from_unix(timestamp, 0) } else { since.add(Duration(key * step)) },
+                state: state.into(),
+                ..Default::default()
+            };
+            current_key = Some(key);
+            samples = 0.0;
+        } else if state_severity(state) > state_severity(&current.state) {
+            state.clone_into(&mut current.state);
+        }
+        samples += row.get::<_, f64>(1)?;
+        current.latency_ms += row.get::<_, f64>(2)?;
+        current.jitter_ms += row.get::<_, f64>(3)?;
+        current.packet_loss_percent += row.get::<_, f64>(4)?;
+        current.pppoe_uptime = row.get(6)?;
     }
-    let mut window = raw.last().map(|p| p.timestamp.sub(&since)).unwrap_or_default();
-    if window.0 <= 0 {
-        window = Duration::HOUR;
+    if samples > 0.0 {
+        points.push(finish(current, samples));
     }
-    let step = Duration((window.0 / max_points as i64).max(Duration::SECOND.0));
-    struct Bucket {
-        count: usize,
-        latency: f64,
-        jitter: f64,
-        loss: f64,
-        uptime: i64,
-        state: String,
-        timestamp: Time,
+    Ok(points)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn store() -> Store {
+        let conn = Connection::open_in_memory().unwrap();
+        migrate(&conn).unwrap();
+        Store { conn: Mutex::new(conn) }
     }
-    let mut buckets: HashMap<i64, Bucket> = HashMap::new();
-    let mut order = Vec::new();
-    let base = since.utc();
-    for point in raw {
-        let key = (point.timestamp.sub(&base).0 / step.0).min(max_points as i64 - 1);
-        let item = buckets.entry(key).or_insert_with(|| {
-            order.push(key);
-            Bucket { count: 0, latency: 0.0, jitter: 0.0, loss: 0.0, uptime: 0, state: point.state.clone(), timestamp: base.add(Duration(key * step.0)) }
-        });
-        item.count += 1;
-        item.latency += point.latency_ms;
-        item.jitter += point.jitter_ms;
-        item.loss += point.packet_loss_percent;
-        item.uptime = point.pppoe_uptime;
-        if state_severity(&point.state) > state_severity(&item.state) {
-            item.state = point.state.clone();
+
+    #[test]
+    fn history_weights_hours_by_sample_count_and_keeps_worst_state() {
+        let store = store();
+        let hour = Time::now_utc().unix().div_euclid(3600) * 3600 - 10 * 86400;
+        for (offset, latency, state) in [(0, 10.0, STATE_HEALTHY), (1, 20.0, STATE_HEALTHY), (3600, 90.0, STATE_OFFLINE)] {
+            store
+                .save_sample(&Sample {
+                    timestamp: Time::from_unix(hour + offset, 0),
+                    state: state.into(),
+                    latency_ms: latency,
+                    packet_loss_percent: latency,
+                    jitter_ms: latency / 2.0,
+                    pppoe_uptime: offset,
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let since = Time::from_unix(hour, 0);
+        let hours = store.history(since, 2).unwrap();
+        assert_eq!(hours.len(), 2);
+        assert_eq!(hours[0].latency_ms, 15.0);
+        let single = store.history(since, 1).unwrap();
+        assert_eq!(single.len(), 1);
+        assert_eq!((single[0].latency_ms, single[0].jitter_ms, single[0].packet_loss_percent), (40.0, 20.0, 40.0));
+        assert_eq!(single[0].state, STATE_OFFLINE);
+        assert_eq!(single[0].pppoe_uptime, 3600);
+    }
+
+    #[test]
+    fn raw_history_preserves_sparse_points_and_bounds_equal_timestamps() {
+        let store = store();
+        let start = Time::now_utc().unix() - 3600;
+        let since = Time::from_unix(start, 0);
+        assert!(store.history(since, 10).unwrap().is_empty());
+        for (i, offset) in [0, 0, 900, 2700, 3600].into_iter().enumerate() {
+            store
+                .save_sample(&Sample {
+                    timestamp: Time::from_unix(start + offset, 0),
+                    latency_ms: i as f64,
+                    pppoe_uptime: i as i64,
+                    state: if i == 1 { STATE_DEGRADED } else { STATE_HEALTHY }.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        let raw = store.history(since, 5).unwrap();
+        assert_eq!(raw.iter().map(|p| p.latency_ms).collect::<Vec<_>>(), vec![0.0, 1.0, 2.0, 3.0, 4.0]);
+        let points = store.history(since, 2).unwrap();
+        assert_eq!(points.len(), 2);
+        assert_eq!((points[0].latency_ms, points[1].latency_ms), (1.0, 3.5));
+        assert_eq!(points[0].state, STATE_DEGRADED);
+        assert_eq!(points[1].pppoe_uptime, 4);
+        assert_eq!(store.history(since, 0).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn future_samples_do_not_seed_uptime_or_appear_in_recent_ip_changes() {
+        let store = store();
+        store.ensure_insights_schema().unwrap();
+        let now = Time::now_utc();
+        for (offset, ip) in [(-30, "192.0.2.1"), (0, "192.0.2.2"), (3600, "192.0.2.3")] {
+            store
+                .save_sample(&Sample {
+                    timestamp: now.add(Duration::secs(offset)),
+                    link: LinkStatus { connected: true, local_ip: ip.into(), ..Default::default() },
+                    ..Default::default()
+                })
+                .unwrap();
+        }
+        assert_eq!(store.latest_sample().unwrap().unwrap().link.local_ip, "192.0.2.2");
+        let changes = store.insights(Duration::hours(24), 10).unwrap().public_ip_changes;
+        assert_eq!(changes.len(), 1);
+        assert_eq!(changes[0].new_ip, "192.0.2.2");
+    }
+
+    #[test]
+    fn repeated_backfill_retains_only_the_latest_public_ip_changes() {
+        let store = store();
+        let now = Time::now_utc().unix();
+        store
+            .lock()
+            .execute(
+                "WITH RECURSIVE s(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM s WHERE n<1200)
+             INSERT INTO gateway_samples(timestamp,state,link_connected,local_ip,targets_json)
+             SELECT ?-1200+n,'healthy',1,printf('192.0.2.%d', n%2+1),'[]' FROM s",
+                [now],
+            )
+            .unwrap();
+        for _ in 0..2 {
+            store.ensure_insights_schema().unwrap();
+            let bounds: (i64, i64, i64) = store
+                .lock()
+                .query_row("SELECT COUNT(*), MIN(timestamp), MAX(timestamp) FROM gateway_public_ip_events", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                .unwrap();
+            assert_eq!(bounds, (1024, now - 1023, now));
         }
     }
-    order
-        .into_iter()
-        .map(|key| {
-            let b = &buckets[&key];
-            let n = b.count as f64;
-            HistoryPoint {
-                timestamp: b.timestamp,
-                state: b.state.clone(),
-                latency_ms: b.latency / n,
-                jitter_ms: b.jitter / n,
-                packet_loss_percent: b.loss / n,
-                pppoe_uptime: b.uptime,
-            }
-        })
-        .collect()
+
+    #[test]
+    fn retention_limits_respect_id_gaps_and_insertion_order() {
+        let store = store();
+        let now = Time::now_utc();
+        store
+            .lock()
+            .execute(
+                "WITH RECURSIVE s(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM s WHERE n<=?)
+             INSERT INTO gateway_samples(id,timestamp,state,link_connected,targets_json)
+             SELECT n*2,?,'healthy',1,'[]' FROM s",
+                params![MAX_SAMPLE_ROWS, now.unix()],
+            )
+            .unwrap();
+        store.save_sample(&Sample { timestamp: now.add(Duration::secs(-60)), ..Default::default() }).unwrap();
+        let (count, oldest): (i64, i64) = store.lock().query_row("SELECT COUNT(*), MIN(id) FROM gateway_samples", [], |r| Ok((r.get(0)?, r.get(1)?))).unwrap();
+        assert_eq!((count, oldest), (MAX_SAMPLE_ROWS, 6));
+        assert_eq!(store.latest_sample().unwrap().unwrap().timestamp.unix(), now.unix() - 60);
+    }
 }

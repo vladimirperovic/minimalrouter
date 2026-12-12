@@ -6,7 +6,7 @@ This guide explains the appliance for people who do not need to know Linux netwo
 
 There are two recommended deployment paths.
 
-### Option A — v0.4.2 Golden ISO install
+### Option A — v0.5.0 Golden ISO install
 
 Use the Golden Appliance ISO when you want the cleanest, most repeatable AMD64/Proxmox deployment.
 
@@ -67,7 +67,9 @@ Gateway Health also exposes three fixed recovery actions: **Reconnect WAN**, **R
 
 **WAN / PPPoE** connects the router to the ISP. The username/password normally come from the ISP. **LAN** is the private network behind the router. **DHCP** automatically gives local devices addresses, gateway and DNS information. Static leases reserve a predictable IP for a device. Static DNS records give memorable local names to fixed services.
 
-Changing the management LAN can disconnect the browser. Critical network changes are protected by Safe Apply: if the new configuration is not confirmed within the safety window, Minimal Router rolls back automatically.
+Changing the management LAN can disconnect the browser. Safe Apply gives you 90 seconds to test a critical network change. Open the new dashboard address, sign in if needed and select **Confirm access** to keep the change.
+
+To undo the pending change, select **Roll back now**, note the previous dashboard address and select **Restore previous settings**. Reconnect at that address if the browser disconnects. If you cannot reach the dashboard, the router attempts to restore the previous settings automatically when time runs out. If verification fails, check the recovery alert before making another change.
 
 ## Firewall
 
@@ -75,11 +77,15 @@ The firewall is stateful and default-deny on WAN. Unsolicited Internet traffic i
 
 ## Security
 
+Choose **Read-only session** at sign-in to inspect the router without changing its state. The same administrator password and two-factor checks apply. The router enforces this mode for the session. Sign out and sign in with the option unchecked to make changes.
+
 Trusted Networks restrict which local sources may even reach the management surface. TOTP adds a rotating second factor to login. Security events show authentication and policy activity without request bodies or secrets. Port forwards are surfaced as deliberate exposure and recovery actions remain separated from ordinary configuration.
 
 ## QoS / Smart Queue Management
 
 QoS controls bufferbloat: the large latency increase that can happen while a connection is fully loaded. CAKE is the recommended default. Set download/upload limits to roughly 90% of measured line speed, then compare latency under load. QoS does not make the ISP line faster; it trades a small amount of peak throughput for predictable latency and fairness.
+
+Use **Test speed** to measure the connection. The test uses Internet data and briefly pauses shaping. Review the suggested limits before applying them. **Apply suggested and enable QoS** turns shaping on with those limits. **Save settings** saves your manual limits and preserves the current on/off setting.
 
 ## WireGuard server
 
@@ -87,13 +93,19 @@ WireGuard provides encrypted remote access to the router and selected local netw
 
 To manage the router through the tunnel, its network (10.8.0.0/24 by default) must also be in **Trusted networks** on the Security page; until then a peer can open the dashboard page but cannot sign in. The Security page offers **Trust WireGuard network** while the tunnel is on and untrusted. WireGuard-only management is refused unless the tunnel network is trusted, because no device could sign in afterwards.
 
+Enable WAN and save a Dynamic DNS hostname before adding a device. The one-time configuration closes when you select **Done**, leave WireGuard, or delete the peer. Generating a replacement invalidates the previous configuration.
+
 ## Outbound WireGuard client
 
 The outbound client tunnel connects this router to another site. The policy is intentionally asymmetric: the local router can initiate traffic toward the remote site, while the remote side is not given a generic path to initiate new connections into the home LAN.
 
+**Generate key pair** fills the local private key. Copy the displayed public key to the remote site and enter that site's public key under **Remote public key**. Blank secret fields preserve saved keys. Select **Remove stored preshared key** if you want to stop using that optional key.
+
 ## Dynamic DNS
 
 Dynamic DNS keeps a hostname pointed at a changing public IP. This is useful for WireGuard endpoints when the ISP does not provide a static address. Minimal Router supports the configured providers without requiring the management UI to be exposed publicly.
+
+Choose **No-IP** or **Cloudflare** and save the settings before enabling updates. Switching providers requires a new credential. The enable switch always controls the saved provider.
 
 ## Squid authenticated forward proxy
 
@@ -104,8 +116,8 @@ This can materially reduce the exposed network surface of a workstation: softwar
 Typical setup:
 
 1. Give the workstation a stable address.
-2. Enable Squid and set a strong proxy username/password.
-3. Add that workstation to the Restricted list.
+2. In Squid, save the proxy username and a strong password, then enable the proxy.
+3. Under **Restricted clients**, choose a known device or enter its LAN address. Select **Add restriction** and review the change. You can disable a restriction without removing the entry. All restrictions pause when the proxy is off.
 4. Configure the browser HTTP/HTTPS proxy to the router LAN address and Squid port.
 5. Verify direct Internet access fails while browsing through the authenticated proxy works.
 
@@ -145,6 +157,12 @@ List freshness and bounded operation history are under expandable sections.
 Policy-only changes reuse verified installed catalogs even when they are old,
 so exceptions can be changed offline. Explicit refresh downloads enabled lists
 and retains the previous rules on failure, with a five-minute cooldown.
+
+## DNS activity
+
+Turn on **Record DNS activity** to collect local lookup counts and risk alerts. Under **History**, select a retention period or choose **Custom** to keep 1–90 days. The dashboard asks for confirmation before shortening retention. **Delete history** clears the recorded data and keeps recording enabled. Turning recording off also clears the history. Both actions keep saved exceptions.
+
+The **Device** filter applies to both the summary and recent lookups. The period selector and site search apply to historical data. Recent lookups come from memory and may be unavailable even when historical data is present.
 
 ## Wi-Fi access point
 

@@ -180,8 +180,12 @@ pub fn generate_random_hex(n: usize) -> Result<String> {
     Ok(hex::encode(crate::goish::rand::bytes(n).map_err(|e| errorf!("{}", e))?))
 }
 
-fn expired(session: &Session, now: &Time) -> bool {
-    now.sub(&session.created_at) > ABSOLUTE_TIMEOUT || now.sub(&session.last_seen) > IDLE_TIMEOUT
+impl Session {
+    pub(crate) fn expired_at(&self, now: &Time) -> bool {
+        // Restored timestamps have no monotonic clock. A clock step backwards
+        // must not extend the lifetime of a session across a restart.
+        now.before(&self.created_at) || now.before(&self.last_seen) || now.sub(&self.created_at) > ABSOLUTE_TIMEOUT || now.sub(&self.last_seen) > IDLE_TIMEOUT
+    }
 }
 
 /// Server-side sessions held in memory.
@@ -197,8 +201,9 @@ impl SessionManager {
             loop {
                 std::thread::sleep(Duration::from_secs(300));
                 let Some(manager) = weak.upgrade() else { return };
+                let mut sessions = manager.sessions.lock().unwrap_or_else(|e| e.into_inner());
                 let now = Time::now();
-                manager.sessions.lock().unwrap_or_else(|e| e.into_inner()).retain(|_, s| !expired(s, &now));
+                sessions.retain(|_, session| !session.expired_at(&now));
             }
         });
         manager
@@ -226,7 +231,7 @@ impl SessionManager {
         let mut sessions = self.sessions.lock().unwrap_or_else(|e| e.into_inner());
         let id = sessions.keys().find(|sid| subtle::ConstantTimeEq::ct_eq(sid.as_bytes(), cookie.as_bytes()).into()).cloned().ok_or(ErrUnauthorized)?;
         let now = Time::now();
-        if expired(&sessions[&id], &now) {
+        if sessions[&id].expired_at(&now) {
             sessions.remove(&id);
             return Err(ErrUnauthorized.into());
         }
@@ -293,7 +298,7 @@ pub fn base32_encode(data: &[u8]) -> String {
 /// trailing bits not checked.
 pub fn base32_decode(text: &str) -> Option<Vec<u8>> {
     let clean: Vec<u8> = text.bytes().filter(|b| *b != b'\r' && *b != b'\n').collect();
-    if clean.len() % 8 != 0 {
+    if !clean.len().is_multiple_of(8) {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 8 * 5);

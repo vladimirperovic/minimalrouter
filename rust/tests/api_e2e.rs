@@ -6,6 +6,7 @@ use minimalrouter::shutdown::Shutdown;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use minimalrouter::api::{RateLimiterInterface, Server, SessionManagerInterface};
@@ -15,10 +16,16 @@ use minimalrouter::config::{SQLiteStore, default_config};
 use minimalrouter::goish::errors::Result;
 use minimalrouter::httpd::{self, Request, Router};
 
-struct AcceptAll;
+#[derive(Default)]
+struct TestHelper {
+    reject_next: AtomicBool,
+}
 
-impl Client for AcceptAll {
+impl Client for TestHelper {
     fn apply(&self, _deadline: Instant, req: &ApplyRequest) -> Result<ApplyResponse> {
+        if self.reject_next.swap(false, Ordering::SeqCst) {
+            return Ok(ApplyResponse { id: req.id.clone(), error: "private diagnostic".into(), ..Default::default() });
+        }
         Ok(ApplyResponse { id: req.id.clone(), success: true, verified: true, ..Default::default() })
     }
 }
@@ -55,7 +62,8 @@ fn setup_login_and_csrf_over_http() {
     let dir = std::env::temp_dir().join(format!("mr-api-e2e-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     let store = Arc::new(SQLiteStore::new_file_store(dir.to_str().unwrap()).unwrap());
-    let engine = Engine::with_client(default_config(), Some(store.clone()), Arc::new(AcceptAll));
+    let helper = Arc::new(TestHelper::default());
+    let engine = Engine::with_client(default_config(), Some(store.clone()), helper.clone());
     let sessions: Arc<dyn SessionManagerInterface> = PersistentSessionManager::with_secure_cookies(store.clone(), false);
     let limiter: Arc<dyn RateLimiterInterface> = PersistentRateLimiter::new(store.clone(), 50, minimalrouter::goish::time::Duration::secs(60));
     let server = Server::with_auth(engine, sessions, limiter, "", Some(store.clone()));
@@ -135,6 +143,46 @@ fn setup_login_and_csrf_over_http() {
         snapshot_body,
     );
     assert_eq!(refused.status, 403, "read-only sessions cannot mutate");
+
+    // The old management path can undo a LAN change but cannot confirm it.
+    let admin = [("Cookie", session.as_str()), ("X-CSRF-Token", csrf.as_str()), ("Content-Type", "application/json")];
+    let mut candidate: serde_json::Value = serde_json::from_str(&config.body).unwrap();
+    candidate["lan"]["ip_address"] = "192.168.1.2".into();
+    candidate["lan"]["cidr"] = "192.168.1.2/24".into();
+    let start_change = || {
+        let applied = exchange(addr, "PUT", "/api/v1/config", &admin, &candidate.to_string());
+        assert_eq!(applied.status, 202, "{}", applied.body);
+        let pending = exchange(addr, "GET", "/api/v1/transactions/pending", &admin, "");
+        let tx: serde_json::Value = serde_json::from_str(&pending.body).unwrap();
+        assert_eq!(tx["rollback_available"], true);
+        assert!((1..=90_000).contains(&tx["remaining_ms"].as_u64().unwrap()));
+        tx["id"].as_str().unwrap().to_string()
+    };
+    let id = start_change();
+    let rollback = format!("/api/v1/transactions/{id}/rollback");
+    assert_eq!(exchange(addr, "POST", &format!("/api/v1/transactions/{id}/confirm"), &admin, "").status, 403);
+    assert_eq!(exchange(addr, "POST", &rollback, &[], "").status, 401);
+    assert_eq!(exchange(addr, "POST", &rollback, &[("Cookie", &session)], "").status, 403);
+    let observer = [("Cookie", observer_cookie.as_str()), ("X-CSRF-Token", observer_csrf.as_str())];
+    assert_eq!(exchange(addr, "POST", &rollback, &observer, "").status, 403);
+    assert_eq!(exchange(addr, "POST", &rollback, &admin, "{}").status, 400);
+    assert_eq!(exchange(addr, "POST", "/api/v1/transactions/stale/rollback", &admin, "").status, 409);
+    let restored = exchange(addr, "POST", &rollback, &admin, "");
+    assert_eq!(restored.status, 200, "{}", restored.body);
+    assert_eq!(serde_json::from_str::<serde_json::Value>(&restored.body).unwrap(), serde_json::json!({"id": id, "state": "RolledBack"}));
+    assert_eq!(exchange(addr, "GET", "/api/v1/config", &admin, "").body, config.body);
+    assert_eq!(exchange(addr, "POST", &rollback, &admin, "").status, 409);
+
+    let next = start_change();
+    helper.reject_next.store(true, Ordering::SeqCst);
+    let failed = exchange(addr, "POST", &format!("/api/v1/transactions/{next}/rollback"), &admin, "");
+    assert_eq!(failed.status, 503);
+    assert!(!failed.body.contains("private diagnostic"));
+    let pending = exchange(addr, "GET", "/api/v1/transactions/pending", &admin, "");
+    let tx: serde_json::Value = serde_json::from_str(&pending.body).unwrap();
+    assert_eq!(tx["state"], "RecoveryRequired");
+    assert_eq!(tx["rollback_available"], false);
+    assert_eq!(exchange(addr, "POST", "/api/v1/recovery/reconcile", &admin, "").status, 200);
 
     let logout = exchange(addr, "POST", "/api/v1/auth/logout", &[("Cookie", &session), ("X-CSRF-Token", &csrf)], "");
     assert_eq!(logout.status, 200);

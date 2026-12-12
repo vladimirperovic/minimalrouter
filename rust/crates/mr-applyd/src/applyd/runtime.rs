@@ -305,7 +305,7 @@ pub(crate) fn install_and_activate(cfg: &SystemConfig, generated: &Artifacts, pr
     apply_kernel_hardening(cfg)?;
     // Unchanged subsystems are never torn down: an unrelated save must not
     // drop wg0/wg1 sessions or restart Squid/DDNS.
-    let changed = |f: &dyn Fn(&SystemConfig) -> bool| previous.is_none_or(|p| f(p));
+    let changed = |f: &dyn Fn(&SystemConfig) -> bool| previous.is_none_or(f);
     let wifi_changed = changed(&|p| cfg.wifi != p.wifi);
     let wan_changed = changed(&|p| cfg.wan != p.wan);
     let wg_changed = changed(&|p| cfg.wireguard != p.wireguard);
@@ -668,7 +668,18 @@ pub(crate) fn activate_wireguard_client(cfg: &SystemConfig, timeout: Duration) -
     Ok(())
 }
 
-pub(crate) fn capture_previous(generated: &Artifacts) -> Result<Vec<PreviousFile>> {
+pub(crate) fn rollback_files(generated: &Artifacts, restoring_last_good: bool) -> Result<Vec<PreviousFile>> {
+    if restoring_last_good {
+        // Files on disk belong to the unconfirmed candidate. If activation
+        // fails, the fallback must reinstall the trusted target instead.
+        return Ok(RESTORE_ARTIFACTS
+            .iter()
+            .map(|name| {
+                let item = &generated[name];
+                PreviousFile { path: item.path.into(), data: item.data.clone(), mode: item.mode, existed: true }
+            })
+            .collect());
+    }
     let mut result = Vec::with_capacity(generated.len());
     for item in generated.values() {
         match std::fs::metadata(item.path) {
@@ -726,10 +737,10 @@ pub(crate) fn rollback(previous: Option<&SystemConfig>, candidate: Option<&Syste
             had_previous_nft = file.existed;
         }
         if !file.existed {
-            if let Err(e) = std::fs::remove_file(&file.path) {
-                if e.kind() != std::io::ErrorKind::NotFound {
-                    errs.push(sanitize_output(e.to_string().as_bytes()));
-                }
+            if let Err(e) = std::fs::remove_file(&file.path)
+                && e.kind() != std::io::ErrorKind::NotFound
+            {
+                errs.push(sanitize_output(e.to_string().as_bytes()));
             }
             continue;
         }
@@ -738,10 +749,10 @@ pub(crate) fn rollback(previous: Option<&SystemConfig>, candidate: Option<&Syste
         }
     }
     if let Some(prev) = previous {
-        if prev.squid_proxy.enabled {
-            if let Err(e) = secure_squid_password_file() {
-                errs.push(safe_error(&e));
-            }
+        if prev.squid_proxy.enabled
+            && let Err(e) = secure_squid_password_file()
+        {
+            errs.push(safe_error(&e));
         }
         if let Err(e) = apply_kernel_hardening(prev) {
             errs.push(safe_error(&e));
@@ -753,10 +764,10 @@ pub(crate) fn rollback(previous: Option<&SystemConfig>, candidate: Option<&Syste
         if let Err(e) = configure_extra_lans(prev) {
             log::warn!("rollback optional ExtraLAN restore degraded: {}", e);
         }
-        if let Some(cand) = candidate {
-            if let Err(e) = clean_extra_lan_state(&extra_lan_interfaces(cand), &extra_lan_interfaces(prev)) {
-                errs.push(safe_error(&e));
-            }
+        if let Some(cand) = candidate
+            && let Err(e) = clean_extra_lan_state(&extra_lan_interfaces(cand), &extra_lan_interfaces(prev))
+        {
+            errs.push(safe_error(&e));
         }
     }
     for iface in rollback_wireguard_cleanup_interfaces(previous, candidate) {
@@ -1452,12 +1463,11 @@ fn verify_restarted_wireguard_address(iface: &str, address: &str) -> Result<()> 
     };
     let fields: Vec<&str> = text.split_whitespace().collect();
     for pair in fields.windows(2) {
-        if pair[0] == "inet" {
-            if let Some((ip, n)) = net::parse_cidr(pair[1]) {
-                if (ip.to_string(), n.mask.size().0) == want {
-                    return Ok(());
-                }
-            }
+        if pair[0] == "inet"
+            && let Some((ip, n)) = net::parse_cidr(pair[1])
+            && (ip.to_string(), n.mask.size().0) == want
+        {
+            return Ok(());
         }
     }
     Err(errorf!("{} lacks configured address {}", iface, address))

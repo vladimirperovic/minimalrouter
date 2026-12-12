@@ -93,13 +93,13 @@ fn valid_boot_id(value: &str) -> bool {
 fn kernel_boot_identity(now: Time) -> (String, Time) {
     if let (Ok(id), Ok(uptime)) = (std::fs::read_to_string("/proc/sys/kernel/random/boot_id"), std::fs::read_to_string("/proc/uptime")) {
         let id = id.trim().to_string();
-        if valid_boot_id(&id) {
-            if let Some(seconds) = uptime.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()).filter(|s| *s >= 0.0) {
-                return (id, now.add(Duration(-(seconds * 1e9) as i64)).utc());
-            }
+        if valid_boot_id(&id)
+            && let Some(seconds) = uptime.split_whitespace().next().and_then(|f| f.parse::<f64>().ok()).filter(|s| *s >= 0.0)
+        {
+            return (id, now.add(Duration(-(seconds * 1e9) as i64)).utc());
         }
     }
-    (now.0.format("%Y%m%dT%H%M%S%.9fZ").to_string(), now)
+    (format!("{}.{:09}Z", now.format("%Y%m%dT%H%M%S"), now.0.nanosecond()), now)
 }
 
 impl Recorder {
@@ -111,14 +111,14 @@ impl Recorder {
         let (boot_id, mut started_at) = kernel_boot_identity(now);
         let mut boot = Boot { id: boot_id.clone(), started_at, events: List::empty(), samples: List::empty(), ..Default::default() };
         let mut reused = false;
-        if let Ok(data) = std::fs::read(dir.join(format!("{}.json", boot_id))) {
-            if let Ok(existing) = json::unmarshal::<Boot>(&data) {
-                if existing.id == boot_id && !existing.started_at.is_zero() {
-                    started_at = existing.started_at;
-                    boot = existing;
-                    reused = true;
-                }
-            }
+        if let Ok(data) = std::fs::read(dir.join(format!("{}.json", boot_id)))
+            && let Ok(existing) = json::unmarshal::<Boot>(&data)
+            && existing.id == boot_id
+            && !existing.started_at.is_zero()
+        {
+            started_at = existing.started_at;
+            boot = existing;
+            reused = true;
         }
         if reused && boot.completion_reason == "interrupted" && Time::now().sub(&started_at) < WINDOW {
             boot.completed = false;
@@ -395,14 +395,14 @@ pub fn load(data_dir: &str) -> Result<Vec<Boot>> {
         if entry.file_type().is_ok_and(|t| t.is_dir()) || !entry.file_name().to_string_lossy().ends_with(".json") {
             continue;
         }
-        if let Ok(data) = std::fs::read(entry.path()) {
-            if let Ok(mut boot) = json::unmarshal::<Boot>(&data) {
-                normalize_boot(&mut boot);
-                out.push(boot);
-            }
+        if let Ok(data) = std::fs::read(entry.path())
+            && let Ok(mut boot) = json::unmarshal::<Boot>(&data)
+        {
+            normalize_boot(&mut boot);
+            out.push(boot);
         }
     }
-    out.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    out.sort_by_key(|boot| std::cmp::Reverse(boot.started_at));
     out.truncate(MAX_BOOTS);
     Ok(out)
 }

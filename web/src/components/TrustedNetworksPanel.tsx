@@ -1,4 +1,5 @@
 import { FormEvent, useState } from "react";
+import { useReadOnlySession } from "../lib/api";
 import { previewAndApplyConfig, readConfiguration, useConfiguration } from "../lib/configuration";
 import { untrustedWireGuardNetwork } from "../lib/trustedNetworks";
 
@@ -29,9 +30,11 @@ export default function TrustedNetworksPanel({ onError }: Props) {
   const loaded = config !== null;
   const untrustedTunnel = config ? untrustedWireGuardNetwork(config) : null;
   const [saving, setSaving] = useState(false);
+  const readOnly = useReadOnlySession();
   const [input, setInput] = useState("");
 
   const persist = async (next: string[]) => {
+    if (readOnly || saving) return false;
     setSaving(true);
     try {
       const config = await readConfiguration({ cache: "reload" });
@@ -80,7 +83,7 @@ export default function TrustedNetworksPanel({ onError }: Props) {
             WireGuard is on, but its network <code>{untrustedTunnel}</code> is not trusted. Remote devices can open the
             dashboard page through the tunnel, yet cannot sign in or manage the router until you trust it.
           </p>
-          <button className="button secondary" disabled={saving} onClick={() => persist([...networks, untrustedTunnel])} type="button">
+          <button className="button secondary" disabled={saving || readOnly} onClick={() => persist([...networks, untrustedTunnel])} type="button">
             Trust WireGuard network
           </button>
         </div>
@@ -99,7 +102,7 @@ export default function TrustedNetworksPanel({ onError }: Props) {
             />
           </label>
           <div className="modal-actions">
-            <button className="button secondary" disabled={saving} type="submit">Add network</button>
+            <button className="button secondary" disabled={saving || readOnly} type="submit">Add network</button>
           </div>
         </form>
       )}
@@ -112,7 +115,7 @@ export default function TrustedNetworksPanel({ onError }: Props) {
           {loaded && networks.map((network) => (
             <tr key={network}>
               <td><code>{network}</code></td>
-              <td><button className="icon-danger" disabled={saving} onClick={() => remove(network)} title="Remove network" type="button">✕</button></td>
+              <td><button className="icon-danger" disabled={saving || readOnly} onClick={() => remove(network)} title="Remove network" type="button">✕</button></td>
             </tr>
           ))}
         </tbody>

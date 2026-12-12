@@ -15,7 +15,7 @@ impl Server {
             // interfaces, addresses or recovery details for anonymous clients.
             return write_json(200, &json!({"is_configured": true}));
         }
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
         let status = self.engine.get_status();
         write_json(
             200,
@@ -67,7 +67,7 @@ impl Server {
         };
         let mut cfg = config::default_config();
         // First-run setup replaces the pre-setup revision exactly once.
-        cfg.revision = self.engine.get_current_config().revision;
+        cfg.revision = self.engine.config_snapshot().revision;
         // External and wireless integrations are always opt-in.
         cfg.cloudflare.ddns_enabled = false;
         cfg.cloudflare.tunnel_enabled = false;
@@ -305,7 +305,7 @@ impl Server {
             (SPEEDTEST_DOWNLOAD_BYTES, SPEEDTEST_UPLOAD_BYTES, SPEEDTEST_PHASE)
         };
         let Ok(_guard) = SPEEDTEST.try_lock() else { return Response::error("A speed test is already running.", 409) };
-        let qos_was_enabled = self.engine.get_current_config().qos.enabled;
+        let qos_was_enabled = self.engine.config_snapshot().qos.enabled;
         let (mut down, mut up) = (0.0, 0.0);
         let result = self.engine.with_qos_bypassed(|| {
             down = measure_download(download, phase).map_err(|e| crate::errorf!("download speed test failed: {}", e))?;

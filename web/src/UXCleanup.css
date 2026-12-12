@@ -84,13 +84,10 @@
   border-radius: 999px;
 }
 
-/* The older duplicate QoS speed-test block is intentionally hidden. 0.1.4
-   uses the single compact speed-test card above the QoS form. */
-#qos > .speedtest-note,
-#qos > .speedtest-block {
-  display: none;
+.qos-speedtest-result .button {
+  max-width: 100%;
+  white-space: normal;
 }
-
 .qos-speedtest {
   margin-bottom: 22px;
   padding: 22px 24px;

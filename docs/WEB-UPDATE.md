@@ -95,18 +95,17 @@ byte-identity check in `router-update`.
 
 ## Current checkout and installation boundary
 
-v0.4.2 includes the unpublished v0.4.1 validation/storage changes and hardens
-firmware staging, manifest reads and shared PPPoE validation used by the
-installed updater and recovery/setup tools. These bootstrap programs live
-outside the A/B slot. The baseline metadata acknowledges the change for v0.4.2
-and requires the full signed distribution installer for v0.4.1 and earlier,
+v0.5.0 includes the earlier v0.4.2 changes and updates shared storage,
+validation, recovery and setup code. These bootstrap programs live outside
+the A/B slot. The baseline metadata acknowledges the change for v0.5.0
+and requires the full signed distribution installer for v0.4.2 and earlier,
 including development installations of the unpublished candidates. Do not bypass
 the runtime byte-identity check. A new Golden installation on a blank replacement
 disk, followed by an encrypted configuration restore, is the complete OS path.
 
-The baseline remains v0.3.1 while the v0.4.2 candidate is unpublished. Neither
-v0.4.0 nor v0.4.1 was published when preparing this candidate. After signed
-publication, move the baseline to v0.4.2 before preparing a later web-compatible
+The baseline remains v0.3.1 while the v0.5.0 candidate is unpublished.
+The v0.4.x candidates remained unpublished. After signed
+publication, move the baseline to v0.5.0 before preparing a later web-compatible
 release.
 
 Historical context: v0.4.0 introduced the Rust runtime and Alpine 3.24 Golden

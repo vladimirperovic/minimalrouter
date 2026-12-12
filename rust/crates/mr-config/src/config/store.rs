@@ -3,7 +3,7 @@
 //! Configuration and snapshot formats remain compatible with the Go store.
 //! Since v0.4.1 session identifiers are hashed and legacy bearer rows are revoked.
 
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -71,17 +71,17 @@ pub(crate) static PRUNE_MANUAL_SNAPSHOTS_SQL: LazyLock<String> = LazyLock::new(|
         SNAPSHOT_KIND_MANUAL, SNAPSHOT_RETENTION_PER_KIND
     )
 });
+// Select only the excess IDs. In steady state there is at most one, and
+// the (timestamp, id) index can skip the retained prefix without sorting it.
 pub(crate) static PRUNE_AUDIT_SQL: LazyLock<String> = LazyLock::new(|| {
-    format!(
-        "\n\t\tDELETE FROM audit_events\n\t\tWHERE id NOT IN (\n\t\t\tSELECT id FROM audit_events ORDER BY timestamp DESC, id DESC LIMIT {}\n\t\t)",
-        AUDIT_RETENTION
-    )
+    format!("DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET {AUDIT_RETENTION})")
 });
 pub(crate) static PRUNE_HIGH_VOLUME_AUDIT_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "\n\t\tDELETE FROM audit_events\n\t\tWHERE event_type IN ({0}) AND id NOT IN (\n\t\t\tSELECT id FROM audit_events WHERE event_type IN ({0}) ORDER BY timestamp DESC, id DESC LIMIT {1}\n\t\t)",
-        quoted_sql_list(&HIGH_VOLUME_AUDIT_EVENT_TYPES),
-        HIGH_VOLUME_AUDIT_RETENTION
+        "DELETE FROM audit_events WHERE id IN (
+            SELECT id FROM audit_events WHERE event_type IN ({}) ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET {HIGH_VOLUME_AUDIT_RETENTION}
+        )",
+        quoted_sql_list(&HIGH_VOLUME_AUDIT_EVENT_TYPES)
     )
 });
 pub(crate) const PRUNE_CONFIG_REVISIONS_SQL: &str =
@@ -192,18 +192,22 @@ impl SQLiteStore {
     /// Saves the caller-assigned canonical revision and timestamp atomically.
     /// The engine sends this exact configuration to the privileged helper and
     /// retains it in memory; changing metadata here would make a reload differ.
-    pub fn save_config(&self, cfg: SystemConfig) -> Result<()> {
-        let conn = self.lock();
+    pub fn save_config(&self, cfg: impl std::borrow::Borrow<SystemConfig>) -> Result<()> {
+        let cfg = cfg.borrow();
         cfg.validate().map_err(|e| wrapf("refusing to persist invalid configuration", e))?;
-        let current: Option<String> = conn
+        let data = json::marshal_string(cfg).map_err(|e| wrapf("failed to serialize config", e))?;
+        let mut conn = self.lock();
+        // Other store handles (including the recovery console) have their own
+        // mutexes. Reserve SQLite's writer slot before checking the revision.
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate).map_err(|e| wrapf("failed to begin transaction", e))?;
+        let current: Option<String> = tx
             .query_row("SELECT config_json FROM config_revisions ORDER BY revision DESC LIMIT 1", [], |r| r.get(0))
             .optional()
             .map_err(|e| wrapf("failed to inspect current revision", e))?;
         match current {
             Some(text) => {
-                let advances =
-                    json::unmarshal::<SystemConfig>(text.as_bytes()).map(|current| Some(cfg.revision) == current.revision.checked_add(1)).unwrap_or(false);
-                if !advances {
+                let saved: SystemConfig = json::unmarshal(text.as_bytes()).map_err(|e| wrapf("failed to inspect current configuration", e))?;
+                if cfg.revision != saved.next_revision()? {
                     return Err(errorf!("configuration revision must advance exactly once"));
                 }
             }
@@ -211,15 +215,9 @@ impl SQLiteStore {
             None => {}
         }
 
-        let data = json::marshal_string(&cfg).map_err(|e| wrapf("failed to serialize config", e))?;
-        let mut conn = conn;
-        let tx = conn.transaction().map_err(|e| wrapf("failed to begin transaction", e))?;
         tx.execute("INSERT INTO config_revisions (updated_at, config_json) VALUES (?, ?)", params![cfg.updated_at.rfc3339(), data])
             .map_err(|e| wrapf("failed to insert config revision", e))?;
-        tx.execute_batch(
-            "\n\t\tDELETE FROM config_revisions\n\t\tWHERE revision NOT IN (\n\t\t\tSELECT revision FROM config_revisions ORDER BY revision DESC LIMIT 100\n\t\t)\n\t",
-        )
-        .map_err(|e| wrapf("failed to prune config revisions", e))?;
+        tx.execute_batch(PRUNE_CONFIG_REVISIONS_SQL).map_err(|e| wrapf("failed to prune config revisions", e))?;
         tx.commit().map_err(|e| wrapf("failed to commit config transaction", e))?;
         Ok(())
     }
@@ -404,9 +402,7 @@ impl SQLiteStore {
     /// A caller verifying a password against this hash must pass this same
     /// generation to [`SQLiteStore::create_session_if_generation_current`].
     pub fn get_admin_auth_state(&self) -> Result<(String, u64)> {
-        self.lock()
-            .query_row("SELECT password_hash, auth_generation FROM admin_credentials WHERE id = 1", [], |r| Ok((r.get(0)?, r.get::<_, i64>(1)? as u64)))
-            .map_err(sql_err)
+        self.lock().query_row("SELECT password_hash, auth_generation FROM admin_credentials WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).map_err(sql_err)
     }
 
     /// Atomically changes the credential and advances the auth epoch.
@@ -414,7 +410,7 @@ impl SQLiteStore {
         self.update_authentication(|tx, next, now| {
             tx.execute(
                 "\n\t\t\tINSERT INTO admin_credentials (id, password_hash, auth_generation, updated_at)\n\t\t\tVALUES (1, ?, ?, ?)\n\t\t\tON CONFLICT(id) DO UPDATE SET\n\t\t\t\tpassword_hash = excluded.password_hash,\n\t\t\t\tauth_generation = excluded.auth_generation,\n\t\t\t\tupdated_at = excluded.updated_at",
-                params![hash, next as i64, now],
+                params![hash, next, now],
             )?;
             Ok(())
         })
@@ -430,7 +426,7 @@ impl SQLiteStore {
         self.update_authentication(|tx, next, now| {
             let rows = tx.execute(
                 "\n\t\t\tUPDATE admin_credentials\n\t\t\tSET totp_secret = ?, auth_generation = ?, updated_at = ?\n\t\t\tWHERE id = 1",
-                params![secret, next as i64, now],
+                params![secret, next, now],
             )?;
             if rows != 1 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -444,7 +440,7 @@ impl SQLiteStore {
         self.update_authentication(|tx, next, now| {
             let rows = tx.execute(
                 "\n\t\t\tUPDATE admin_credentials\n\t\t\tSET totp_secret = NULL, auth_generation = ?, updated_at = ?\n\t\t\tWHERE id = 1",
-                params![next as i64, now],
+                params![next, now],
             )?;
             if rows != 1 {
                 return Err(rusqlite::Error::QueryReturnedNoRows);
@@ -461,14 +457,11 @@ impl SQLiteStore {
             Err(rusqlite::Error::QueryReturnedNoRows) => 0,
             Err(e) => return Err(sql_err(e)),
         };
-        if generation == u64::MAX {
+        // SQLite INTEGER is signed. Reject exhaustion before changing credentials.
+        if generation >= i64::MAX as u64 {
             return Err(errorf!("authentication generation exhausted"));
         }
-        let next = match generation + 1 {
-            0 => 1,
-            n => n,
-        };
-        update(&tx, next, &rfc3339_now_utc()).map_err(sql_err)?;
+        update(&tx, generation + 1, &rfc3339_now_utc()).map_err(sql_err)?;
         tx.execute("DELETE FROM sessions", []).map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;
         Ok(())
@@ -476,7 +469,7 @@ impl SQLiteStore {
 
     /// Atomically stores the first network revision and the administrator
     /// credential, after the runtime configuration has been verified.
-    pub fn commit_initial_setup(&self, mut cfg: SystemConfig, password_hash: &str) -> Result<()> {
+    pub fn commit_initial_setup(&self, cfg: SystemConfig, password_hash: &str) -> Result<()> {
         cfg.validate().map_err(|e| wrapf("refusing invalid initial configuration", e))?;
         let mut conn = self.lock();
         let tx = conn.transaction().map_err(sql_err)?;
@@ -487,16 +480,16 @@ impl SQLiteStore {
         let current_json: String =
             tx.query_row("SELECT config_json FROM config_revisions ORDER BY revision DESC LIMIT 1", [], |r| r.get(0)).map_err(sql_err)?;
         let current: SystemConfig = json::unmarshal(current_json.as_bytes())?;
-        if Some(cfg.revision) != current.revision.checked_add(1) {
+        if cfg.revision != current.next_revision()? {
             return Err(errorf!("initial configuration revision must advance exactly once"));
         }
-        cfg.updated_at = Time::now_utc();
+        // Keep the exact timestamp verified by the helper. The credential has
+        // its own creation time, which may be later after link verification.
         let data = json::marshal_string(&cfg)?;
-        let stamp = cfg.updated_at.rfc3339();
-        tx.execute("INSERT INTO config_revisions (updated_at, config_json) VALUES (?, ?)", params![stamp, data]).map_err(sql_err)?;
+        tx.execute("INSERT INTO config_revisions (updated_at, config_json) VALUES (?, ?)", params![cfg.updated_at.rfc3339(), data]).map_err(sql_err)?;
         tx.execute(
             "\n\t\tINSERT INTO admin_credentials (id, password_hash, auth_generation, updated_at)\n\t\tVALUES (1, ?, 1, ?)",
-            params![password_hash, stamp],
+            params![password_hash, rfc3339_now_utc()],
         )
         .map_err(sql_err)?;
         tx.execute("DELETE FROM sessions", []).map_err(sql_err)?;
@@ -510,7 +503,7 @@ impl SQLiteStore {
         self.lock()
             .execute(
                 "INSERT INTO sessions (id, csrf_token, read_only, auth_generation, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-                params![session_lookup_key(session_id), csrf_token, read_only, auth_generation as i64, created_at.rfc3339(), last_seen.rfc3339()],
+                params![session_lookup_key(session_id), csrf_token, read_only, auth_generation, created_at.rfc3339(), last_seen.rfc3339()],
             )
             .map_err(sql_err)?;
         Ok(())
@@ -535,7 +528,7 @@ impl SQLiteStore {
         }
         tx.execute(
             "INSERT INTO sessions (id, csrf_token, read_only, auth_generation, created_at, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-            params![session_lookup_key(session_id), csrf_token, read_only, expected_generation as i64, created_at.rfc3339(), last_seen.rfc3339()],
+            params![session_lookup_key(session_id), csrf_token, read_only, expected_generation, created_at.rfc3339(), last_seen.rfc3339()],
         )
         .map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;
@@ -544,7 +537,7 @@ impl SQLiteStore {
 
     /// Returns (csrf_token, read_only, auth_generation, created_at, last_seen).
     pub fn get_session(&self, session_id: &str) -> Result<(String, bool, u64, Time, Time)> {
-        let (csrf, read_only, generation, created, last_seen): (String, bool, i64, String, String) = self
+        let (csrf, read_only, generation, created, last_seen): (String, bool, u64, String, String) = self
             .lock()
             .query_row(
                 "SELECT csrf_token, read_only, auth_generation, created_at, last_seen FROM sessions WHERE id = ?",
@@ -554,7 +547,7 @@ impl SQLiteStore {
             .map_err(sql_err)?;
         let created_at = Time::parse_rfc3339(&created).ok_or_else(|| errorf!("parsing time {:?} as RFC3339", created))?;
         let last_seen_at = Time::parse_rfc3339(&last_seen).ok_or_else(|| errorf!("parsing time {:?} as RFC3339", last_seen))?;
-        Ok((csrf, read_only, generation as u64, created_at, last_seen_at))
+        Ok((csrf, read_only, generation, created_at, last_seen_at))
     }
 
     pub fn update_session_last_seen(&self, session_id: &str, last_seen: Time) -> Result<()> {
@@ -570,9 +563,12 @@ impl SQLiteStore {
     /// Removes expired sessions (called periodically).
     pub fn clean_expired_sessions(&self, idle_timeout: Duration, absolute_timeout: Duration) -> Result<()> {
         let now = Time::now();
-        let idle_cutoff = now.add(Duration(-idle_timeout.0)).rfc3339();
-        let abs_cutoff = now.add(Duration(-absolute_timeout.0)).rfc3339();
-        self.lock().execute("DELETE FROM sessions WHERE last_seen < ? OR created_at < ?", params![idle_cutoff, abs_cutoff]).map_err(sql_err)?;
+        // Stored RFC3339 offsets can differ after a timezone or DST change.
+        let idle_cutoff = now.add(Duration(-idle_timeout.0)).unix();
+        let abs_cutoff = now.add(Duration(-absolute_timeout.0)).unix();
+        self.lock()
+            .execute("DELETE FROM sessions WHERE unixepoch(last_seen) < ? OR unixepoch(created_at) < ?", params![idle_cutoff, abs_cutoff])
+            .map_err(sql_err)?;
         Ok(())
     }
 
@@ -583,7 +579,8 @@ impl SQLiteStore {
             .lock()
             .query_row("SELECT attempts, window_start FROM rate_limit_buckets WHERE ip = ?", params![ip], |r| Ok((r.get(0)?, r.get(1)?)))
             .map_err(sql_err)?;
-        Ok((attempts, Time::parse_rfc3339(&window).unwrap_or_default()))
+        let start = Time::parse_rfc3339(&window).ok_or_else(|| errorf!("invalid rate limit window timestamp"))?;
+        Ok((attempts, start))
     }
 
     pub fn set_rate_limit_bucket(&self, ip: &str, attempts: i64, window_start: Time) -> Result<()> {
@@ -597,8 +594,8 @@ impl SQLiteStore {
     }
 
     pub fn clean_expired_rate_limit_buckets(&self, window: Duration) -> Result<()> {
-        let cutoff = Time::now().add(Duration(-window.0)).rfc3339();
-        self.lock().execute("DELETE FROM rate_limit_buckets WHERE window_start < ?", params![cutoff]).map_err(sql_err)?;
+        let cutoff = Time::now().add(Duration(-window.0)).unix();
+        self.lock().execute("DELETE FROM rate_limit_buckets WHERE unixepoch(window_start) < ?", params![cutoff]).map_err(sql_err)?;
         Ok(())
     }
 }
@@ -610,7 +607,7 @@ fn session_lookup_key(token: &str) -> String {
 }
 
 fn get_auth_generation(conn: &Connection) -> rusqlite::Result<u64> {
-    conn.query_row("SELECT auth_generation FROM admin_credentials WHERE id = 1", [], |r| r.get::<_, i64>(0)).map(|g| g as u64)
+    conn.prepare_cached("SELECT auth_generation FROM admin_credentials WHERE id = 1")?.query_row([], |r| r.get(0))
 }
 
 pub(crate) fn base64_raw_url(data: &[u8]) -> String {
@@ -729,14 +726,146 @@ pub fn set_mode(_path: &str, _mode: u32) -> std::io::Result<()> {
 }
 
 #[cfg(test)]
+mod durability_tests {
+    use super::*;
+
+    fn scratch_dir(label: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("mr-store-{label}-{}-{}", std::process::id(), Time::now().unix_nano()));
+        std::fs::create_dir(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn corrupt_database_is_rejected_without_reinitializing_it() {
+        let dir = scratch_dir("corrupt");
+        let path = dir.to_str().unwrap();
+        let db = dir.join("minimalrouter.db");
+        drop(SQLiteStore::new(path).unwrap());
+        let mut data = std::fs::read(&db).unwrap();
+        data[..16].fill(0xff);
+        std::fs::write(&db, &data).unwrap();
+        assert!(SQLiteStore::new(path).is_err());
+        assert!(std::fs::read(db).unwrap() == data);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sqlite_full_mid_write_preserves_the_previous_revision() {
+        let dir = scratch_dir("full");
+        let path = dir.to_str().unwrap();
+        let store = SQLiteStore::new(path).unwrap();
+        let previous = store.get_latest_config().unwrap();
+        let mut next = previous.clone();
+        next.revision += 1;
+        next.system.hostname = "retry-after-full".into();
+        {
+            // Force SQLITE_FULL inside this transaction without filling a host volume.
+            let conn = store.lock();
+            conn.execute_batch(
+                "CREATE TABLE pressure(data BLOB);
+                CREATE TEMP TRIGGER fill_disk AFTER INSERT ON config_revisions
+                BEGIN INSERT INTO pressure VALUES(zeroblob(1048576)); END;",
+            )
+            .unwrap();
+            let pages: i64 = conn.query_row("PRAGMA page_count", [], |r| r.get(0)).unwrap();
+            conn.pragma_update(None, "max_page_count", pages).unwrap();
+        }
+        let err = store.save_config(&next).unwrap_err();
+        assert!(err.to_string().contains("disk is full"), "{err}");
+        assert_eq!(store.get_latest_config().unwrap(), previous);
+        drop(store);
+        let store = SQLiteStore::new(path).unwrap();
+        assert_eq!(store.get_latest_config().unwrap(), previous);
+        store.save_config(&next).unwrap();
+        assert_eq!(store.get_latest_config().unwrap(), next);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sqlite_heap_exhaustion_preserves_the_previous_revision() {
+        // The SQLite hard heap limit applies to the entire process and can only
+        // be lowered. Exercise it in a disposable copy of this test binary.
+        const CHILD: &str = "MR_SQLITE_HEAP_TEST_CHILD";
+        if let Some(dir) = std::env::var_os(CHILD) {
+            let store = SQLiteStore::new(dir.to_str().unwrap()).unwrap();
+            let mut next = store.get_latest_config().unwrap();
+            next.revision += 1;
+            let limit: i64 = store.lock().query_row("PRAGMA hard_heap_limit=1", [], |r| r.get(0)).unwrap();
+            assert_eq!(limit, 1);
+            let err = store.save_config(&next).unwrap_err();
+            assert!(err.to_string().contains("out of memory"), "{err}");
+            std::process::exit(73);
+        }
+        let dir = scratch_dir("heap");
+        let path = dir.to_str().unwrap();
+        let before = SQLiteStore::new(path).unwrap().get_latest_config().unwrap();
+        let status = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["sqlite_heap_exhaustion_preserves_the_previous_revision", "--nocapture"])
+            .env(CHILD, &dir)
+            .status()
+            .unwrap();
+        assert_eq!(status.code(), Some(73));
+        assert_eq!(SQLiteStore::new(path).unwrap().get_latest_config().unwrap(), before);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod session_storage_tests {
     use super::*;
 
-    #[test]
-    fn database_identifiers_are_not_reusable_bearer_tokens() {
+    fn test_store() -> SQLiteStore {
         let conn = Connection::open_in_memory().unwrap();
         run_migrations(&conn).unwrap();
-        let store = SQLiteStore { conn: Mutex::new(conn) };
+        SQLiteStore { conn: Mutex::new(conn) }
+    }
+
+    #[test]
+    fn auth_generation_must_fit_a_nonnegative_sqlite_integer() {
+        let store = test_store();
+        store.set_admin_hash("original").unwrap();
+        store.lock().execute("UPDATE admin_credentials SET auth_generation = ?", [i64::MAX]).unwrap();
+        assert!(store.set_admin_hash("replacement").is_err());
+        assert_eq!(store.get_admin_auth_state().unwrap(), ("original".to_string(), i64::MAX as u64));
+        store.lock().execute("UPDATE admin_credentials SET auth_generation = -1", []).unwrap();
+        assert!(store.get_admin_auth_state().is_err());
+        assert!(store.get_auth_generation().is_err());
+        let now = Time::now();
+        assert!(store.create_session("test", "synthetic", false, u64::MAX, now, now).is_err());
+    }
+
+    #[test]
+    fn cleanup_compares_instants_across_timezone_changes() {
+        let store = test_store();
+        let now = Time::now_utc();
+        let recent = Time::from_wall(now.0.to_offset(::time::UtcOffset::from_hms(-10, 0, 0).unwrap()));
+        let old = Time::from_wall(now.add(Duration::hours(-2)).0.to_offset(::time::UtcOffset::from_hms(12, 0, 0).unwrap()));
+        for (id, timestamp) in [("recent", recent), ("old", old)] {
+            store.create_session(id, "synthetic", false, 1, timestamp, timestamp).unwrap();
+            store.set_rate_limit_bucket(id, 3, timestamp).unwrap();
+        }
+        store.create_session("absolute", "synthetic", false, 1, old, now).unwrap();
+        store.clean_expired_sessions(Duration::minutes(10), Duration::hours(1)).unwrap();
+        store.clean_expired_rate_limit_buckets(Duration::minutes(10)).unwrap();
+        assert!(store.get_session("recent").is_ok());
+        assert_eq!(store.get_rate_limit_bucket("recent").unwrap().0, 3);
+        assert!(store.get_session("old").is_err());
+        assert!(store.get_session("absolute").is_err());
+        assert!(store.get_rate_limit_bucket("old").is_err());
+    }
+
+    #[test]
+    fn malformed_window_does_not_reset_a_full_rate_limit() {
+        let store = test_store();
+        store.lock().execute("INSERT INTO rate_limit_buckets(ip, attempts, window_start) VALUES ('test', 5, 'invalid')", []).unwrap();
+        let limiter = crate::auth_persistent::PersistentRateLimiter::new(std::sync::Arc::new(store), 5, Duration::MINUTE);
+        assert!(!limiter.allow("test"));
+    }
+
+    #[test]
+    fn database_identifiers_are_not_reusable_bearer_tokens() {
+        let store = test_store();
         let now = Time::now();
         store.create_session("synthetic-session-token", "synthetic-csrf", false, 1, now, now).unwrap();
         let saved: String = store.lock().query_row("SELECT id FROM sessions", [], |r| r.get(0)).unwrap();
@@ -755,5 +884,35 @@ mod session_storage_tests {
         assert!(store.get_session("synthetic-session-token").is_ok());
         store.delete_session("synthetic-session-token").unwrap();
         assert!(store.get_session("synthetic-session-token").is_err());
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+
+    #[test]
+    fn audit_pruning_breaks_ties_by_id_and_keeps_rejections_in_their_own_pool() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        for (prefix, kind, count) in [("a", "api.mutation", AUDIT_RETENTION + 1), ("b", HIGH_VOLUME_AUDIT_EVENT_TYPES[0], HIGH_VOLUME_AUDIT_RETENTION + 1)] {
+            conn.execute(
+                "WITH RECURSIVE s(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM s WHERE n<?)
+                INSERT INTO audit_events(id,event_type,actor,timestamp,details_json)
+                SELECT printf('%s-%05d',?,n),?,'test','2025-02-02 10:00:00 +0000 UTC','{}' FROM s",
+                params![count, prefix, kind],
+            )
+            .unwrap();
+        }
+        conn.execute_batch(&PRUNE_HIGH_VOLUME_AUDIT_SQL).unwrap();
+        conn.execute_batch(&PRUNE_AUDIT_SQL).unwrap();
+        let (all, rejected, oldest, oldest_rejected): (usize, usize, String, String) = conn
+            .query_row("SELECT COUNT(*), SUM(id LIKE 'b-%'), MIN(id), MIN(CASE WHEN id LIKE 'b-%' THEN id END) FROM audit_events", [], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?))
+            })
+            .unwrap();
+        assert_eq!((all, rejected), (AUDIT_RETENTION, HIGH_VOLUME_AUDIT_RETENTION));
+        assert_eq!(oldest, format!("a-{:05}", HIGH_VOLUME_AUDIT_RETENTION + 2));
+        assert_eq!(oldest_rejected, "b-00002");
     }
 }

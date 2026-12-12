@@ -594,7 +594,7 @@ fn linger_close(conn: &mut Conn) {
 
 /// http.TimeFormat.
 fn http_date() -> String {
-    chrono::Utc::now().format("%a, %d %b %Y %H:%M:%S GMT").to_string()
+    crate::goish::time::Time::now_utc().http_date()
 }
 
 fn sniff_content_type(body: &[u8]) -> &'static str {
@@ -677,11 +677,13 @@ fn write_response(stream: &mut dyn Write, method: &str, mut response: Response, 
     stream.flush()
 }
 
+type CertificateRefresh = dyn Fn() -> Option<(Vec<u8>, Vec<u8>)> + Send + Sync;
+
 /// tls.Config.GetCertificate: the current certificate, optionally refreshed
 /// on each handshake so a rotated certificate is served without a restart.
 pub struct CertResolver {
     current: RwLock<Arc<CertifiedKey>>,
-    refresh: Option<Box<dyn Fn() -> Option<(Vec<u8>, Vec<u8>)> + Send + Sync>>,
+    refresh: Option<Box<CertificateRefresh>>,
 }
 
 impl std::fmt::Debug for CertResolver {
@@ -715,7 +717,7 @@ impl CertResolver {
         Ok(CertResolver { current: RwLock::new(certified_key(cert_pem, key_pem)?), refresh: None })
     }
 
-    pub fn with_refresh(mut self, refresh: Box<dyn Fn() -> Option<(Vec<u8>, Vec<u8>)> + Send + Sync>) -> CertResolver {
+    pub fn with_refresh(mut self, refresh: Box<CertificateRefresh>) -> CertResolver {
         self.refresh = Some(refresh);
         self
     }
@@ -740,12 +742,11 @@ impl CertResolver {
 
 impl ResolvesServerCert for CertResolver {
     fn resolve(&self, _hello: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
-        if let Some(refresh) = &self.refresh {
-            if let Some((cert, key)) = refresh() {
-                if let Ok(next) = certified_key(&cert, &key) {
-                    *self.current.write().unwrap_or_else(|e| e.into_inner()) = next;
-                }
-            }
+        if let Some(refresh) = &self.refresh
+            && let Some((cert, key)) = refresh()
+            && let Ok(next) = certified_key(&cert, &key)
+        {
+            *self.current.write().unwrap_or_else(|e| e.into_inner()) = next;
         }
         Some(self.current.read().unwrap_or_else(|e| e.into_inner()).clone())
     }

@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useState } from "react";
 import type { RefObject } from "react";
 import { apiFetch } from "../lib/api";
+import { useVisiblePolling } from "../lib/useVisiblePolling";
 import type { ApplianceHealth, ApplianceHealthCheck, ApplianceHealthState } from "../api-types";
 import HealthCheckLink from "./HealthCheckLink";
 
@@ -48,6 +49,7 @@ export function useApplianceHealth(pollMs = 30000) {
       const response = await apiFetch("/api/v1/health", { signal });
       if (!response.ok) throw new Error(`Health unavailable (${response.status})`);
       const payload = (await response.json()) as Partial<ApplianceHealth> | null;
+      if (signal?.aborted) return;
       // A 200 carrying a body we cannot read is still an unmeasured router. Without
       // this guard a truncated or older-firmware payload reaches the render as
       // health.checks === undefined, which throws and blanks the whole dashboard.
@@ -57,43 +59,14 @@ export function useApplianceHealth(pollMs = 30000) {
       setHealth(payload as ApplianceHealth);
       setUnavailable(false);
     } catch (error) {
-      if ((error as Error).name === "AbortError") return;
+      if (signal?.aborted || (error as Error).name === "AbortError") return;
       // Missing data is shown as unavailable, never simulated as healthy.
       setHealth(null);
       setUnavailable(true);
     }
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer = 0;
-    let stopped = false;
-
-    const schedule = () => {
-      window.clearTimeout(timer);
-      if (!stopped && document.visibilityState === "visible") {
-        timer = window.setTimeout(() => void poll(), pollMs);
-      }
-    };
-    const poll = async () => {
-      if (stopped || document.visibilityState !== "visible") return;
-      await load(controller.signal);
-      schedule();
-    };
-    const onVisibilityChange = () => {
-      window.clearTimeout(timer);
-      if (document.visibilityState === "visible") void poll();
-    };
-
-    void poll();
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      stopped = true;
-      controller.abort();
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, [load, pollMs]);
+  useVisiblePolling(load, pollMs);
 
   return { health, unavailable, reload: load };
 }

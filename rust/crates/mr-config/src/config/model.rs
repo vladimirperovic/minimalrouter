@@ -8,6 +8,13 @@ use crate::list;
 /// An optimistic concurrency token for config changes.
 pub type Revision = u64;
 
+impl SystemConfig {
+    /// Revisions are also stored in signed SQLite INTEGER columns.
+    pub fn next_revision(&self) -> crate::goish::errors::Result<Revision> {
+        self.revision.checked_add(1).filter(|r| *r <= i64::MAX as u64).ok_or_else(|| crate::errorf!("configuration revision limit reached"))
+    }
+}
+
 /// The complete canonical configuration model.
 ///
 /// Field order and JSON names match the Go struct exactly: the encoded form is

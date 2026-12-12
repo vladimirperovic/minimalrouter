@@ -51,7 +51,7 @@ impl Manager {
         let old_network = normalized_network(&current.lan.cidr);
         let new_network = network.to_string();
         let mut next = current.clone();
-        next.revision += 1;
+        next.revision = current.next_revision()?;
         next.updated_at = Time::now_utc();
         next.lan.interface = interface_name.to_string();
         next.lan.ip_address = ip.to_string();
@@ -80,7 +80,7 @@ impl Manager {
             return Err(errorf!("WAN interface must be non-empty and distinct from LAN"));
         }
         let mut next = current.clone();
-        next.revision += 1;
+        next.revision = current.next_revision()?;
         next.updated_at = Time::now_utc();
         next.wan.interface = interface_name.to_string();
         next.validate()?;
@@ -94,7 +94,7 @@ impl Manager {
         let target = store.get_snapshot(id.trim())?;
         let mut restored: SystemConfig = json::unmarshal(target.config_json.as_bytes()).map_err(|e| wrapf("decode snapshot", e))?;
         restored.migrate_legacy_fields();
-        restored.revision = current.revision + 1;
+        restored.revision = current.next_revision()?;
         restored.updated_at = Time::now_utc();
         restored.validate().map_err(|e| wrapf("snapshot configuration is no longer valid", e))?;
         restored.validate_scenario_safety().map_err(|e| wrapf("snapshot scenario is no longer safe", e))?;
@@ -126,7 +126,7 @@ impl Manager {
         }
         let hash = auth::hash_password(password).map_err(|e| wrapf("new administrator password", e))?;
         let mut reset = default_config();
-        reset.revision = current.revision + 1;
+        reset.revision = current.next_revision()?;
         reset.updated_at = Time::now_utc();
         reset.wan.interface = wan.into();
         reset.lan.interface = lan.into();

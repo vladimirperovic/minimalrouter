@@ -9,6 +9,8 @@ pub(crate) const RELEASE_DOWNLOAD_BASE_URL: &str = "https://github.com/vladimirp
 const MAX_RELEASE_MANIFEST: u64 = 1 << 20;
 const MAX_RELEASE_ARCHIVE: u64 = 128 << 20;
 const MAX_EXPANDED_RELEASE: u64 = 256 << 20;
+// Bound TAR headers, padding and the final checksum read as well as payload bytes.
+const MAX_TAR_STREAM: u64 = MAX_EXPANDED_RELEASE + (16 << 20);
 
 fn join(root: &str, relative: &str) -> String {
     Path::new(root).join(relative).to_string_lossy().into_owned()
@@ -94,7 +96,7 @@ fn extract_release_archive(archive_path: &str, destination: &str, arch: &str) ->
     let file = std::fs::File::open(archive_path)?;
     let gz = flate2::read::MultiGzDecoder::new(std::io::BufReader::new(file));
     std::fs::create_dir_all(destination)?;
-    let mut archive = tar::Archive::new(gz);
+    let mut archive = tar::Archive::new(gz.take(MAX_TAR_STREAM + 1));
     let (mut expanded, mut seen_root) = (0u64, false);
     for entry in archive.entries().map_err(|e| wrapf("read release archive", e))? {
         let mut entry = entry.map_err(|e| wrapf("read release archive", e))?;
@@ -136,6 +138,12 @@ fn extract_release_archive(archive_path: &str, destination: &str, arch: &str) ->
             _ => return Err(errorf!("release archive contains unsupported entry type at {:?}", name)),
         }
     }
+    // TAR can finish before the gzip decoder reads and validates its trailer.
+    let mut stream = archive.into_inner();
+    std::io::copy(&mut stream, &mut std::io::sink()).map_err(|e| wrapf("finish release archive", e))?;
+    if stream.limit() == 0 {
+        return Err(errorf!("release TAR stream exceeds size limit"));
+    }
     if !seen_root {
         return Err(errorf!("release archive is empty"));
     }
@@ -146,14 +154,20 @@ fn extract_release_archive(archive_path: &str, destination: &str, arch: &str) ->
     Ok(root)
 }
 
-fn prepare_inbox(destination: &str) -> Result<()> {
+fn prepare_inbox<T>(destination: &str, prepare: impl FnOnce() -> Result<T>) -> Result<T> {
     match std::fs::remove_dir_all(destination) {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
         _ => {}
     }
     std::fs::create_dir_all(destination)?;
-    chmod(destination, 0o700)?;
-    Ok(())
+    let result = chmod(destination, 0o700).map_err(Into::into).and_then(|()| prepare());
+    if result.is_err() {
+        // Do not strand a partial download or extraction in the private inbox.
+        if let Err(err) = std::fs::remove_dir_all(destination) {
+            log::warn!("could not remove incomplete release inbox: {err}");
+        }
+    }
+    result
 }
 
 fn finish_archive(archive: &str, destination: &str, arch: &str) -> Result<String> {
@@ -180,17 +194,18 @@ pub fn prepare_published(published: &Release, arch: &str, destination: &str) -> 
     if archive_url.is_empty() || manifest_url.is_empty() {
         return Err(errorf!("release {} does not contain {} and {}", published.tag, archive_name, manifest_name));
     }
-    prepare_inbox(destination)?;
-    let manifest_path = join(destination, "manifest.json");
-    let archive_path = join(destination, "release.tar.gz");
-    download_release_file(&manifest_url, &manifest_path, MAX_RELEASE_MANIFEST).map_err(|e| wrapf("download signed manifest", e))?;
-    let manifest = firmware::load_manifest(&manifest_path).map_err(|e| wrapf("read signed manifest", e))?;
-    if manifest.version != published.version {
-        return Err(errorf!("release tag {} does not match manifest version {}", published.tag, manifest.version));
-    }
-    download_release_file(&archive_url, &archive_path, MAX_RELEASE_ARCHIVE).map_err(|e| wrapf("download release archive", e))?;
-    let payload_root = finish_archive(&archive_path, destination, arch)?;
-    Ok((payload_root, manifest_path))
+    prepare_inbox(destination, || {
+        let manifest_path = join(destination, "manifest.json");
+        let archive_path = join(destination, "release.tar.gz");
+        download_release_file(&manifest_url, &manifest_path, MAX_RELEASE_MANIFEST).map_err(|e| wrapf("download signed manifest", e))?;
+        let manifest = firmware::load_manifest(&manifest_path).map_err(|e| wrapf("read signed manifest", e))?;
+        if manifest.version != published.version {
+            return Err(errorf!("release tag {} does not match manifest version {}", published.tag, manifest.version));
+        }
+        download_release_file(&archive_url, &archive_path, MAX_RELEASE_ARCHIVE).map_err(|e| wrapf("download release archive", e))?;
+        let payload_root = finish_archive(&archive_path, destination, arch)?;
+        Ok((payload_root, manifest_path))
+    })
 }
 
 fn copy_uploaded_release_file(source: &str, destination: &str, maximum: u64) -> Result<()> {
@@ -209,17 +224,18 @@ pub fn prepare_local_release(manifest_source: &str, archive_source: &str, arch: 
     if arch != "amd64" && arch != "arm64" {
         return Err(errorf!("unsupported update architecture {:?}", arch));
     }
-    prepare_inbox(destination)?;
-    let manifest_path = join(destination, "manifest.json");
-    let archive_path = join(destination, "release.tar.gz");
-    copy_uploaded_release_file(manifest_source, &manifest_path, MAX_RELEASE_MANIFEST).map_err(|e| wrapf("copy signed manifest", e))?;
-    let manifest = firmware::load_manifest(&manifest_path).map_err(|e| wrapf("read signed manifest", e))?;
-    if !firmware::is_release_version(&manifest.version) {
-        return Err(errorf!("uploaded manifest has an invalid release version"));
-    }
-    copy_uploaded_release_file(archive_source, &archive_path, MAX_RELEASE_ARCHIVE).map_err(|e| wrapf("copy release archive", e))?;
-    let payload_root = finish_archive(&archive_path, destination, arch)?;
-    Ok((payload_root, manifest_path, manifest.version))
+    prepare_inbox(destination, || {
+        let manifest_path = join(destination, "manifest.json");
+        let archive_path = join(destination, "release.tar.gz");
+        copy_uploaded_release_file(manifest_source, &manifest_path, MAX_RELEASE_MANIFEST).map_err(|e| wrapf("copy signed manifest", e))?;
+        let manifest = firmware::load_manifest(&manifest_path).map_err(|e| wrapf("read signed manifest", e))?;
+        if !firmware::is_release_version(&manifest.version) {
+            return Err(errorf!("uploaded manifest has an invalid release version"));
+        }
+        copy_uploaded_release_file(archive_source, &archive_path, MAX_RELEASE_ARCHIVE).map_err(|e| wrapf("copy release archive", e))?;
+        let payload_root = finish_archive(&archive_path, destination, arch)?;
+        Ok((payload_root, manifest_path, manifest.version))
+    })
 }
 
 #[cfg(test)]
@@ -243,6 +259,29 @@ mod tests {
             builder.append(&header, *data).unwrap();
         }
         builder.into_inner().unwrap().finish().unwrap()
+    }
+
+    #[test]
+    fn truncated_update_never_returns_a_payload_and_allows_retry() {
+        let base = std::env::temp_dir().join(format!("mr-truncated-{}-{}", std::process::id(), crate::goish::time::Time::now().unix_nano()));
+        std::fs::create_dir(&base).unwrap();
+        let manifest = base.join("manifest.json");
+        let file = base.join("archive.tar.gz");
+        let inbox = base.join("inbox");
+        std::fs::write(&manifest, br#"{"version":"0.5.0","files":{}}"#).unwrap();
+        let good = archive(&[("minimalrouter-linux-amd64/bin/routerd", tar::EntryType::Regular, b"complete")]);
+        let prepare = || prepare_local_release(manifest.to_str().unwrap(), file.to_str().unwrap(), "amd64", inbox.to_str().unwrap());
+
+        // A TAR reader can finish at its end marker before checking the gzip trailer.
+        for size in [good.len() - 4, good.len() / 2] {
+            std::fs::write(&file, &good[..size]).unwrap();
+            assert!(prepare().is_err(), "accepted a truncated archive of {size} bytes");
+            assert!(!inbox.exists());
+        }
+        std::fs::write(&file, good).unwrap();
+        let (root, _, _) = prepare().unwrap();
+        assert_eq!(std::fs::read(Path::new(&root).join("bin/routerd")).unwrap(), b"complete");
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     #[test]

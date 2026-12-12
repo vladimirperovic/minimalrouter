@@ -1,4 +1,5 @@
 import { networkFixture } from "./fixtures/network";
+import manifest from "../package.json" with { type: "json" };
 import type { RouterConfig } from "../src/api-types";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -63,17 +64,17 @@ const CONFIG = {
   },
   wireguard: { enabled: true, interface: "wg0", address: "10.7.0.1/24", listen_port: 51820, private_key: "[REDACTED]", peers: [] },
   wg_client: { enabled: false, interface: "wg1", private_key: "[REDACTED]", preshared_key: "[REDACTED]" },
-  qos: { enabled: true, download_mbps: 540, upload_mbps: 360 },
+  qos: { enabled: true, algorithm: "cake", download_limit_mbps: 540, upload_limit_mbps: 360 } satisfies RouterConfig["qos"],
   adguard: { enabled: true, filter_devices: [] },
-  cloudflare: { enabled: false, api_token: "[REDACTED]", tunnel_token: "[REDACTED]" },
-  squid_proxy: { enabled: false, password: "[REDACTED]" },
+  cloudflare: { ddns_enabled: false, domain: "", api_token: "[REDACTED]", tunnel_enabled: false, tunnel_token: "[REDACTED]" } satisfies RouterConfig["cloudflare"],
+  squid_proxy: { enabled: false, port: 3128, username: "proxy", password: "[REDACTED]", restricted_ips: [] } satisfies RouterConfig["squid_proxy"],
   wifi: { enabled: false, passphrase: "[REDACTED]" },
   accounting: { enabled: true, retention_months: 13 },
   trusted_networks: ["192.168.1.0/24"],
 };
 
 const SYSTEM = {
-  version: "0.1.7",
+  version: manifest.version,
   runtime: {
     uptime_seconds: 691_200, memory_total_bytes: 1_073_741_824, memory_used_bytes: 186_646_528,
     disk_total_bytes: 8_589_934_592, disk_used_bytes: 2_576_980_377,
@@ -191,6 +192,12 @@ type CaptureOptions = {
 async function captureLook(page: Page, name: string, options: CaptureOptions) {
   // A missing stylesheet is a rendering failure, never an acceptable new baseline.
   await expect(page.locator("body")).toHaveCSS("box-sizing", "border-box");
+  // A missing local font changes wrapping on every page, especially on phones.
+  const fontLoaded = await page.evaluate(async () => {
+    const faces = await document.fonts.load('400 14px "Inter Variable"', "Minimal Router");
+    return faces.length > 0 && faces.every(face => face.status === "loaded");
+  });
+  expect(fontLoaded).toBe(true);
   if (!BASELINE_PLATFORM_SUPPORTED) {
     test.info().annotations.push({
       type: "capture-skipped",

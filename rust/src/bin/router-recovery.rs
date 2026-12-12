@@ -246,10 +246,10 @@ fn interactive_menu() {
             }
             "5" => {
                 list_snapshots();
-                if let Some(id) = read_line("Snapshot ID to restore (blank cancels): ").filter(|id| !id.is_empty()) {
-                    if ask_confirm("Restore this snapshot?") {
-                        with_manager(|m| m.restore_snapshot(&id).map(|undo| println!("Restored; undo snapshot: {}", undo.id)));
-                    }
+                if let Some(id) = read_line("Snapshot ID to restore (blank cancels): ").filter(|id| !id.is_empty())
+                    && ask_confirm("Restore this snapshot?")
+                {
+                    with_manager(|m| m.restore_snapshot(&id).map(|undo| println!("Restored; undo snapshot: {}", undo.id)));
                 }
             }
             "6" => println!("Factory reset remains confirmation-protected. Run: router-recovery factory-reset --password-stdin --confirm FACTORY-RESET"),

@@ -253,23 +253,24 @@ pub fn generate_squid_config(cfg: &SystemConfig) -> Result<String> {
         .map(|s| s.to_string())
         .collect();
         blocked.push(lan_network);
-        if cfg.wireguard.enabled {
-            if let Some((_, wg)) = net::parse_cidr(&cfg.wireguard.address) {
-                blocked.push(wg.to_string());
-            }
+        if cfg.wireguard.enabled
+            && let Some((_, wg)) = net::parse_cidr(&cfg.wireguard.address)
+        {
+            blocked.push(wg.to_string());
         }
         for lan in cfg.firewall.extra_lans.iter() {
-            if lan.enabled && !lan.cidr.trim().is_empty() {
-                if let Some((_, extra)) = net::parse_cidr(&lan.cidr) {
-                    blocked.push(extra.to_string());
-                }
+            if lan.enabled
+                && !lan.cidr.trim().is_empty()
+                && let Some((_, extra)) = net::parse_cidr(&lan.cidr)
+            {
+                blocked.push(extra.to_string());
             }
         }
         for remote in cfg.wg_client.allowed_ips.iter() {
-            if let Some((_, remote)) = net::parse_cidr(remote.trim()) {
-                if remote.ip.to4().is_some() {
-                    blocked.push(remote.to_string());
-                }
+            if let Some((_, remote)) = net::parse_cidr(remote.trim())
+                && remote.ip.to4().is_some()
+            {
+                blocked.push(remote.to_string());
             }
         }
         let _ = writeln!(buf, "acl blocked_dst dst {}", blocked.join(" "));

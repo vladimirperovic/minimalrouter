@@ -23,7 +23,11 @@ async function fixture(page: Page) {
       return json({ id: "restore", state: "AwaitingConfirmation", confirmation_deadline: state.operation.confirmation_deadline }, 202);
     }
     if (path.endsWith("/recovery/operations/restore/dns")) { state.operation!.state = "dns_running"; return json(state.operation, 202); }
-    if (path === "/api/v1/transactions/pending") return json(state.operation?.state === "awaiting_confirmation" ? { id: "restore", state: "AwaitingConfirmation", confirmation_deadline: state.operation.confirmation_deadline } : {});
+    if (path === "/api/v1/transactions/pending") return json(state.operation?.state === "awaiting_confirmation" ? { id: "restore", state: "AwaitingConfirmation", confirmation_deadline: state.operation.confirmation_deadline, rollback_available: true } : {});
+    if (path === "/api/v1/transactions/restore/rollback" && method === "POST") {
+      state.operation!.state = "rolled_back";
+      return json({ id: "restore", state: "RolledBack" });
+    }
     const responses: Record<string, unknown> = { "/api/v1/auth/session": { authenticated: true, csrf_token: "test" }, "/api/v1/config": state.config, "/api/v1/system": SYSTEM, "/api/v1/health": HEALTH, "/api/v1/gateway/summary": GW_SUMMARY, "/api/v1/gateway/settings": GW_SETTINGS, "/api/v1/devices/pauses": { pauses: [] } };
     return json(responses[path] ?? {});
   });
@@ -99,6 +103,20 @@ test("expired and stale-revision previews cannot be applied", async ({ page }) =
   await expect(page.getByText("Configuration changed after preview. Validate again before applying.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Apply validated backup", exact: true })).toBeDisabled();
   expect(state.writes.some(write => write.path.endsWith("/apply"))).toBe(false);
+});
+
+test("rolling back a provisional restore ends recovery without applying its DNS policy", async ({ page }) => {
+  const state = await fixture(page);
+  await page.goto("/#recovery");
+  await validate(page);
+  await page.getByRole("button", { name: "Apply validated backup", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toBeDisabled();
+  await page.getByRole("button", { name: "Roll back now" }).click();
+  await page.getByRole("button", { name: "Restore previous settings" }).click();
+  await expect(page.getByText("Network change rolled back", { exact: true }).first()).toBeVisible();
+  await expect(page.getByText("No pending change", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toHaveCount(0);
+  expect(state.writes.some(write => write.path.endsWith("/dns"))).toBe(false);
 });
 
 test("pending restore survives navigation, blocks early DNS and tracks asynchronous failure and retry", async ({ page }) => {

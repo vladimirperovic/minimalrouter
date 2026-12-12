@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
-import { apiFetch } from "../lib/api";
-import TrafficInsightsPanel from "./TrafficInsightsPanel";
+import { useCallback, useState } from "react";
+import { useReadOnlySession, apiFetch } from "../lib/api";
+import { useVisiblePolling } from "../lib/useVisiblePolling";
+import TrafficInsightsPanel, { usageBytes as formatBytes } from "./TrafficInsightsPanel";
 import type { AccountingSnapshot, RouterConfig } from "../api-types";
 import { confirmAction } from "../lib/confirmAction";
 
@@ -15,50 +16,37 @@ type Props = {
   applyConfig: (mutate: (next: RouterConfig) => void, success: string) => void;
 };
 
-function formatBytes(value = 0) {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let amount = Math.max(0, value);
-  let unit = 0;
-  while (amount >= 1024 && unit < units.length - 1) {
-    amount /= 1024;
-    unit += 1;
-  }
-  return `${amount.toFixed(unit < 2 ? 0 : 1)} ${units[unit]}`;
-}
-
+const monthFormat = new Intl.DateTimeFormat([], { month: "long", year: "numeric", timeZone: "UTC" });
 function monthLabel(month: string): string {
   const [year, index] = month.split("-").map(Number);
   if (!year || !index) return month;
-  return new Date(Date.UTC(year, index - 1, 1)).toLocaleDateString([], { month: "long", year: "numeric" });
+  return monthFormat.format(Date.UTC(year, index - 1, 1));
 }
 
 export default function TrafficPanel({ config, busy, applyConfig }: Props) {
+  const readOnly = useReadOnlySession();
   const [snapshot, setSnapshot] = useState<AccountingSnapshot | null>(null);
   const [unavailable, setUnavailable] = useState(false);
   const [selectedMonth, setSelectedMonth] = useState<string | null>(null);
 
-  const load = useCallback(async (signal?: AbortSignal) => {
+  const [refresh, setRefresh] = useState(0);
+  const enabled = Boolean(config.accounting?.enabled);
+  const load = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await apiFetch("/api/v1/accounting?months=6", { signal });
       if (!response.ok) throw new Error(`Accounting unavailable (${response.status})`);
-      setSnapshot((await response.json()) as AccountingSnapshot);
+      const body = await response.json() as AccountingSnapshot;
+      if (signal.aborted) return;
+      if (!body.available || !body.enabled || !Array.isArray(body.months)) throw new Error("Accounting unavailable");
+      setSnapshot(body);
       setUnavailable(false);
-    } catch (error) {
-      if ((error as Error).name === "AbortError") return;
+    } catch {
+      if (signal.aborted) return;
       setSnapshot(null);
       setUnavailable(true);
     }
   }, []);
-
-  useEffect(() => {
-    const controller = new AbortController();
-    void load(controller.signal);
-    const timer = window.setInterval(() => void load(), 30000);
-    return () => {
-      controller.abort();
-      window.clearInterval(timer);
-    };
-  }, [load]);
+  useVisiblePolling(load, 30_000, enabled, String(refresh));
 
   const toggle = async (enabled: boolean) => {
     if (!enabled && !await confirmAction("Disable traffic accounting? Existing per-device history is deleted.", { title: "Disable traffic accounting", confirmLabel: "Disable and delete history", danger: true })) return;
@@ -67,7 +55,7 @@ export default function TrafficPanel({ config, busy, applyConfig }: Props) {
     }, enabled ? "Traffic accounting enabled." : "Traffic accounting disabled.");
   };
 
-  const months = snapshot?.months ?? [];
+  const months = enabled ? snapshot?.months ?? [] : [];
   const active = months.find((month) => month.month === selectedMonth) ?? months[0];
   const activeIndex = months.findIndex((month) => month.month === active?.month);
   const previous = activeIndex >= 0 ? months[activeIndex + 1] : undefined;
@@ -78,29 +66,29 @@ export default function TrafficPanel({ config, busy, applyConfig }: Props) {
   return (
     <section className="dashboard-section" id="traffic">
       <div className="dashboard-section-heading has-facts">
-        <div className="subpage-hero-head"><div><p className="eyebrow">Usage</p><h2>Traffic insights</h2><p className="section-copy">See transferred data over time, your busiest devices and their share of the connection. Only byte totals are stored.</p></div><span className={`classic-status-chip ${config.accounting?.enabled ? "" : "is-off"}`}>Accounting {config.accounting?.enabled ? "On" : "Off"}</span></div>
-        <dl className="subpage-hero-facts"><div><dt>Collection</dt><dd>{config.accounting?.enabled ? unavailable ? "Unavailable" : "Active" : "Disabled"}</dd><small>local firewall counters</small></div><div><dt>Current period</dt><dd>{active ? monthLabel(active.month) : "Collecting"}</dd><small>calendar month</small></div><div><dt>Total traffic</dt><dd>{active ? formatBytes(active.total_bytes) : "—"}</dd><small>download and upload</small></div><div><dt>Devices</dt><dd>{active?.devices.length || 0}</dd><small>{config.accounting?.retention_months || 13} months retained</small></div></dl>
+        <div className="subpage-hero-head"><div><p className="eyebrow">Usage</p><h2>Traffic insights</h2><p className="section-copy">See transferred data over time, your busiest devices and their share of the connection. Only byte totals are stored.</p></div><span className={`classic-status-chip ${enabled ? "" : "is-off"}`}>Accounting {enabled ? "On" : "Off"}</span></div>
+        <dl className="subpage-hero-facts"><div><dt>Collection</dt><dd>{enabled ? unavailable ? "Unavailable" : "Active" : "Disabled"}</dd><small>local firewall counters</small></div><div><dt>Current period</dt><dd>{active ? monthLabel(active.month) : enabled && !unavailable ? "Collecting" : "—"}</dd><small>calendar month</small></div><div><dt>Total traffic</dt><dd>{active ? formatBytes(active.total_bytes) : "—"}</dd><small>download and upload</small></div><div><dt>Devices</dt><dd>{enabled && !unavailable ? active?.devices.length ?? 0 : "—"}</dd><small>{config.accounting?.retention_months || 13} months retained</small></div></dl>
       </div>
 
-      <TrafficInsightsPanel enabled={Boolean(config.accounting?.enabled)} />
+      <TrafficInsightsPanel enabled={enabled} />
 
-      <article className="service-inline-control"><div><strong>Per-device accounting</strong><p>Local byte totals only; destinations, ports and payloads are never retained.</p></div><label className="checkbox-row"><input checked={Boolean(config.accounting?.enabled)} onChange={(event) => toggle(event.target.checked)} type="checkbox" /><span>Count traffic per device</span></label></article>
+      <article className="service-inline-control"><div><strong>Per-device accounting</strong><p>Local byte totals only; destinations, ports and payloads are never retained.</p></div><label className="checkbox-row"><input checked={enabled} disabled={readOnly || busy} onChange={(event) => toggle(event.target.checked)} type="checkbox" /><span>Count traffic per device</span></label></article>
 
-      {config.accounting?.enabled && unavailable && (
+      {enabled && unavailable && (
         <div className="dashboard-callout">
           <strong>Traffic data unavailable.</strong>
           <p>The accounting store could not be read. No usage is shown rather than showing zeroes.</p>
         </div>
       )}
 
-      {config.accounting?.enabled && !unavailable && months.length === 0 && (
+      {enabled && !unavailable && months.length === 0 && (
         <div className="dashboard-callout">
           <strong>Collecting.</strong>
           <p>Counters are read every five minutes. Totals appear after the first collection round following a configuration apply.</p>
         </div>
       )}
 
-      {config.accounting?.enabled && active && (
+      {enabled && active && (
         <>
           {months.length > 1 && (
             <div className="traffic-month-tabs" role="tablist" aria-label="Accounting month">
@@ -125,7 +113,7 @@ export default function TrafficPanel({ config, busy, applyConfig }: Props) {
                 <h3>{monthLabel(active.month)}</h3>
                 <p>{active.devices.length} devices · {formatBytes(active.total_bytes)} total{previous && delta !== null ? <span title={`Previous month: ${formatBytes(previous.total_bytes)}`}> · {delta >= 0 ? "+" : ""}{delta.toFixed(0)}% vs {monthLabel(previous.month)}</span> : ""}</p>
               </div>
-              <button className="button secondary small" disabled={busy} onClick={() => void load()} type="button">Refresh</button>
+              <button className="button secondary small" disabled={busy} onClick={() => setRefresh(value => value + 1)} type="button">Refresh</button>
             </div>
             <div className="elegant-table-container traffic-table-scroll">
               <table className="elegant-device-table traffic-device-table">

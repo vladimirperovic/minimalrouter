@@ -32,7 +32,7 @@ pub(crate) fn redact_config(cfg: &SystemConfig) -> SystemConfig {
 pub(crate) fn redact_transaction(tx: Option<&Transaction>) -> Option<Transaction> {
     tx.map(|tx| {
         let mut public = tx.clone();
-        public.config = redact_config(&tx.config);
+        public.config = redact_config(&tx.config).into();
         public
     })
 }

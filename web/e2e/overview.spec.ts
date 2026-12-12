@@ -122,6 +122,28 @@ test("Overview renders the appliance health banner from /api/v1/health", async (
   await expect(banner).toContainText("2 checks passing");
 });
 
+test("boot activity retries an unavailable capture, follows live progress and stops when complete", async ({ page }) => {
+  await page.clock.install();
+  await stubApi(page);
+  let requests = 0;
+  await page.route("**/api/v1/startup/boots", route => {
+    requests++;
+    if (requests === 1) return route.fulfill({ status: 503, json: {} });
+    return route.fulfill({ json: { boots: [{ id: "latest", completed: requests >= 3, readiness: {} }] } });
+  });
+  await page.goto("/");
+  const boot = page.getByRole("region", { name: "Boot activity" });
+  await expect(boot).toContainText("Startup activity is unavailable");
+  await page.clock.fastForward(10_000);
+  expect(requests).toBe(1);
+  await page.clock.fastForward(21_000);
+  await expect(boot).toContainText("Live");
+  await page.clock.fastForward(3100);
+  await expect(boot).toContainText("Last boot");
+  await page.clock.fastForward(60_000);
+  expect(requests).toBe(3);
+});
+
 test("a degraded DNS check turns the DNS chip away from green", async ({ page }) => {
   await stubApi(page, {
     healthBody: health("degraded", [

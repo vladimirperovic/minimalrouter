@@ -114,7 +114,7 @@ impl SQLiteStore {
     pub fn recovery_save_config(&self, current: &SystemConfig, next: &SystemConfig, password_hash: Option<&str>, clear_totp: bool) -> Result<Snapshot> {
         current.validate().map_err(|e| wrapf("current recovery configuration is invalid", e))?;
         next.validate().map_err(|e| wrapf("recovery configuration is invalid", e))?;
-        if next.revision != current.revision.wrapping_add(1) {
+        if next.revision != current.next_revision()? {
             return Err(errorf!("recovery configuration revision must advance exactly once"));
         }
         let current_data = json::marshal_string(current).map_err(|e| wrapf("marshal recovery snapshot", e))?;

@@ -159,10 +159,10 @@ impl CertManager {
     pub fn ensure_certificate_with_additional_sans(&self, cfg: &SystemConfig, additional_ips: &[IP], additional_dns: &[String]) -> Result<(Vec<u8>, Vec<u8>)> {
         let ips = normalize_ips(additional_ips);
         let dns = normalize_dns_names(additional_dns);
-        if let Ok((cert, key)) = self.load_existing() {
-            if certificate_matches_config(&cert, cfg, &ips, &dns) {
-                return Ok((cert, key));
-            }
+        if let Ok((cert, key)) = self.load_existing()
+            && certificate_matches_config(&cert, cfg, &ips, &dns)
+        {
+            return Ok((cert, key));
         }
         self.generate_self_signed(cfg, &ips, &dns)
     }
@@ -185,10 +185,10 @@ impl CertManager {
         let fqdn = format!("{}.{}", cfg.system.hostname, cfg.system.domain);
         let mut ips: Vec<IP> = vec![IP::v4(127, 0, 0, 1)];
         let mut push_ip = |ip: Option<IP>| {
-            if let Some(ip) = ip {
-                if !ips.iter().any(|existing| existing.to_string() == ip.to_string()) {
-                    ips.push(ip);
-                }
+            if let Some(ip) = ip
+                && !ips.iter().any(|existing| existing.to_string() == ip.to_string())
+            {
+                ips.push(ip);
             }
         };
         push_ip(net::parse_ip(&cfg.lan.ip_address));
@@ -272,6 +272,11 @@ pub fn get_certificate_fingerprint(cert_pem: &[u8]) -> Result<String> {
     Ok(hex::encode(sha2::Sha256::digest(block.contents())))
 }
 
+/// The validity window of a PEM certificate, for handshake cache checks.
+pub fn certificate_validity(cert_pem: &[u8]) -> Option<(Time, Time)> {
+    parse_cert(cert_pem).map(|facts| (facts.not_before, facts.not_after))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,9 +301,4 @@ mod tests {
         assert_eq!(get_certificate_fingerprint(&rotated).unwrap().len(), 64);
         std::fs::remove_dir_all(dir).ok();
     }
-}
-
-/// The validity window of a PEM certificate, for handshake cache checks.
-pub fn certificate_validity(cert_pem: &[u8]) -> Option<(Time, Time)> {
-    parse_cert(cert_pem).map(|facts| (facts.not_before, facts.not_after))
 }

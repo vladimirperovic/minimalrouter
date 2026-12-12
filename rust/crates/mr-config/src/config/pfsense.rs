@@ -37,8 +37,7 @@ pub struct PfSenseImportReport {
 /// field takes the direct character data of the last matching child element.
 fn child_text(node: roxmltree::Node<'_, '_>, name: &str) -> String {
     node.children()
-        .filter(|c| c.is_element() && c.tag_name().name() == name)
-        .last()
+        .rfind(|c| c.is_element() && c.tag_name().name() == name)
         .map(|c| c.children().filter(|t| t.is_text()).map(|t| t.text().unwrap_or("")).collect())
         .unwrap_or_default()
 }
@@ -81,8 +80,8 @@ fn sscan_int(text: &str) -> Option<i64> {
 pub fn import_pfsense_xml_with_mapping(
     xml_content: &[u8],
     mapping: &PfSenseInterfaceMapping,
-) -> Result<PfSenseImportReport, (PfSenseImportReport, crate::goish::errors::Error)> {
-    let fail = |e: crate::goish::errors::Error| (PfSenseImportReport::default(), e);
+) -> Result<PfSenseImportReport, (Box<PfSenseImportReport>, crate::goish::errors::Error)> {
+    let fail = |e: crate::goish::errors::Error| (Box::default(), e);
     if xml_content.is_empty() || xml_content.len() > MAX_PFSENSE_XML_BYTES {
         return Err(fail(errorf!("pfSense XML must be between 1 byte and {} bytes", MAX_PFSENSE_XML_BYTES)));
     }
@@ -127,12 +126,11 @@ pub fn import_pfsense_xml_with_mapping(
             subnet = "24".into();
         }
         cfg.lan.cidr = format!("{}/{}", lan_ip, subnet);
-        if let Some(prefix) = sscan_int(&subnet) {
-            if (0..=32).contains(&prefix) {
-                if let Some(mask) = IPMask::cidr(prefix as usize, 32) {
-                    cfg.lan.netmask = IP::from_bytes(mask.bytes()).to_string();
-                }
-            }
+        if let Some(prefix) = sscan_int(&subnet)
+            && (0..=32).contains(&prefix)
+            && let Some(mask) = IPMask::cidr(prefix as usize, 32)
+        {
+            cfg.lan.netmask = IP::from_bytes(mask.bytes()).to_string();
         }
     }
 
@@ -258,14 +256,14 @@ pub fn import_pfsense_xml_with_mapping(
     let validation = cfg.validate();
     report.config = cfg;
     if let Err(err) = validation {
-        return Err((report, wrapf("imported configuration is not safe to apply", err)));
+        return Err((Box::new(report), wrapf("imported configuration is not safe to apply", err)));
     }
     Ok(report)
 }
 
 /// Retained for library callers; uses the safe Linux defaults instead of
 /// copying pfSense interface names.
-pub fn import_pfsense_xml(xml_content: &[u8]) -> Result<SystemConfig, (SystemConfig, crate::goish::errors::Error)> {
+pub fn import_pfsense_xml(xml_content: &[u8]) -> Result<SystemConfig, (Box<SystemConfig>, crate::goish::errors::Error)> {
     let mapping = PfSenseInterfaceMapping { wan: "eth0".into(), lan: "eth1".into() };
-    import_pfsense_xml_with_mapping(xml_content, &mapping).map(|r| r.config).map_err(|(r, e)| (r.config, e))
+    import_pfsense_xml_with_mapping(xml_content, &mapping).map(|r| r.config).map_err(|(r, e)| (Box::new(r.config), e))
 }

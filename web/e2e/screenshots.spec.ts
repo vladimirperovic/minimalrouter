@@ -1,6 +1,9 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { mkdirSync } from "node:fs";
 import { resolve } from "node:path";
+import manifest from "../package.json" with { type: "json" };
+import { networkFixture } from "./fixtures/network";
+import type { RouterConfig } from "../src/api-types";
 
 /*
  * Produces the screenshots published in docs/screenshots/.
@@ -73,7 +76,7 @@ const CONFIG = {
 };
 
 const SYSTEM = {
-  status: "Connected", version: "v0.1-alpha", revision: 42, update_trust_configured: true, recovery_required: false,
+  status: "Connected", version: `v${manifest.version}`, revision: 42, update_trust_configured: true, recovery_required: false,
   runtime: {
     available: true, wan_connected: true, public_ip: "203.0.113.9", uptime_seconds: 691_200,
     cpu_count: 2, cpu_load_percent: 7, load_average: [0.14, 0.11, 0.09],
@@ -158,6 +161,19 @@ const SNAPSHOTS = [
   { id: "s1", created_at: new Date(NOW.getTime() - 86_400_000).toISOString(), revision: 41, checksum: "e3a8d1f60c92b4785ade3c1097f2b6d40e8a5c39b7f1d2e604a8c9b3d5e7f102" },
 ];
 
+// Keep documentation captures independent of any service on the preview
+// server's API proxy port. Playwright tries specific routes registered later first.
+test.beforeEach(async ({ page }) => {
+  await page.clock.setFixedTime(NOW);
+  await page.route("**/api/v1/**", async route => {
+    const path = new URL(route.request().url()).pathname;
+    const fixture = networkFixture(path, CONFIG as unknown as RouterConfig, SYSTEM.runtime.dhcp_leases);
+    if (fixture) return route.fulfill({ json: fixture });
+    await route.fulfill({ status: 503, json: { error: "Missing screenshot fixture" } });
+    throw new Error(`Missing documentation fixture for ${path}`);
+  });
+});
+
 async function stub(page: Page) {
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
@@ -186,13 +202,37 @@ async function stub(page: Page) {
   await page.route("**/api/v1/gateway/settings", (r) => json(r, { enabled: true, targets: ["1.1.1.1", "9.9.9.9"], interval_seconds: 30 }));
   await page.route("**/api/v1/gateway/history**", (r) => json(r, { window: "1h", points: historyPoints(110) }));
   await page.route("**/api/v1/snapshots", (r) => json(r, { snapshots: SNAPSHOTS }));
-  await page.route("**/api/v1/transactions/pending", (r) => json(r, {}));
+  await page.route("**/api/v1/transactions/pending", (r) => json(r, { pending: false }));
   await page.route("**/api/v1/audit/events**", (r) => json(r, AUDIT));
   await page.route("**/api/v1/accounting**", (r) => json(r, ACCOUNTING));
   await page.route("**/api/v1/wireguard/provisioning-preview**", (r) => json(r, { client_ip: "10.8.0.4/32", server_endpoint: "router.example.com:51820", ddns_configured: true, wireguard_enabled: true }));
-  // No catch-all: Playwright runs the most recently registered matching handler,
-  // so a broad pattern here would shadow every specific stub above it. Anything
-  // unstubbed simply fails, which the dashboard already degrades gracefully.
+  const at = NOW.toISOString();
+  const fixtures = {
+    "devices/pauses": { pauses: [] },
+    "dns-activity/alerts/summary": { available: true, enabled: true, new_count: 0, generated_at: at },
+    "gateway/insights": { available: true, sampled_hours: 192, samples: 23040, uptime_percent: 99.97, outages: 2, public_ip_changes: [] },
+    "gateway/events": { outages: [], recoveries: [], recovery_history_available: true },
+    "gateway/recovery": { state: "armed", reason: "Watching the PPPoE link", updated_at: at },
+    "startup/boots": { boots: [], generated_at: at, retained_boots: 5 },
+    "firmware/status": { enabled: true, current_version: SYSTEM.version, running_version: SYSTEM.version, update_available: false, stale: false },
+    "firewall/activity": { available: true, collected_at: at, allowed: 1000, blocked: 23, points: [{ start: at, allowed: 1000, blocked: 23, samples: 1 }] },
+    "firewall/status": {
+      revision: CONFIG.revision, rules: [], warnings: [], pending_transaction: null, engine: { apply_in_progress: false },
+      runtime: { available: true, observed_at: at, default_deny: true, loaded_revision: CONFIG.revision, revision_matches: true,
+        policies: { input: "drop", forward: "drop", output: "drop" }, configuration_match: "unverified" },
+    },
+    "dns-filter": {
+      policy: { revision: 7, categories: { threats: true, ads: true }, exceptions: [] }, domains: 12000, healthy: true,
+      applied_at: Math.floor(NOW.getTime() / 1000), updating: false, lists: [], next_refresh_at: 0,
+      router_time: at, timezone: "UTC", config_revision: CONFIG.revision, profiles: [], devices: [], blockers: [],
+    },
+    "dns-filter/operations": { operations: [], retention: 20 },
+    "recovery/status": { generated_at: at, revision: CONFIG.revision, snapshot_count: SNAPSHOTS.length,
+      last_backup_export_at: null, retention: { manual: 20, automatic: 20 }, pending: null, operation: null },
+  };
+  for (const [path, body] of Object.entries(fixtures)) {
+    await page.route(`**/api/v1/${path}`, route => json(route, body));
+  }
 }
 
 const SECTIONS: Array<[string, string]> = [

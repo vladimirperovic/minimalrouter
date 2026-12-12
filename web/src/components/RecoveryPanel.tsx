@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { RouterConfig, Snapshot } from "../api-types";
-import { apiFetch, responseError } from "../lib/api";
+import { useReadOnlySession, apiFetch, responseError } from "../lib/api";
 import { operationActive, operationLabel, recoveryDate, type RecoveryStatus } from "../lib/recovery";
 import { useRecoveryActions } from "../lib/useRecoveryActions";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
@@ -45,7 +45,11 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
   useVisiblePolling(loadSnapshots, 30_000, true, String(refreshKey));
   useEffect(() => {
     window.addEventListener("minimalrouter:config-applied", refresh);
-    return () => window.removeEventListener("minimalrouter:config-applied", refresh);
+    window.addEventListener("minimalrouter:transaction-resolved", refresh);
+    return () => {
+      window.removeEventListener("minimalrouter:config-applied", refresh);
+      window.removeEventListener("minimalrouter:transaction-resolved", refresh);
+    };
   }, [refresh]);
   useEffect(() => {
     if (actions.preview) { reviewRef.current?.focus({ preventScroll: true }); reviewRef.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }
@@ -54,6 +58,7 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
     if (status?.operation && !["completed", "dismissed"].includes(status.operation.state)) setObservedOperation(status.operation.id);
   }, [status?.operation]);
 
+  const readOnly = useReadOnlySession();
   const fresh = !!status && !statusError;
   const pending = status?.pending;
   const operation = status?.operation;
@@ -87,7 +92,7 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
       <div className="recovery-card-head"><div><p className="eyebrow">A local safety net</p><h3 id="recovery-snapshots-title">Configuration snapshots</h3><p>Quick restore points on this disk. Router configuration only; export a backup to include DNS policy and protect against disk failure.</p></div><button className="button secondary small" type="button" onClick={refresh}>Refresh snapshots</button></div>
       <form className="recovery-snapshot-create" onSubmit={actions.createSnapshot}>
         <label className="field"><span>Snapshot name <small>(optional)</small></span><input name="label" maxLength={80} placeholder="e.g. Before changing the firewall" /></label>
-        <button className="button primary" disabled={disabled || !fresh || !!pending} type="submit">{actions.busy === "snapshot-create" ? "Saving…" : "Create snapshot"}</button>
+        <button className="button primary" disabled={readOnly || disabled || !fresh || !!pending} type="submit">{actions.busy === "snapshot-create" ? "Saving…" : "Create snapshot"}</button>
       </form>
       <div className="recovery-retention"><span>Manual <b>{snapshots?.filter(item => item.kind === "manual").length ?? "—"} / 20</b></span><span>Automatic <b>{snapshots?.filter(item => item.kind === "automatic").length ?? "—"} / 20</b></span><small>Oldest snapshots of each kind are removed first.</small></div>
       {snapshotError && <div className="recovery-alert" role="alert"><div><strong>Snapshot history unavailable</strong><p>{snapshotError}{snapshots ? " · Showing the last loaded list." : " · Retry to load your restore points."}</p></div><button className="button secondary small" onClick={refresh} type="button">Retry snapshots</button></div>}
@@ -96,7 +101,7 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
       {!!snapshots?.length && <ul className="recovery-snapshot-list">{snapshots.map(snapshot => <li key={snapshot.id}>
         <span className={`recovery-kind ${snapshot.kind === "manual" ? "is-manual" : ""}`}>{snapshot.kind === "manual" ? "Manual" : snapshot.kind === "automatic" ? "Automatic" : "Unknown kind"}</span>
         <div className="recovery-snapshot-info"><strong>{snapshot.label || (snapshot.kind === "automatic" ? "Before configuration change" : "Configuration snapshot")}</strong><span>{recoveryDate(snapshot.created_at)} <span aria-hidden="true">·</span> Revision {snapshot.revision}</span><code title={snapshot.checksum}>SHA-256 {snapshot.checksum.slice(0, 16)}…</code></div>
-        <div className="recovery-snapshot-actions"><button className="button secondary small" disabled={disabled || !!snapshotError} type="button" onClick={() => void actions.previewSnapshot(snapshot.id)}>Preview restore</button><button className="button secondary small danger" disabled={disabled || !!snapshotError} type="button" onClick={() => void actions.deleteSnapshot(snapshot)}>Delete</button></div>
+        <div className="recovery-snapshot-actions"><button className="button secondary small" disabled={disabled || !!snapshotError} type="button" onClick={() => void actions.previewSnapshot(snapshot.id)}>Preview restore</button><button className="button secondary small danger" disabled={readOnly || disabled || !!snapshotError} type="button" onClick={() => void actions.deleteSnapshot(snapshot)}>Delete</button></div>
       </li>)}</ul>}
     </article>
     <aside className="recovery-console"><span className="recovery-console-icon" aria-hidden="true">⌘</span><div><strong>Lost access to the dashboard?</strong><p>Use <code>router-recovery</code> on the local console to reset password/TOTP, repair LAN access or perform a factory reset. Console access is required.</p></div></aside>

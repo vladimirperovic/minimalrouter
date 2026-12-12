@@ -263,7 +263,7 @@ fn services_match_go() {
         for (i, flow) in flow_probes().iter().enumerate() {
             let (explanation, error) = match services::explain_firewall_flow(&cfg, flow) {
                 Ok(e) => (e, String::new()),
-                Err((e, err)) => (e, err.to_string()),
+                Err((e, err)) => (*e, err.to_string()),
             };
             let got = ExplainResult {
                 verdict: explanation.verdict,

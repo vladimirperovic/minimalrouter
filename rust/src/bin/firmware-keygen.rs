@@ -59,10 +59,10 @@ fn main() {
     }
     if let Err(err) = write_file(&public_path, format!("{}\n", hex::encode(public_key)).as_bytes(), 0o644) {
         let mut message = err.to_string();
-        if let Err(remove) = std::fs::remove_file(&private_path) {
-            if remove.kind() != std::io::ErrorKind::NotFound {
-                message = format!("{}\nremove incomplete private key: {}", message, remove);
-            }
+        if let Err(remove) = std::fs::remove_file(&private_path)
+            && remove.kind() != std::io::ErrorKind::NotFound
+        {
+            message = format!("{}\nremove incomplete private key: {}", message, remove);
         }
         fatal(message);
     }

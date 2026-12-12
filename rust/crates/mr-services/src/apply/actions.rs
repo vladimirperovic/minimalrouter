@@ -154,6 +154,27 @@ fn call_action_socket(deadline: Instant, request: ServiceActionRequest) -> Resul
     call_service_action_socket(deadline, SERVICE_ACTION_SOCKET_PATH, &request)
 }
 
+/// Each side validates independently against its own committed configuration.
+/// Previously persisted entries must still be removable after an upgrade.
+pub fn validate_pause_ip_for_config(value: &str, cfg: &crate::config::SystemConfig, new_pause: bool) -> Result<String> {
+    let Some(ip) = net::parse_ipv4(value.trim()) else {
+        return Err(action_error(ACTION_INVALID, "device address must be IPv4"));
+    };
+    let Some((_, lan)) = net::parse_cidr(&cfg.lan.cidr).filter(|(_, n)| n.ip.to4().is_some()) else {
+        return Err(action_error(ACTION_UNAVAILABLE, "trusted LAN range is unavailable"));
+    };
+    if !lan.contains(&ip) {
+        return Err(action_error(ACTION_INVALID, "device address is outside the trusted LAN"));
+    }
+    if net::parse_ip(&cfg.lan.ip_address).is_some_and(|gw| ip.equal(&gw)) {
+        return Err(action_error(ACTION_INVALID, "router LAN address cannot be paused"));
+    }
+    if new_pause && (ip.equal(&lan.ip) || ip.equal_opt(lan.ipv4_broadcast().as_ref())) {
+        return Err(action_error(ACTION_INVALID, "device address must be a usable LAN host"));
+    }
+    Ok(ip.to_string())
+}
+
 impl Engine {
     /// Serialises manual service recovery with configuration transactions and
     /// refuses it while the canonical runtime is pending or in recovery.
@@ -168,31 +189,12 @@ impl Engine {
         call_action_socket(deadline, ServiceActionRequest { action: action.into(), ..Default::default() }).map(|_| ())
     }
 
-    /// The caller-side half of device address validation; router-applyd
-    /// validates again from its own last-good configuration.
-    fn validate_device_ip(&self, value: &str) -> Result<String> {
-        let Some(ip) = net::parse_ip(value.trim()).and_then(|ip| ip.to4()) else {
-            return Err(action_error(ACTION_INVALID, "device address must be IPv4"));
-        };
-        let cfg = self.get_current_config();
-        let Some((_, lan)) = net::parse_cidr(cfg.lan.cidr.trim()) else {
-            return Err(action_error(ACTION_UNAVAILABLE, "trusted LAN range is unavailable"));
-        };
-        if !lan.contains(&ip) {
-            return Err(action_error(ACTION_INVALID, "device address is outside the trusted LAN"));
-        }
-        if net::parse_ip(cfg.lan.ip_address.trim()).is_some_and(|gw| ip.equal(&gw)) {
-            return Err(action_error(ACTION_INVALID, "router LAN address cannot be paused"));
-        }
-        Ok(ip.to_string())
-    }
-
     pub fn pause_device_internet(&self, deadline: Instant, ip: &str, seconds: i64) -> Result<Vec<DevicePause>> {
         if seconds != 0 && seconds != 15 * 60 && seconds != 60 * 60 {
             return Err(action_error(ACTION_INVALID, "pause duration must be 15 minutes, 1 hour, or until resumed"));
         }
         let _op = self.operation_lock();
-        let address = self.validate_device_ip(ip)?;
+        let address = validate_pause_ip_for_config(ip, &self.config_snapshot(), true)?;
         if !self.action_allowed() {
             return Err(action_error(ACTION_CONFLICT, "device pause is unavailable while configuration recovery or confirmation is active"));
         }
@@ -201,7 +203,7 @@ impl Engine {
 
     pub fn resume_device_internet(&self, deadline: Instant, ip: &str) -> Result<Vec<DevicePause>> {
         let _op = self.operation_lock();
-        let address = self.validate_device_ip(ip)?;
+        let address = validate_pause_ip_for_config(ip, &self.config_snapshot(), false)?;
         if !self.action_allowed() {
             return Err(action_error(ACTION_CONFLICT, "device resume is unavailable while configuration recovery or confirmation is active"));
         }
@@ -271,35 +273,34 @@ pub fn parse_firewall_counters(raw: &str, boot: &str) -> Result<FirewallCounters
     let mut counters: HashMap<String, u64> = HashMap::new();
     let mut handles: HashMap<String, u64> = HashMap::new();
     for entry in payload.nftables {
-        if let Some(c) = &entry.chain {
-            if c.family == "inet"
-                && c.table == "minimalrouter"
-                && c.hook == c.name
-                && c.kind == "filter"
-                && c.prio == 0
-                && matches!(c.name.as_str(), "input" | "forward" | "output")
-            {
-                result.policies.insert(c.name.clone(), c.policy.clone());
-            }
+        if let Some(c) = &entry.chain
+            && c.family == "inet"
+            && c.table == "minimalrouter"
+            && c.hook == c.name
+            && c.kind == "filter"
+            && c.prio == 0
+            && matches!(c.name.as_str(), "input" | "forward" | "output")
+        {
+            result.policies.insert(c.name.clone(), c.policy.clone());
         }
-        if let Some(t) = &entry.table {
-            if t.family == "inet" && t.name == "minimalrouter" {
-                table_handle = t.handle;
-            }
+        if let Some(t) = &entry.table
+            && t.family == "inet"
+            && t.name == "minimalrouter"
+        {
+            table_handle = t.handle;
         }
         let Some(c) = entry.counter else { continue };
         if c.family != "inet" || c.table != "minimalrouter" {
             continue;
         }
-        if let Some(rest) = c.name.strip_prefix("mr_revision_") {
-            if let Ok(n) = rest.parse::<u64>() {
-                if !rest.starts_with('+') {
-                    if result.loaded_revision.is_some() {
-                        return Err(errorf!("ambiguous revision"));
-                    }
-                    result.loaded_revision = Some(n);
-                }
+        if let Some(rest) = c.name.strip_prefix("mr_revision_")
+            && let Ok(n) = rest.parse::<u64>()
+            && !rest.starts_with('+')
+        {
+            if result.loaded_revision.is_some() {
+                return Err(errorf!("ambiguous revision"));
             }
+            result.loaded_revision = Some(n);
         }
         if RULE_COUNTER_NAME.is_match(&c.name) && result.rule_packets.len() < 1024 {
             result.rule_packets.insert(c.name.clone(), c.packets);

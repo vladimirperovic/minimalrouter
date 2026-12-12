@@ -44,6 +44,33 @@ for(const design of ['noema','studio'])for(const mode of ['light','dark'])for(co
  });
 }
 
+test("editing a target preserves the router's custom monitoring interval", async ({ page }) => {
+  await stub(page);
+  const settings = { enabled: true, targets: ["1.1.1.1", "8.8.8.8"], interval_seconds: 45 };
+  await page.route("**/api/v1/gateway/settings", route => {
+    if (route.request().method() === "PUT") Object.assign(settings, route.request().postDataJSON());
+    return route.fulfill({ json: settings });
+  });
+  await page.goto("/#gateway");
+  await page.locator(".gateway-settings-details > summary").click();
+  await expect(page.getByLabel("Sample interval")).toHaveValue("45");
+  await page.getByLabel("Secondary public IPv4").fill("9.9.9.9");
+  await page.getByRole("button", { name: "Apply monitoring settings" }).click();
+  await expect(page.getByText("Gateway monitoring settings applied.")).toBeVisible();
+  expect(settings.interval_seconds).toBe(45);
+  expect(settings.targets).toEqual(["1.1.1.1", "9.9.9.9"]);
+});
+
+test("unavailable gateway settings cannot be overwritten with defaults", async ({ page }) => {
+  await stub(page);
+  await page.route("**/api/v1/gateway/settings", route => route.fulfill({ status: 503, body: "unavailable" }));
+  await page.goto("/#gateway");
+  await page.locator(".gateway-settings-details > summary").click();
+  await expect(page.getByText(/Could not load the current monitoring settings/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Apply monitoring settings" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Check now", exact: true })).toBeDisabled();
+});
+
 test('invalid diagnostics stays on the page with a useful error',async({page})=>{
  await stub(page);await page.route('**/api/v1/gateway/diagnose',r=>r.fulfill({json:{state:'Committed'}}));
  const errors:string[]=[];page.on('pageerror',e=>errors.push(e.message));await page.goto('/#gateway');

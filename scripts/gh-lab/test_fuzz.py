@@ -54,6 +54,11 @@ class SnapshotTests(unittest.TestCase):
         self.assertFalse(any("snapshots" in p or "transactions" in p for _, p in endpoints))
         self.assertIn(("POST", "/qos/speedtest"), endpoints)
 
+    def test_documenting_operator_actions_does_not_schedule_them(self):
+        for _, path in fuzz.endpoints():
+            self.assertFalse(path.startswith(("/devices/", "/system/actions/", "/firmware/")), path)
+            self.assertNotIn(path, {"/gateway/settings", "/gateway/diagnose", "/wireguard/client/keys"})
+
 
 if __name__ == "__main__":
     unittest.main()

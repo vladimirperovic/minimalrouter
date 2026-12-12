@@ -152,10 +152,12 @@ static RUNTIME_CACHE: Mutex<Option<CachedRuntime>> = Mutex::new(None);
 /// a configuration change never serves counters from the previous device.
 pub(crate) fn runtime_snapshot(wan: &str, lan: &str, data_dir: &str) -> telemetry::RuntimeStatus {
     let mut cache = RUNTIME_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(cached) = cache.as_ref() {
-        if cached.wan == wan && cached.lan == lan && cached.taken_at.elapsed() < RUNTIME_SNAPSHOT_TTL {
-            return cached.value.clone();
-        }
+    if let Some(cached) = cache.as_ref()
+        && cached.wan == wan
+        && cached.lan == lan
+        && cached.taken_at.elapsed() < RUNTIME_SNAPSHOT_TTL
+    {
+        return cached.value.clone();
     }
     let value = telemetry::runtime_snapshot(wan, lan, data_dir);
     *cache = Some(CachedRuntime { value: value.clone(), taken_at: Instant::now(), wan: wan.into(), lan: lan.into() });
@@ -325,7 +327,7 @@ impl Server {
     /// 403 without any login attempt. Loopback is always trusted and an
     /// unparsable source is denied.
     fn trusted_rejection(&self, r: &Request<'_>) -> Option<Response> {
-        if self.engine.get_current_config().is_trusted_client_address(&r.remote_addr) {
+        if self.engine.config_snapshot().is_trusted_client_address(&r.remote_addr) {
             return None;
         }
         if self.admit_pre_auth_log("access.rejected", &audit_actor(&r.remote_addr)) {
@@ -585,7 +587,8 @@ fn confirm_via_candidate_lan(local_addr: &str, candidate_ip: &str) -> bool {
 
 pub(crate) fn management_url(cfg: &SystemConfig) -> String {
     let (scheme, port) = if cfg.system.https_enabled { ("https", cfg.system.https_port.to_string()) } else { ("http", "8080".to_string()) };
-    format!("{}://{}/#network", scheme, net::join_host_port(&cfg.lan.ip_address, &port))
+    let host = if cfg.system.management_access == "wireguard_only" { cfg.wireguard.address.split('/').next().unwrap_or_default() } else { &cfg.lan.ip_address };
+    format!("{}://{}/#network", scheme, net::join_host_port(host, &port))
 }
 
 fn write_login_rejected() -> Response {
@@ -782,10 +785,10 @@ impl Server {
             }
             Err(err) => return Response::json(422, &json!({"error": err.to_string()})),
         };
-        if let Some(store) = self.credential_store() {
-            if store.set_admin_hash(&new_hash).is_err() {
-                return Response::error("Failed to persist password", 500);
-            }
+        if let Some(store) = self.credential_store()
+            && store.set_admin_hash(&new_hash).is_err()
+        {
+            return Response::error("Failed to persist password", 500);
         }
         *self.admin_hash.write().unwrap_or_else(|e| e.into_inner()) = new_hash;
         log::info!("[AUTH] Admin password changed from {}", r.remote_addr);
@@ -903,7 +906,7 @@ impl Server {
         if let Err(err) = config::validate_snapshot_label(&req.label) {
             return Response::error(&err.to_string(), 422);
         }
-        match store.create_manual_snapshot(&self.engine.get_current_config(), &req.label) {
+        match store.create_manual_snapshot(&self.engine.config_snapshot(), &req.label) {
             Ok(snap) => {
                 log::info!("[API] Created snapshot {} (rev {})", snap.id, snap.revision);
                 Response::json(200, &json!({"success": true, "snapshot": snap}))
@@ -937,7 +940,7 @@ impl Server {
             return Response::error("Corrupted snapshot config", 500);
         };
         restored.migrate_legacy_fields();
-        let current = self.engine.get_current_config();
+        let current = self.engine.config_snapshot();
         #[derive(serde::Deserialize, Default)]
         #[serde(default)]
         struct Req {
@@ -1000,7 +1003,7 @@ impl Server {
 
     pub(crate) fn handle_get_system(&self, r: &mut Request<'_>) -> Response {
         log::info!("[API] GET {} from {}", r.path, r.remote_addr);
-        let cfg = self.engine.get_current_config();
+        let cfg = self.engine.config_snapshot();
         let status = self.engine.get_status();
         let runtime = runtime_snapshot(&cfg.wan.interface, cfg.runtime_lan_interface(), &appliance_data_dir());
         let connection = if cfg.wan.enabled && runtime.wan_connected { "Connected" } else { "Disconnected" };
@@ -1032,7 +1035,7 @@ impl Server {
 
     pub(crate) fn handle_get_diagnostics(&self, r: &mut Request<'_>) -> Response {
         log::info!("[API] GET {} from {}", r.path, r.remote_addr);
-        match self.build_recovery_diagnostics(&self.engine.get_current_config()) {
+        match self.build_recovery_diagnostics(&self.engine.config_snapshot()) {
             Ok(data) => {
                 Response::bytes(200, "application/json", data).with_header("Content-Disposition", "attachment; filename=\"minimalrouter-diagnostics.json\"")
             }
@@ -1044,7 +1047,7 @@ impl Server {
 
     pub(crate) fn handle_get_config(&self, r: &mut Request<'_>) -> Response {
         log::info!("[API] GET {} from {}", r.path, r.remote_addr);
-        Response::json(200, &redact_config(&self.engine.get_current_config()))
+        Response::json(200, &redact_config(&self.engine.config_snapshot()))
     }
 
     pub(crate) fn handle_update_config(&self, r: &mut Request<'_>) -> Response {
@@ -1052,7 +1055,7 @@ impl Server {
             Ok(cfg) => cfg,
             Err(err) => return Response::error(&format!("Invalid JSON body: {}", err), 400),
         };
-        let current = self.engine.get_current_config();
+        let current = self.engine.config_snapshot();
         let candidate = restore_redacted_config(&candidate, &current);
         if management_continuity_err(&candidate, &r.remote_addr).is_err() {
             // The route is fixed; logging the request path would let a
@@ -1078,7 +1081,8 @@ impl Server {
 
     pub(crate) fn handle_confirm_transaction(&self, r: &mut Request<'_>) -> Response {
         let id = r.path_value("id");
-        let Some(pending) = self.engine.get_pending_transaction().filter(|p| p.id == id) else {
+        let (current, pending) = self.engine.config_with_pending();
+        let Some(pending) = pending.filter(|p| p.id == id) else {
             return Response::error("Transaction confirmation failed", 409);
         };
         if pending.config.system.management_access == "wireguard_only" {
@@ -1087,7 +1091,7 @@ impl Server {
             if !matches!((peer, network), (Some(ip), Some(n)) if n.contains(&ip)) {
                 return Response::error("WireGuard connectivity must be used to confirm this change", 403);
             }
-        } else if !pending.config.lan.ip_address.is_empty() && pending.config.lan.ip_address != self.engine.get_current_config().lan.ip_address {
+        } else if !pending.config.lan.ip_address.is_empty() && pending.config.lan.ip_address != current.lan.ip_address {
             // The administrator must prove the new management path.
             if !confirm_via_candidate_lan(&r.local_addr, &pending.config.lan.ip_address) {
                 return Response::error("Reach the router at the new LAN address to confirm this change", 403);
@@ -1102,20 +1106,39 @@ impl Server {
         }
     }
 
+    pub(crate) fn handle_rollback_transaction(&self, r: &mut Request<'_>) -> Response {
+        if r.has_body() {
+            return Response::error("Rollback does not accept a request body", 400);
+        }
+        let Some(tx) = self.engine.rollback_transaction(&r.path_value("id")) else {
+            return Response::error("This change is no longer awaiting confirmation", 409);
+        };
+        self.audit_config_request(r, Some(&tx));
+        if tx.current_state != apply::State::RolledBack {
+            return Response::error("Rollback could not be verified. Automatic rollback remains scheduled.", 503);
+        }
+        Response::json(200, &json!({"id": tx.id, "state": tx.current_state}))
+    }
+
     pub(crate) fn handle_get_pending_transaction(&self, _r: &mut Request<'_>) -> Response {
         match self.engine.get_pending_transaction() {
             None => Response::json(200, &json!({"pending": false})),
-            Some(tx) => Response::json(
-                200,
-                &json!({
-                    "pending": true,
-                    "id": tx.id,
-                    "state": tx.current_state,
-                    "confirmation_deadline": tx.confirmation_deadline,
-                    "management_access": tx.config.system.management_access,
-                    "management_url": management_url(&tx.config),
-                }),
-            ),
+            Some(tx) => {
+                let remaining_ms = tx.confirmation_deadline.map(|until| until.sub(&Time::now()).to_std().as_millis());
+                Response::json(
+                    200,
+                    &json!({
+                        "pending": true,
+                        "id": tx.id,
+                        "state": tx.current_state,
+                        "confirmation_deadline": tx.confirmation_deadline,
+                        "remaining_ms": remaining_ms,
+                        "rollback_available": tx.current_state == apply::State::AwaitingConfirmation && remaining_ms.is_some_and(|ms| ms > 0),
+                        "management_access": tx.config.system.management_access,
+                        "management_url": management_url(&tx.config),
+                    }),
+                )
+            }
         }
     }
 
@@ -1145,7 +1168,7 @@ impl Server {
                 _ => return Response::error("DNS protection is unavailable or changing; retry the backup when it settles", 503),
             }
         }
-        match crate::recoverybackup::encrypt(&self.engine.get_current_config(), policy.as_ref(), &req.current_password) {
+        match crate::recoverybackup::encrypt(&self.engine.config_snapshot(), policy.as_ref(), &req.current_password) {
             Ok(encrypted) => Response::bytes(200, "application/vnd.minimalrouter.backup+json", encrypted)
                 .with_header("Content-Disposition", "attachment; filename=\"minimalrouter-backup.mrbak\"")
                 .with_header("Cache-Control", "no-store"),
@@ -1201,7 +1224,7 @@ impl Server {
             packet.extend_from_slice(&mac);
         }
         // The LAN subnet broadcast keeps the packet on the local segment.
-        let broadcast = net::parse_cidr(&self.engine.get_current_config().lan.cidr)
+        let broadcast = net::parse_cidr(&self.engine.config_snapshot().lan.cidr)
             .and_then(|(_, n)| n.ipv4_broadcast())
             .map(|ip| ip.to_string())
             .unwrap_or_else(|| "255.255.255.255".into());
@@ -1243,6 +1266,15 @@ pub(crate) fn snapshot_read_error(err: &crate::goish::errors::Error) -> Response
     }
 }
 
+/// 507 for a configuration mutation under critical storage pressure; routing
+/// itself stays active.
+pub fn write_storage_pressure(status: &crate::storage::Status) -> Response {
+    write_json(
+        507,
+        &json!({"error": "Storage pressure prevents durable configuration changes. Routing remains active; free disk space and retry.", "storage_pressure": status.level}),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1280,6 +1312,7 @@ mod tests {
         let mut cfg = config::default_config();
         cfg.system.management_access = "wireguard_only".into();
         cfg.wireguard.address = "10.6.0.1/24".into();
+        assert_eq!(management_url(&cfg), "https://10.6.0.1:8443/#network");
         cfg.trusted_networks = vec!["192.168.1.0/24".to_string()].into();
         assert_eq!(
             wireguard_management_trust_err(&cfg).unwrap_err(),
@@ -1289,13 +1322,4 @@ mod tests {
         assert!(wireguard_management_trust_err(&cfg).is_ok());
         assert!(confirm_via_candidate_lan("192.168.2.1:443", "192.168.2.1") && !confirm_via_candidate_lan("192.168.1.1:443", "192.168.2.1"));
     }
-}
-
-/// 507 for a configuration mutation under critical storage pressure; routing
-/// itself stays active.
-pub fn write_storage_pressure(status: &crate::storage::Status) -> Response {
-    write_json(
-        507,
-        &json!({"error": "Storage pressure prevents durable configuration changes. Routing remains active; free disk space and retry.", "storage_pressure": status.level}),
-    )
 }

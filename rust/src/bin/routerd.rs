@@ -4,7 +4,6 @@
 
 #![forbid(unsafe_code)]
 
-use std::collections::HashSet;
 use std::net::TcpListener;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -159,10 +158,10 @@ fn configure_accounting(server: &Arc<Server>, engine: &Arc<Engine>, data_dir: &s
         store.clone(),
         Arc::new(accounting::CommandReader),
         Box::new(move || {
-            let cfg = settings_engine.get_current_config();
+            let cfg = settings_engine.config_snapshot();
             // Every apply recreates the counter sets and advances the
             // revision, so the revision is exactly the counter generation.
-            accounting::Settings { enabled: cfg.accounting.enabled, retention_months: cfg.accounting.retention_months, generation: u64::from(cfg.revision) }
+            accounting::Settings { enabled: cfg.accounting.enabled, retention_months: cfg.accounting.retention_months, generation: cfg.revision }
         }),
     );
     workers.spawn(move |stop| collector.run(&stop));
@@ -172,13 +171,13 @@ fn configure_accounting(server: &Arc<Server>, engine: &Arc<Engine>, data_dir: &s
         let client = UnixClient::new("");
         loop {
             let request = ApplyRequest { id: format!("fwstats-{}", Time::now().unix_nano()), op: apply::op::firewall_counters(), ..Default::default() };
-            if let (Ok(response), Some(server)) = (client.apply(Instant::now() + StdDuration::from_secs(10), &request), firewall_server.upgrade()) {
-                if let (true, Some(counters)) = (response.success, response.firewall_counters) {
-                    if let Err(err) = firewall_store.record_firewall(Time::now_utc(), &counters.generation, counters.seen, counters.accepted) {
-                        log::info!("[FIREWALL] Activity storage failed: {}", err);
-                    }
-                    server.publish_firewall_observation(Some(counters));
+            if let (Ok(response), Some(server)) = (client.apply(Instant::now() + StdDuration::from_secs(10), &request), firewall_server.upgrade())
+                && let (true, Some(counters)) = (response.success, response.firewall_counters)
+            {
+                if let Err(err) = firewall_store.record_firewall(Time::now_utc(), &counters.generation, counters.seen, counters.accepted) {
+                    log::info!("[FIREWALL] Activity storage failed: {}", err);
                 }
+                server.publish_firewall_observation(Some(counters));
             }
             if !stop.sleep(StdDuration::from_secs(60)) {
                 return;
@@ -271,19 +270,18 @@ fn certificate_cache_key(active: &SystemConfig, ips: &[net::IP], dns: &[String])
 
 /// Pending LAN/WireGuard addresses and hostnames join the SAN list so the
 /// administrator can confirm a change over the new management path.
-fn pending_sans(engine: &Engine, active: &SystemConfig) -> (Vec<net::IP>, Vec<String>) {
+fn pending_sans(candidate: Option<&SystemConfig>, active: &SystemConfig) -> (Vec<net::IP>, Vec<String>) {
     let (mut ips, mut dns) = (Vec::new(), Vec::new());
-    if let Some(pending) = engine.get_pending_transaction() {
-        let candidate = &pending.config;
+    if let Some(candidate) = candidate {
         if !candidate.lan.ip_address.is_empty() && candidate.lan.ip_address != active.lan.ip_address {
             ips.extend(net::parse_ip(&candidate.lan.ip_address));
         }
-        if candidate.wireguard.enabled {
-            if let Some((ip, _)) = net::parse_cidr(&candidate.wireguard.address) {
-                let active_wg = net::parse_cidr(&active.wireguard.address).map(|(ip, _)| ip);
-                if active_wg.as_ref() != Some(&ip) {
-                    ips.push(ip);
-                }
+        if candidate.wireguard.enabled
+            && let Some((ip, _)) = net::parse_cidr(&candidate.wireguard.address)
+        {
+            let active_wg = net::parse_cidr(&active.wireguard.address).map(|(ip, _)| ip);
+            if active_wg.as_ref() != Some(&ip) {
+                ips.push(ip);
             }
         }
         let name = |c: &SystemConfig| format!("{}.{}", c.system.hostname, c.system.domain).trim().trim_end_matches('.').to_string();
@@ -304,48 +302,45 @@ struct CertCache {
 /// active LAN or WireGuard management address get 404.
 fn management_destination_allowed(engine: &Engine, r: &Request<'_>) -> bool {
     let Some(destination) = net::split_host_port(&r.local_addr).ok().and_then(|(h, _)| net::parse_ip(&h)) else { return false };
-    let (mut allowed, mut hosts): (HashSet<String>, HashSet<String>) = (HashSet::new(), HashSet::new());
-    let mut add = |cfg: &SystemConfig, include_lan: bool| {
-        let hostname = cfg.system.hostname.trim().to_lowercase();
-        let domain = cfg.system.domain.trim().trim_matches('.').to_lowercase();
-        if !hostname.is_empty() {
-            hosts.insert(hostname.clone());
-            if !domain.is_empty() {
-                hosts.insert(format!("{}.{}", hostname, domain));
-            }
+    let host = match net::split_host_port(&r.host) {
+        Ok((host, _)) => host,
+        Err(_) if r.host.contains(':') => return false,
+        Err(_) => r.host.clone(),
+    };
+    let host = host.trim_end_matches('.').to_lowercase();
+    let (current, pending) = engine.config_with_pending();
+    // During a LAN move the host and the destination can independently
+    // match either side. A WireGuard-only candidate immediately excludes LAN.
+    let mut destination_ok = false;
+    let mut host_ok = false;
+    let mut check = |cfg: &SystemConfig, include_lan: bool| {
+        if !host_ok {
+            let name = cfg.system.hostname.trim().to_lowercase();
+            let domain = cfg.system.domain.trim().trim_matches('.').to_lowercase();
+            host_ok = !name.is_empty() && (host == name || (!domain.is_empty() && host == format!("{name}.{domain}")));
         }
-        if include_lan {
-            if let Some(ip) = net::parse_ip(&cfg.lan.ip_address) {
-                allowed.insert(ip.to_string());
-                hosts.insert(ip.to_string());
-            }
+        let mut check_ip = |ip: net::IP| {
+            destination_ok |= destination.equal(&ip);
+            host_ok = host_ok || host == ip.to_string();
+        };
+        if include_lan && let Some(ip) = net::parse_ip(&cfg.lan.ip_address) {
+            check_ip(ip);
         }
-        if cfg.wireguard.enabled {
-            if let Some((ip, _)) = net::parse_cidr(&cfg.wireguard.address) {
-                allowed.insert(ip.to_string());
-                hosts.insert(ip.to_string());
-            }
+        if cfg.wireguard.enabled
+            && let Some((ip, _)) = net::parse_cidr(&cfg.wireguard.address)
+        {
+            check_ip(ip);
         }
     };
-    let current = engine.get_current_config();
-    match engine.get_pending_transaction() {
-        None => add(&current, current.system.management_access != "wireguard_only"),
-        Some(p) if p.config.system.management_access == "wireguard_only" => add(&p.config, false),
+    match pending {
+        None => check(&current, current.system.management_access != "wireguard_only"),
+        Some(p) if p.config.system.management_access == "wireguard_only" => check(&p.config, false),
         Some(p) => {
-            add(&current, true);
-            add(&p.config, true);
+            check(&current, true);
+            check(&p.config, true);
         }
     }
-    allowed.contains(&destination.to_string()) && request_host_allowed(&r.host, &hosts)
-}
-
-fn request_host_allowed(raw: &str, allowed: &HashSet<String>) -> bool {
-    let host = match net::split_host_port(raw) {
-        Ok((host, _)) => host,
-        Err(_) if raw.contains(':') => return false,
-        Err(_) => raw.to_string(),
-    };
-    allowed.contains(&host.trim_end_matches('.').to_lowercase())
+    destination_ok && host_ok
 }
 
 /// POST/PUT/PATCH/DELETE that commit appliance state are refused under
@@ -475,8 +470,7 @@ fn serve_static(root: &str, r: &Request<'_>) -> Response {
     }
     response.headers.set("Content-Type", content_type(&candidate_text));
     if let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) {
-        let modified: chrono::DateTime<chrono::Utc> = modified.into();
-        response.headers.set("Last-Modified", modified.format("%a, %d %b %Y %H:%M:%S GMT").to_string());
+        response.headers.set("Last-Modified", Time::from_wall(modified.into()).http_date());
     }
     match std::fs::File::open(&path) {
         Ok(file) => {
@@ -584,8 +578,8 @@ fn main() {
     let resolver = httpd::CertResolver::from_pem(&cert_pem, &key_pem).unwrap_or_else(|e| fatal(format!("Failed to load TLS key pair: {}", e))).with_refresh(
         Box::new(move || {
             let mut cache = cache.lock().unwrap_or_else(|e| e.into_inner());
-            let active = resolver_engine.get_current_config();
-            let (ips, dns) = pending_sans(&resolver_engine, &active);
+            let (active, pending) = resolver_engine.config_with_pending();
+            let (ips, dns) = pending_sans(pending.as_ref().map(|tx| tx.config.as_ref()), &active);
             let key = certificate_cache_key(&active, &ips, &dns);
             if cache.key == key && cache.validity.is_some_and(|(nb, na)| tlsutil::certificate_time_valid(nb, na, Time::now())) {
                 return None;
@@ -641,6 +635,63 @@ mod tests {
     use super::*;
 
     #[test]
+    fn management_addresses_follow_confirmation_and_rollback() {
+        struct Verified;
+        impl Client for Verified {
+            fn apply(&self, _: Instant, req: &ApplyRequest) -> Result<apply::ApplyResponse> {
+                Ok(apply::ApplyResponse { id: req.id.clone(), success: true, verified: true, ..Default::default() })
+            }
+        }
+        fn allowed(engine: &Engine, destination: &str, host: &str) -> bool {
+            let mut body = std::io::Cursor::new(Vec::new());
+            let mut req = Request::synthetic("GET", "/api/v1/system", &mut body, 0);
+            req.local_addr = format!("{destination}:8443");
+            req.host = host.to_owned();
+            management_destination_allowed(engine, &req)
+        }
+        let mut cfg = config::default_config();
+        let engine = Engine::with_client(cfg.clone(), None, Arc::new(Verified));
+        let old = "192.168.1.1";
+        let new = "192.168.1.2";
+        for host in ["192.168.1.1:443", "MinimalRouter.LAN.", "minimalrouter"] {
+            assert!(allowed(&engine, old, host));
+        }
+        for host in ["", "evil.example", "minimalrouter.lan.example", "bad:host:8443", new] {
+            assert!(!allowed(&engine, old, host));
+        }
+        assert!(!allowed(&engine, new, old));
+
+        cfg.lan.ip_address = new.into();
+        cfg.lan.cidr = format!("{new}/24");
+        cfg.system.hostname = "new-router".into();
+        engine.process_transaction("undo", cfg.clone()).1.unwrap();
+        assert!(allowed(&engine, old, new));
+        assert!(allowed(&engine, new, "minimalrouter.lan"));
+        assert!(allowed(&engine, new, "new-router.lan:8443"));
+        let (active, pending) = engine.config_with_pending();
+        let (ips, names) = pending_sans(Some(&pending.unwrap().config), &active);
+        assert_eq!(ips, [net::parse_ip(new).unwrap()]);
+        assert_eq!(names, ["new-router.lan"]);
+        engine.rollback_transaction("undo").unwrap();
+        assert!(!allowed(&engine, new, old));
+        assert!(!allowed(&engine, old, "new-router.lan"));
+
+        engine.process_transaction("commit", cfg.clone()).1.unwrap();
+        engine.confirm_transaction("commit").1.unwrap();
+        assert!(!allowed(&engine, old, new));
+        assert!(!allowed(&engine, new, "minimalrouter.lan"));
+        assert!(allowed(&engine, new, new));
+
+        cfg.system.management_access = "wireguard_only".into();
+        cfg.wireguard.enabled = true;
+        cfg.wireguard.address = "10.8.0.1/24".into();
+        let vpn = Engine::with_client(cfg, None, Arc::new(Verified));
+        assert!(!allowed(&vpn, new, "new-router.lan"));
+        assert!(!allowed(&vpn, "10.8.0.1", new));
+        assert!(allowed(&vpn, "10.8.0.1", "new-router.lan"));
+    }
+
+    #[test]
     fn index_redirect_cannot_leave_the_origin() {
         let dir = std::env::temp_dir().join(format!("mr-static-redirect-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -664,10 +715,6 @@ mod tests {
         assert!(!mutation_needs_durable_write("POST", "/api/v1/snapshots/abc/preview"));
         assert!(!mutation_needs_durable_write("GET", "/api/v1/config"));
         assert!(accepts_gzip("br, gzip;q=0.5") && !accepts_gzip("gzip;q=0") && accepts_gzip("*") && !accepts_gzip("identity"));
-        let hosts: HashSet<String> = ["192.168.1.1".to_string(), "router.lan".to_string()].into();
-        assert!(
-            request_host_allowed("192.168.1.1:443", &hosts) && request_host_allowed("Router.LAN.", &hosts) && !request_host_allowed("evil.example", &hosts)
-        );
         assert!(HASHED_ASSET.is_match("index-3f9a8b7c.js") && !HASHED_ASSET.is_match("index.js"));
     }
 }

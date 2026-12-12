@@ -1,10 +1,12 @@
 import { useState } from "react";
+import { useReadOnlySession } from "../lib/api";
 import type { RouterConfig } from "../api-types";
 import type { RecoveryActions } from "../lib/useRecoveryActions";
 
 export default function RecoveryToolsPanel({ config, actions }: { config: RouterConfig; actions: RecoveryActions }) {
   const [olderPassword, setOlderPassword] = useState(false);
   const { busy } = actions;
+  const readOnly = useReadOnlySession();
   return <article className="recovery-tools" aria-label="Recovery tools">
       <div className="recovery-workflows">
       <section className="recovery-workflow recovery-transfer">
@@ -14,7 +16,7 @@ export default function RecoveryToolsPanel({ config, actions }: { config: Router
           <label className="field"><span>Current administrator password</span><input autoComplete="current-password" minLength={12} name="current_password" required type="password" /></label>
           <p className="form-note">Save the downloaded .mrbak file somewhere safe. If you change your dashboard password, older files still need the password used when they were created.</p>
           <div className="recovery-contents"><strong>Inside your backup</strong><ul><li>Router configuration</li><li>Network DNS policy, when available</li></ul><p>Lists and activity history are excluded. Restore on v0.2.0 or later.</p></div>
-          <div className="form-actions"><button className="button primary" disabled={busy !== ""} type="submit">{busy === "backup-export" ? "Encrypting…" : "Export encrypted backup"}</button></div>
+          <div className="form-actions"><button className="button primary" disabled={readOnly || busy !== ""} type="submit">{busy === "backup-export" ? "Encrypting…" : "Export encrypted backup"}</button></div>
         </form>
       </section>
 
@@ -28,7 +30,7 @@ export default function RecoveryToolsPanel({ config, actions }: { config: Router
             {olderPassword && <label className="field form-span"><span>Password used to create this backup</span><input autoComplete="off" name="restore_backup_passphrase" required type="password" /></label>}
           </div>
           <p className="form-note">We first check the file and show the settings to restore. Nothing changes until you apply the validated backup.</p>
-          <div className="form-actions"><button className="button secondary" disabled={busy !== ""} type="submit">{busy === "backup-preview" ? "Validating…" : "Validate backup"}</button></div>
+          <div className="form-actions"><button className="button secondary" disabled={readOnly || busy !== ""} type="submit">{busy === "backup-preview" ? "Validating…" : "Validate backup"}</button></div>
         </form>
       </section>
 
@@ -41,7 +43,7 @@ export default function RecoveryToolsPanel({ config, actions }: { config: Router
             <label className="field"><span>Target LAN interface</span><input defaultValue={config.lan.interface} name="target_lan" required /></label>
           </div>
           <p className="form-note">FreeBSD interface names are never trusted. You must map the imported configuration onto explicit Linux WAN/LAN interfaces before previewing it.</p>
-          <div className="form-actions"><button className="button secondary" disabled={busy !== ""} type="submit">{busy === "pfsense-preview" ? "Parsing…" : "Preview pfSense migration"}</button></div>
+          <div className="form-actions"><button className="button secondary" disabled={readOnly || busy !== ""} type="submit">{busy === "pfsense-preview" ? "Parsing…" : "Preview pfSense migration"}</button></div>
         </form>
       </details>
       </div>

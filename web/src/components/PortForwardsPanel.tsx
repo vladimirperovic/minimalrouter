@@ -1,6 +1,7 @@
 import { type FormEvent, useState } from "react";
 import { previewAndApplyConfig, readConfiguration, useConfiguration } from "../lib/configuration";
 import type { PortForwardRule } from "../api-types";
+import { useReadOnlySession } from "../lib/api";
 
 interface Props {
   onError: (message: string) => void;
@@ -21,7 +22,8 @@ const isValidIPv4 = (value: string): boolean => {
   });
 };
 
-export default function PortForwardsPanel({ onError, blocked = false }: Props) {
+export default function PortForwardsPanel({ onError, blocked: unavailable = false }: Props) {
+  const blocked = useReadOnlySession() || unavailable;
   const config = useConfiguration();
   const rules = config?.firewall.port_forwards || [];
   const loaded = config !== null;

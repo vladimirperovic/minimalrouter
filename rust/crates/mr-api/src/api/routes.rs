@@ -51,6 +51,7 @@ impl Server {
             ("PUT /api/v1/config", Server::handle_update_config),
             ("GET /api/v1/transactions/pending", Server::handle_get_pending_transaction),
             ("POST /api/v1/transactions/{id}/confirm", Server::handle_confirm_transaction),
+            ("POST /api/v1/transactions/{id}/rollback", Server::handle_rollback_transaction),
             ("POST /api/v1/network/wol", Server::handle_wake_on_lan),
             ("POST /api/v1/recovery/reconcile", Server::handle_recovery_reconcile),
             ("GET /api/v1/recovery/status", Server::handle_recovery_status),

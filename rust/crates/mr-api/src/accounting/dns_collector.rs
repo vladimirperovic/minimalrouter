@@ -1,3 +1,4 @@
+use std::collections::hash_map::Entry;
 use std::sync::{Mutex, MutexGuard};
 
 use super::*;
@@ -80,7 +81,7 @@ struct Inner {
     pending: DNSFlush,
     recent: Vec<DNSRecentLookup>,
     recent_next: usize,
-    last_prune: Option<Time>,
+    last_prune: Option<(Time, i64)>,
 }
 
 /// Folds drained lookups into daily per-device site counts. The recent list
@@ -165,16 +166,16 @@ impl DNSCollector {
             if settings.enabled {
                 self.collect(stop, Time::now());
                 rounds += 1;
-                if rounds % DNS_FLUSH_EVERY == 0 || self.pending_pairs() >= DNS_MAX_PENDING_PAIRS {
+                if rounds.is_multiple_of(DNS_FLUSH_EVERY) || self.pending_pairs() >= DNS_MAX_PENDING_PAIRS {
                     self.flush(Time::now(), &settings);
                 }
             } else {
                 // Tell the helper every round, so query logging is switched
                 // off even if a previous attempt or routerd itself failed.
-                if let Err(err) = self.source.drain(Instant::now() + DNS_DRAIN_TIMEOUT, false) {
-                    if !stop.is_triggered() {
-                        log::info!("[DNS] could not disable query logging: {}", err);
-                    }
+                if let Err(err) = self.source.drain(Instant::now() + DNS_DRAIN_TIMEOUT, false)
+                    && !stop.is_triggered()
+                {
+                    log::info!("[DNS] could not disable query logging: {}", err);
                 }
                 self.disable();
                 rounds = 0;
@@ -237,10 +238,9 @@ impl DNSCollector {
         let (batch, prune) = {
             let mut inner = self.inner();
             let batch = std::mem::take(&mut inner.pending);
-            let prune = inner.last_prune.is_none_or(|last| now.sub(&last) >= DNS_PRUNE_INTERVAL);
-            if prune {
-                inner.last_prune = Some(now);
-            }
+            let prune = inner
+                .last_prune
+                .is_none_or(|(last, days)| days != settings.retention_days || utc_day(last) != utc_day(now) || now.sub(&last) >= DNS_PRUNE_INTERVAL);
             (batch, prune)
         };
         // Statistics are nonessential: under critical disk pressure the batch
@@ -260,8 +260,11 @@ impl DNSCollector {
             }
         }
         if prune {
-            if let Err(err) = self.store.prune_dns(now, settings.retention_days) {
-                log::info!("[DNS] could not prune DNS activity: {}", err);
+            // Only a committed cleanup starts the next interval. Recover
+            // from a failed or skipped write on the next flush.
+            match self.store.prune_dns(now, settings.retention_days) {
+                Ok(()) => self.inner().last_prune = Some((now, settings.retention_days)),
+                Err(err) => log::info!("[DNS] could not prune DNS activity: {}", err),
             }
         }
     }
@@ -274,6 +277,7 @@ impl DNSCollector {
             inner.status = status;
         }
         inner.write_error.clear();
+        inner.last_prune = None;
         inner.dropped = 0;
         inner.recent.clear();
         inner.recent_next = 0;
@@ -316,7 +320,7 @@ impl DNSCollector {
     /// The newest in-memory lookups, optionally for one device.
     pub fn recent(&self, device: &str, limit: usize) -> Vec<DNSRecentLookup> {
         let mut out: Vec<DNSRecentLookup> = self.inner().recent.iter().filter(|e| device.is_empty() || e.address == device).cloned().collect();
-        out.sort_by(|a, b| b.at.cmp(&a.at));
+        out.sort_by_key(|entry| std::cmp::Reverse(entry.at));
         if limit > 0 {
             out.truncate(limit);
         }
@@ -340,19 +344,20 @@ fn add_locked(inner: &mut Inner, now: Time, drain: &DNSDrain) {
         *inner.pending.hourly.entry(DNSHourlyKey { hour: at.truncate(Duration::HOUR).unix(), address: lookup.client.clone() }).or_default() +=
             lookup.count as u64;
         let key = DNSDailyKey { day, address: lookup.client.clone(), site: site.clone() };
-        let existing = inner.pending.daily.get(&key).copied();
-        if existing.is_none() && inner.pending.daily.len() >= DNS_MAX_PENDING_PAIRS {
-            *inner.pending.unitemized.entry(day).or_default() += lookup.count as u64;
-        } else {
-            let mut count = existing.unwrap_or_default();
-            if existing.is_none() || seen < count.first_seen {
-                count.first_seen = seen;
+        let full = inner.pending.daily.len() >= DNS_MAX_PENDING_PAIRS;
+        match inner.pending.daily.entry(key) {
+            Entry::Occupied(mut entry) => {
+                let count = entry.get_mut();
+                count.first_seen = count.first_seen.min(seen);
+                count.last_seen = count.last_seen.max(seen);
+                count.lookups += u64::from(lookup.count);
             }
-            if seen > count.last_seen {
-                count.last_seen = seen;
+            Entry::Vacant(entry) if !full => {
+                entry.insert(DNSDailyCount { lookups: u64::from(lookup.count), first_seen: seen, last_seen: seen });
             }
-            count.lookups += lookup.count as u64;
-            inner.pending.daily.insert(key, count);
+            Entry::Vacant(_) => {
+                *inner.pending.unitemized.entry(day).or_default() += u64::from(lookup.count);
+            }
         }
         remember(inner, DNSRecentLookup { at, address: lookup.client.clone(), name: lookup.name.clone(), site, count: lookup.count, ..Default::default() });
     }
@@ -372,6 +377,42 @@ fn remember(inner: &mut Inner, entry: DNSRecentLookup) {
 mod tests {
     use super::*;
 
+    struct Never;
+    impl DNSSource for Never {
+        fn drain(&self, _: Instant, enabled: bool) -> Result<DNSDrain> {
+            Ok(DNSDrain { enabled, ..Default::default() })
+        }
+    }
+
+    #[test]
+    fn dns_pruning_retries_after_a_failed_write_and_honors_shorter_retention() {
+        let store = Arc::new(super::super::store::test_store());
+        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(DNSSettings::default), None);
+        let now = Time::date_utc(2026, 4, 2);
+        let yesterday = now.add_date(0, 0, -1);
+        let lookups = vec![DNSLookup { client: "192.0.2.1".into(), name: "www.example.test".into(), count: 1, last_seen: yesterday.unix() }];
+        collector.add(now, &DNSDrain { enabled: true, lookups, ..Default::default() });
+        let rows = || store.lock().query_row("SELECT COUNT(*) FROM dns_daily", [], |r| r.get::<_, i64>(0)).unwrap();
+        collector.flush(now, &DNSSettings { enabled: true, retention_days: 30 });
+        assert_eq!(rows(), 1);
+
+        let today_only = DNSSettings { enabled: true, retention_days: 1 };
+        collector.flush(now.add(Duration::minutes(5)), &today_only);
+        assert_eq!(rows(), 0);
+
+        let tomorrow = now.add_date(0, 0, 1);
+        collector.add(now, &DNSDrain { enabled: true, dropped: 1, ..Default::default() });
+        collector.flush(now.add(Duration::minutes(10)), &today_only);
+        let dropped = || store.lock().query_row("SELECT COUNT(*) FROM dns_unitemized", [], |r| r.get::<_, i64>(0)).unwrap();
+        assert_eq!(dropped(), 1);
+        store.lock().execute_batch("PRAGMA query_only=ON").unwrap();
+        collector.flush(tomorrow, &today_only);
+        store.lock().execute_batch("PRAGMA query_only=OFF").unwrap();
+        assert_eq!(dropped(), 1);
+        collector.flush(tomorrow.add(Duration::minutes(5)), &today_only);
+        assert_eq!(dropped(), 0);
+    }
+
     #[test]
     fn site_grouping_and_dns_round_trip() {
         assert_eq!(site_of("rr3---sn-abc.googlevideo.com"), "googlevideo.com");
@@ -380,12 +421,6 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("mr-acct-{}", std::process::id()));
         let store = Arc::new(Store::open(dir.to_str().unwrap()).unwrap());
-        struct Never;
-        impl DNSSource for Never {
-            fn drain(&self, _: Instant, enabled: bool) -> Result<DNSDrain> {
-                Ok(DNSDrain { enabled, ..Default::default() })
-            }
-        }
         let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(|| DNSSettings { enabled: true, retention_days: 30 }), None);
         let now = Time::now_utc();
         collector.add(

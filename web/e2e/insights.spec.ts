@@ -92,3 +92,51 @@ for(const design of ['noema','studio'])for(const mode of ['light','dark'])for(co
 test('traffic failure clears the old values and chart',async({page})=>{
  await page.clock.install();const state=await fixture(page);await page.goto('/#traffic');await expect(page.getByRole('heading',{name:'4 KB transferred'})).toBeVisible();state.fail();await page.clock.fastForward(31000);await expect(page.locator('.traffic-insights [role="alert"]')).toContainText('unknown');await expect(page.locator('.insights-ranking progress')).toHaveCount(0);await expect(page.getByRole('heading',{name:'4 KB transferred'})).toHaveCount(0);
 });
+
+test.describe("Monthly traffic", () => {
+  test.use({ timezoneId: "America/Los_Angeles", locale: "en-US" });
+
+  test("keeps UTC month labels and stops reading traffic on a hidden tab", async ({ page }) => {
+    await page.clock.install();
+    await fixture(page);
+    let requests = 0;
+    await page.route("**/api/v1/accounting?months=6", route => {
+      requests++;
+      return route.fulfill({ json: {
+        available: true, enabled: true, months: [
+          { month: "2026-01", total_bytes: 2048, devices: [] },
+          { month: "2025-12", total_bytes: 1024, devices: [] },
+        ],
+      } });
+    });
+    await page.goto("/#traffic");
+    await expect(page.getByRole("tab", { name: "January 2026" })).toHaveAttribute("aria-selected", "true");
+    await page.getByRole("tab", { name: "December 2025" }).click();
+    await expect(page.getByRole("heading", { name: "December 2025" })).toBeVisible();
+    const hide = (hidden: boolean) => page.evaluate(value => {
+      Object.defineProperty(document, "hidden", { configurable: true, value });
+      document.dispatchEvent(new Event("visibilitychange"));
+    }, hidden);
+    await hide(true);
+    const before = requests;
+    await page.clock.fastForward(65_000);
+    expect(requests).toBe(before);
+    await hide(false);
+    await expect.poll(() => requests).toBe(before + 1);
+  });
+
+  test("does not fetch monthly totals or insights while accounting is off", async ({ page }) => {
+    await page.clock.install();
+    await fixture(page);
+    await page.route("**/api/v1/config", route => route.fulfill({ json: { ...CONFIG, accounting: { enabled: false, retention_months: 13 } } }));
+    let requests = 0;
+    await page.route("**/api/v1/accounting**", route => {
+      requests++;
+      return route.fulfill({ json: {} });
+    });
+    await page.goto("/#traffic");
+    await expect(page.getByText("Accounting Off", { exact: true })).toBeVisible();
+    await page.clock.fastForward(65_000);
+    expect(requests).toBe(0);
+  });
+});

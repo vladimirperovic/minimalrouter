@@ -41,6 +41,7 @@ export async function readConfiguration(init: RequestInit = {}): Promise<RouterC
   return structuredClone(snapshot!);
 }
 
+export type ApplyConfig = (mutate: (next: RouterConfig) => void, success: string) => Promise<boolean>;
 export type ConfigApplyResult = { cancelled: true } | { cancelled: false; transaction: PendingTransaction; refreshError?: string };
 
 export async function previewAndApplyConfig(candidate: RouterConfig): Promise<ConfigApplyResult> {

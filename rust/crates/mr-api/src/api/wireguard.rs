@@ -51,16 +51,23 @@ fn u32_ipv4(value: u32) -> String {
     std::net::Ipv4Addr::from(value).to_string()
 }
 
-/// The first free usable address after the server, wrapping once. Disabled
-/// peers keep their addresses so re-enabling cannot duplicate a route.
-fn next_free_wireguard_ip(server_ip: &net::IP, subnet: &str, peers: &[WireGuardPeer]) -> std::result::Result<String, String> {
-    let used: std::collections::HashSet<u32> = peers
+/// Disabled peers keep their addresses so re-enabling cannot duplicate a route.
+fn reserved_peer_ips(peers: &[WireGuardPeer]) -> impl Iterator<Item = u32> + '_ {
+    peers
         .iter()
         .flat_map(|p| p.allowed_ips.iter())
         .filter_map(|allowed| net::parse_cidr(allowed.trim()))
-        .filter(|(ip, n)| n.mask.size() == (32, 32) && ip.to4().is_some())
+        .filter(|(_, n)| n.mask.size() == (32, 32))
         .filter_map(|(ip, _)| ipv4_u32(&ip))
-        .collect();
+}
+
+fn usable_peer_ip(value: &str, server: &net::IP, subnet: &net::IPNet) -> Option<net::IP> {
+    net::parse_ipv4(value).filter(|ip| subnet.contains(ip) && !ip.equal(server) && !ip.equal(&subnet.ip) && !ip.equal_opt(subnet.ipv4_broadcast().as_ref()))
+}
+
+/// The first free usable address after the server, wrapping once.
+fn next_free_wireguard_ip(server_ip: &net::IP, subnet: &str, peers: &[WireGuardPeer]) -> std::result::Result<String, String> {
+    let used: std::collections::HashSet<u32> = reserved_peer_ips(peers).collect();
     let (_, network) = net::parse_cidr(subnet).ok_or_else(|| format!("invalid WireGuard subnet {}", subnet))?;
     let (Some(net_value), Some(server_value)) = (ipv4_u32(&network.ip), ipv4_u32(server_ip)) else {
         return Err("WireGuard subnet is not a valid IPv4 network for the server address".into());
@@ -75,15 +82,15 @@ fn next_free_wireguard_ip(server_ip: &net::IP, subnet: &str, peers: &[WireGuardP
     let broadcast = net_value | ((1u64 << (32 - ones)) - 1) as u32;
     let (first, last) = (net_value + 1, broadcast - 1);
     let find = |start: u32, end: u32| (start..=end).find(|c| *c != server_value && !used.contains(c));
-    if server_value < last {
-        if let Some(found) = find(server_value + 1, last) {
-            return Ok(u32_ipv4(found));
-        }
+    if server_value < last
+        && let Some(found) = find(server_value + 1, last)
+    {
+        return Ok(u32_ipv4(found));
     }
-    if server_value > first {
-        if let Some(found) = find(first, server_value - 1) {
-            return Ok(u32_ipv4(found));
-        }
+    if server_value > first
+        && let Some(found) = find(first, server_value - 1)
+    {
+        return Ok(u32_ipv4(found));
     }
     Err(format!("no free address available in WireGuard subnet {}", subnet))
 }
@@ -165,13 +172,12 @@ impl Server {
             Ok(endpoint) => endpoint,
             Err(err) => return Response::error(&err, 422),
         };
-        let client_ip =
-            net::parse_ip(&req.client_ip_address).filter(|ip| ip.to4().is_some() && network.contains(ip) && *ip != server_ip && ip.to4() != server_ip.to4());
-        let Some(client_ip) = client_ip else {
+        let Some(client_ip) = usable_peer_ip(&req.client_ip_address, &server_ip, &network) else {
             return Response::error("client_ip_address must be a unique IPv4 address inside the WireGuard subnet", 422);
         };
         let client_cidr = format!("{}/32", client_ip);
-        if candidate.wireguard.peers.iter().any(|p| p.allowed_ips.iter().any(|a| *a == client_cidr)) {
+        let requested = ipv4_u32(&client_ip);
+        if reserved_peer_ips(&candidate.wireguard.peers).any(|used| Some(used) == requested) {
             return Response::error("client_ip_address is already reserved by another WireGuard peer", 409);
         }
         let Ok((client_private, client_public)) = services::generate_wireguard_keypair() else {
@@ -298,7 +304,7 @@ impl Server {
     /// The exact client IP and endpoint the next peer will receive, so the
     /// frontend never duplicates allocation logic.
     pub(crate) fn handle_wireguard_provisioning_preview(&self, _r: &mut Request<'_>) -> Response {
-        let candidate = self.engine.get_current_config();
+        let candidate = self.engine.config_snapshot();
         let domain = candidate.cloudflare.domain.trim();
         let endpoint = if domain.is_empty() { String::new() } else { net::join_host_port(domain, &candidate.wireguard.listen_port.to_string()) };
         let mut preview = json!({
@@ -327,6 +333,19 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explicit_peer_addresses_obey_the_same_host_range_as_auto_assignment() {
+        let (server, network) = net::parse_cidr("10.6.0.1/23").unwrap();
+        for invalid in ["10.6.0.0", "10.6.0.1", "10.6.1.255", "10.6.2.1"] {
+            assert!(usable_peer_ip(invalid, &server, &network).is_none());
+        }
+        for valid in ["10.6.0.255", "10.6.1.0"] {
+            assert_eq!(usable_peer_ip(valid, &server, &network).unwrap().to_string(), valid);
+        }
+        let peer = WireGuardPeer { enabled: false, allowed_ips: vec!["10.6.0.2/032".into()].into(), ..Default::default() };
+        assert_eq!(next_free_wireguard_ip(&server, "10.6.0.1/23", &[peer]).unwrap(), "10.6.0.3");
+    }
 
     #[test]
     fn allocation_skips_server_and_reserved_addresses() {

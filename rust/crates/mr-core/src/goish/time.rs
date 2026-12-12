@@ -1,7 +1,9 @@
 //! `time` package compatibility: RFC3339Nano JSON encoding of `time.Time`,
 //! `time.ParseDuration`, `Duration.String` and the `15:04` clock layout.
 
-use chrono::{DateTime, FixedOffset, Local, NaiveDate, SecondsFormat, TimeZone, Utc};
+use ::time::format_description::{parse_strftime_borrowed, well_known::Rfc3339};
+use ::time::macros::{datetime, format_description};
+use ::time::{Date, Month, OffsetDateTime, PlainDateTime, SignedDuration, UtcOffset};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use std::time::{Duration as StdDuration, Instant};
@@ -15,7 +17,7 @@ use std::time::{Duration as StdDuration, Instant};
 /// way of making a `Time` (parsing, `from_unix`, `utc`, `truncate`) drops the
 /// reading, and equality, ordering and hashing look at the wall clock only.
 #[derive(Clone, Copy)]
-pub struct Time(pub DateTime<FixedOffset>, Option<Instant>);
+pub struct Time(pub OffsetDateTime, Option<Instant>);
 
 impl PartialEq for Time {
     fn eq(&self, other: &Time) -> bool {
@@ -58,29 +60,26 @@ impl fmt::Debug for Time {
     }
 }
 
-fn zero_instant() -> DateTime<FixedOffset> {
-    let naive = NaiveDate::from_ymd_opt(1, 1, 1).unwrap().and_hms_opt(0, 0, 0).unwrap();
-    Utc.from_utc_datetime(&naive).fixed_offset()
-}
+const ZERO_INSTANT: OffsetDateTime = datetime!(0001-01-01 00:00 UTC);
 
 impl Default for Time {
     fn default() -> Self {
-        Time::from_wall(zero_instant())
+        Time::from_wall(ZERO_INSTANT)
     }
 }
 
 impl Time {
     /// A value without a monotonic reading.
-    pub fn from_wall(wall: DateTime<FixedOffset>) -> Time {
+    pub fn from_wall(wall: OffsetDateTime) -> Time {
         Time(wall, None)
     }
 
     pub fn now() -> Time {
-        Time(Local::now().fixed_offset(), Some(Instant::now()))
+        Time(OffsetDateTime::now_local().unwrap_or_else(|_| OffsetDateTime::now_utc()), Some(Instant::now()))
     }
 
     pub fn now_utc() -> Time {
-        Time::from_wall(Utc::now().fixed_offset())
+        Time::from_wall(OffsetDateTime::now_utc())
     }
 
     pub fn zero() -> Time {
@@ -88,38 +87,36 @@ impl Time {
     }
 
     pub fn is_zero(&self) -> bool {
-        self.0.timestamp() == zero_instant().timestamp() && self.0.timestamp_subsec_nanos() == 0
+        self.0 == ZERO_INSTANT
     }
 
     pub fn utc(&self) -> Time {
-        Time::from_wall(self.0.with_timezone(&Utc).fixed_offset())
+        Time::from_wall(self.0.to_offset(UtcOffset::UTC))
     }
 
     pub fn unix(&self) -> i64 {
-        self.0.timestamp()
+        self.0.unix_timestamp()
     }
 
     pub fn unix_nano(&self) -> i64 {
-        self.0.timestamp_nanos_opt().unwrap_or(i64::MIN)
+        self.0.unix_timestamp_nanos().try_into().unwrap_or(i64::MIN)
     }
 
     pub fn from_unix(secs: i64, nanos: u32) -> Time {
-        Time::from_wall(Utc.timestamp_opt(secs, nanos).single().unwrap_or_else(|| Utc.timestamp_opt(0, 0).unwrap()).fixed_offset())
+        let wall = OffsetDateTime::from_unix_timestamp(secs).and_then(|t| t.replace_nanosecond(nanos));
+        Time::from_wall(wall.unwrap_or(OffsetDateTime::UNIX_EPOCH))
     }
 
     /// Go `time.Date` in UTC, normalizing month and day overflow.
     pub fn date_utc(year: i64, month: i64, day: i64) -> Time {
-        let naive = normalized_date(year, month, day).and_hms_opt(0, 0, 0).unwrap();
-        Time::from_wall(Utc.from_utc_datetime(&naive).fixed_offset())
+        Time::from_wall(normalized_date(year, month, day).midnight().assume_utc())
     }
 
     /// Go `Time.AddDate`: calendar arithmetic with overflow normalization
     /// (March 31 minus one month is March 3 in a non-leap year).
     pub fn add_date(&self, years: i64, months: i64, days: i64) -> Time {
-        use chrono::Datelike;
-        let local = self.0.naive_local();
-        let date = normalized_date(local.year() as i64 + years, local.month() as i64 + months, local.day() as i64 + days);
-        Time::from_wall(self.0.offset().from_local_datetime(&date.and_time(local.time())).unwrap())
+        let date = normalized_date(self.year() + years, self.month() + months, self.day() + days);
+        Time::from_wall(self.0.replace_date(date))
     }
 
     /// Go `Time.Truncate`: rounds down relative to the zero time, so minute,
@@ -129,43 +126,50 @@ impl Time {
             return Time::from_wall(self.0);
         }
         const UNIX_TO_ZERO: i128 = 62_135_596_800 * 1_000_000_000;
-        let abs = self.0.timestamp() as i128 * 1_000_000_000 + self.0.timestamp_subsec_nanos() as i128 + UNIX_TO_ZERO;
+        let abs = self.0.unix_timestamp_nanos() + UNIX_TO_ZERO;
         let truncated = abs - abs.rem_euclid(d.0 as i128) - UNIX_TO_ZERO;
-        let secs = truncated.div_euclid(1_000_000_000) as i64;
-        let nanos = truncated.rem_euclid(1_000_000_000) as u32;
-        Time::from_wall(Utc.timestamp_opt(secs, nanos).unwrap().with_timezone(self.0.offset()))
+        let wall = OffsetDateTime::from_unix_timestamp_nanos(truncated).ok().and_then(|t| t.checked_to_offset(self.0.offset()));
+        Time::from_wall(wall.unwrap_or(self.0))
     }
 
     /// strftime formatting in the value's own offset.
     pub fn format(&self, layout: &str) -> String {
-        self.0.format(layout).to_string()
+        match layout {
+            "%Y-%m" => self.0.format(format_description!("[year]-[month]")),
+            "%Y-%m-%d" => self.0.format(format_description!("[year]-[month]-[day]")),
+            "%Y/%m/%d %H:%M:%S" => self.0.format(format_description!("[year]/[month]/[day] [hour]:[minute]:[second]")),
+            _ => self.0.format(&parse_strftime_borrowed(layout).expect("valid strftime layout")),
+        }
+        .expect("complete date and time")
+    }
+
+    /// HTTP dates always use GMT, including local file modification times.
+    pub fn http_date(&self) -> String {
+        self.utc().0.format(format_description!("[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT")).unwrap()
     }
 
     pub fn year(&self) -> i64 {
-        use chrono::Datelike;
         self.0.year() as i64
     }
 
     pub fn month(&self) -> i64 {
-        use chrono::Datelike;
         self.0.month() as i64
     }
 
     pub fn day(&self) -> i64 {
-        use chrono::Datelike;
         self.0.day() as i64
     }
 
     pub fn add(&self, d: Duration) -> Time {
-        Time(self.0 + chrono::Duration::nanoseconds(d.0), self.1.and_then(|reading| mono_shift(reading, d.0)))
+        Time(self.0.saturating_add(SignedDuration::nanoseconds(d.0)), self.1.and_then(|reading| mono_shift(reading, d.0)))
     }
 
     pub fn sub(&self, other: &Time) -> Duration {
         if let (Some(a), Some(b)) = (self.1, other.1) {
             return mono_delta(a, b);
         }
-        let delta = self.0.signed_duration_since(other.0);
-        Duration(delta.num_nanoseconds().unwrap_or(if delta > chrono::Duration::zero() { i64::MAX } else { i64::MIN }))
+        let nanos = (self.0 - other.0).whole_nanoseconds();
+        Duration(nanos.clamp(i64::MIN as i128, i64::MAX as i128) as i64)
     }
 
     pub fn before(&self, other: &Time) -> bool {
@@ -184,28 +188,37 @@ impl Time {
 
     /// Go `time.RFC3339Nano` formatting.
     pub fn rfc3339_nano(&self) -> String {
-        let text = self.0.to_rfc3339_opts(SecondsFormat::Nanos, true);
-        trim_fraction(&text)
+        self.0.format(&Rfc3339).unwrap_or_else(|_| {
+            // Historical timestamps can have a negative year or an offset
+            // with seconds. Keep Go's minute precision for such offsets.
+            let mut text = self.local_string().replacen(' ', "T", 1);
+            if self.0.offset().is_utc() {
+                text.push('Z');
+            } else {
+                text.push_str(&self.0.format(format_description!("[offset_hour sign:mandatory]:[offset_minute]")).unwrap());
+            }
+            text
+        })
     }
 
     /// Go `time.RFC3339` formatting (whole seconds).
     pub fn rfc3339(&self) -> String {
-        self.0.to_rfc3339_opts(SecondsFormat::Secs, true)
+        Time::from_wall(self.0.replace_nanosecond(0).unwrap()).rfc3339_nano()
     }
 
     pub fn parse_rfc3339(value: &str) -> Option<Time> {
-        DateTime::parse_from_rfc3339(value).ok().map(Time::from_wall)
+        let wall = OffsetDateTime::parse(value, &Rfc3339).ok()?;
+        wall.checked_to_offset(UtcOffset::UTC)?;
+        Some(Time::from_wall(wall))
     }
-}
 
-/// Removes trailing zeros (and an empty fraction) the way `.999999999` does.
-fn trim_fraction(text: &str) -> String {
-    let Some(dot) = text.find('.') else {
-        return text.to_string();
-    };
-    let zone_start = text[dot..].find(['Z', '+', '-']).map(|i| dot + i).unwrap_or(text.len());
-    let fraction = text[dot + 1..zone_start].trim_end_matches('0');
-    if fraction.is_empty() { format!("{}{}", &text[..dot], &text[zone_start..]) } else { format!("{}.{}{}", &text[..dot], fraction, &text[zone_start..]) }
+    fn local_string(&self) -> String {
+        if self.0.nanosecond() == 0 {
+            self.0.format(format_description!("[year]-[month]-[day] [hour]:[minute]:[second]")).unwrap()
+        } else {
+            self.0.format(format_description!("[year]-[month]-[day] [hour]:[minute]:[second].[subsecond]")).unwrap()
+        }
+    }
 }
 
 impl Serialize for Time {
@@ -541,6 +554,21 @@ mod tests {
         assert_eq!(t.rfc3339_nano(), "2026-10-26T12:00:00.12+02:00");
         assert!(Time::default().is_zero());
     }
+
+    #[test]
+    fn calendar_arithmetic_preserves_offsets_and_normalizes_day_overflow() {
+        let local = Time::parse_rfc3339("2026-03-31T00:14:15.123456789+05:45").unwrap();
+        assert_eq!(local.add_date(0, -1, 0).rfc3339_nano(), "2026-03-03T00:14:15.123456789+05:45");
+        assert_eq!(local.utc().rfc3339(), "2026-03-30T18:29:15Z");
+        assert_eq!(local.truncate(Duration::HOUR).rfc3339(), "2026-03-30T23:45:00+05:45");
+        assert_eq!(local, local.utc());
+        assert_eq!(local.format("%Y%m%dT%H%M%SZ"), "20260331T001415Z");
+        assert_eq!(local.format("%Y/%m/%d %H:%M:%S"), "2026/03/31 00:14:15");
+        assert_eq!(local.http_date(), "Mon, 30 Mar 2026 18:29:15 GMT");
+        assert_eq!(Time::from_unix(-1, 999_999_999).unix_nano(), -1);
+        assert_eq!(Time::date_utc(-1, 1, 1).rfc3339(), "-0001-01-01T00:00:00Z");
+        assert!(Time::parse_rfc3339("9999-12-31T23:59:59-01:00").is_none());
+    }
 }
 
 impl Time {
@@ -548,10 +576,8 @@ impl Time {
     /// pure-Go SQLite driver persists `time.Time` arguments:
     /// `2006-01-02 15:04:05.999999999 -0700 MST`.
     pub fn go_string(&self) -> String {
-        let offset = self.0.offset().local_minus_utc();
-        let base = self.0.format("%Y-%m-%d %H:%M:%S%.9f").to_string();
-        let base = trim_fraction(&format!("{}Z", base));
-        let base = base.trim_end_matches('Z');
+        let offset = self.0.offset().whole_seconds();
+        let base = self.local_string();
         let sign = if offset < 0 { '-' } else { '+' };
         let abs = offset.abs();
         let numeric = format!("{}{:02}{:02}", sign, abs / 3600, (abs % 3600) / 60);
@@ -568,35 +594,46 @@ impl Time {
         }
         .trim();
         // "2006-01-02 15:04:05.999999999 -0700 MST"
-        let parts: Vec<&str> = text.split(' ').collect();
-        if parts.len() == 4 {
-            let candidate = format!("{} {} {}", parts[0], parts[1], parts[2]);
-            if let Ok(t) = DateTime::parse_from_str(&candidate, "%Y-%m-%d %H:%M:%S%.f %z") {
+        if let Some((candidate, _)) = text.rsplit_once(' ') {
+            let layout =
+                format_description!("[year]-[month]-[day] [hour]:[minute]:[second][optional [.[subsecond]]] [offset_hour sign:mandatory][offset_minute]");
+            if let Ok(t) = OffsetDateTime::parse(candidate, layout) {
+                t.checked_to_offset(UtcOffset::UTC)?;
                 return Some(Time::from_wall(t));
             }
         }
-        let trimmed = value.strip_suffix('Z').unwrap_or(value);
-        for layout in ["%Y-%m-%d %H:%M:%S%.f%:z", "%Y-%m-%dT%H:%M:%S%.f%:z"] {
-            if let Ok(t) = DateTime::parse_from_str(trimmed, layout) {
-                return Some(Time::from_wall(t));
-            }
+        if let Some(t) = Time::parse_rfc3339(text) {
+            return Some(t);
         }
-        for layout in ["%Y-%m-%d %H:%M:%S%.f", "%Y-%m-%dT%H:%M:%S%.f", "%Y-%m-%d %H:%M", "%Y-%m-%dT%H:%M"] {
-            if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, layout) {
-                return Some(Time::from_wall(Utc.from_utc_datetime(&naive).fixed_offset()));
-            }
+        let trimmed = text.strip_suffix('Z').unwrap_or(text);
+        let layout = format_description!("[year]-[month]-[day][first [ ][T]][hour]:[minute][optional [:[second][optional [.[subsecond]]]]]");
+        if let Ok(local) = PlainDateTime::parse(trimmed, layout) {
+            return Some(Time::from_wall(local.assume_utc()));
         }
-        if let Ok(date) = NaiveDate::parse_from_str(trimmed, "%Y-%m-%d") {
-            return Some(Time::from_wall(Utc.from_utc_datetime(&date.and_hms_opt(0, 0, 0)?).fixed_offset()));
-        }
-        // RFC3339 strings written explicitly by the store.
-        Time::parse_rfc3339(value)
+        let date = Date::parse(trimmed, format_description!("[year]-[month]-[day]")).ok()?;
+        Some(Time::from_wall(date.midnight().assume_utc()))
     }
 }
 
 #[cfg(test)]
 mod monotonic_time_tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_workers_use_the_configured_local_offset() {
+        // Set TZ before the child starts. Changing the environment of a
+        // multithreaded process would interfere with other tests.
+        const ZONE: &str = "UTC-05:45";
+        if std::env::var("TZ").as_deref() == Ok(ZONE) {
+            let offset = std::thread::spawn(|| Time::now().0.offset()).join().unwrap();
+            assert_eq!(offset.whole_minutes(), 345);
+            return;
+        }
+        let result =
+            std::process::Command::new(std::env::current_exe().unwrap()).env("TZ", ZONE).arg("linux_workers_use_the_configured_local_offset").status().unwrap();
+        assert!(result.success());
+    }
 
     /// The lab found a login lockout that outlived a clock step: a window
     /// opened while the wall clock was two hours ahead stayed "in the future"
@@ -606,12 +643,12 @@ mod monotonic_time_tests {
     fn intervals_ignore_a_wall_clock_step() {
         let opened = Time::now();
         let mut later = Time::now();
-        later.0 -= chrono::Duration::hours(2);
+        later.0 -= SignedDuration::hours(2);
         assert!(later.sub(&opened) > Duration::hours(-1), "elapsed time went negative with the wall clock");
         assert!(!later.before(&opened));
 
         let mut ahead = Time::now();
-        ahead.0 += chrono::Duration::hours(2);
+        ahead.0 += SignedDuration::hours(2);
         assert!(ahead.sub(&opened) < Duration::minutes(1), "a forward clock step must not look like elapsed time");
         assert!(!ahead.after(&opened.add(Duration::minutes(1))));
     }
@@ -651,6 +688,24 @@ mod sqlite_time_tests {
     use super::*;
 
     #[test]
+    fn reads_legacy_offsets_fractional_seconds_and_utc_dates() {
+        for (stored, expected) in [
+            ("2024-02-29 12:34:56.000000001 -0330 NST m=+0.1", "2024-02-29T12:34:56.000000001-03:30"),
+            ("2024-02-29 12:34:56.789+01:30", "2024-02-29T12:34:56.789+01:30"),
+            ("2024-02-29T12:34:56.780", "2024-02-29T12:34:56.78Z"),
+            ("2024-02-29 12:34", "2024-02-29T12:34:00Z"),
+            ("2024-02-29T12:34Z", "2024-02-29T12:34:00Z"),
+            ("2024-02-29", "2024-02-29T00:00:00Z"),
+        ] {
+            let parsed = Time::parse_sqlite(stored).unwrap_or_else(|| panic!("invalid date {stored}"));
+            assert_eq!(parsed.rfc3339_nano(), expected);
+            assert_eq!(Time::parse_sqlite(&parsed.go_string()), Some(parsed));
+        }
+        assert!(Time::parse_sqlite("2025-02-29").is_none());
+        assert!(Time::parse_sqlite("2024-02-29T25:00Z").is_none());
+    }
+
+    #[test]
     fn go_string_round_trips_through_sqlite_parser() {
         let t = Time::parse_rfc3339("2026-10-26T12:34:56.120Z").unwrap();
         assert_eq!(t.go_string(), "2026-10-26 12:34:56.12 +0000 UTC");
@@ -661,8 +716,10 @@ mod sqlite_time_tests {
     }
 }
 
-fn normalized_date(year: i64, month: i64, day: i64) -> NaiveDate {
+fn normalized_date(year: i64, month: i64, day: i64) -> Date {
     let total = year * 12 + (month - 1);
-    let first = NaiveDate::from_ymd_opt(total.div_euclid(12) as i32, (total.rem_euclid(12) + 1) as u32, 1).unwrap_or_default();
-    first + chrono::Duration::days(day - 1)
+    let month = Month::try_from((total.rem_euclid(12) + 1) as u8).unwrap();
+    let year = i32::try_from(total.div_euclid(12)).unwrap_or_default();
+    let first = Date::from_calendar_date(year, month, 1).unwrap_or(OffsetDateTime::UNIX_EPOCH.date());
+    first.saturating_add(SignedDuration::days(day - 1))
 }

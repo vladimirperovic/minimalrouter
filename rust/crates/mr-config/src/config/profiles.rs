@@ -44,10 +44,10 @@ impl SystemConfig {
                 if ip.is_none() || lan_network.is_some_and(|n| !n.contains_opt(ip.as_ref())) {
                     errs.add(format!("{base}.ip_addresses[{j}]"), "must be a valid address in the LAN subnet");
                 }
-                if let Some(owner) = seen_ips.get(raw_ip.as_str()) {
-                    if *owner != profile.id {
-                        errs.add(format!("{base}.ip_addresses[{j}]"), "is already controlled by another profile");
-                    }
+                if let Some(owner) = seen_ips.get(raw_ip.as_str())
+                    && *owner != profile.id
+                {
+                    errs.add(format!("{base}.ip_addresses[{j}]"), "is already controlled by another profile");
                 }
                 seen_ips.insert(raw_ip.as_str(), profile.id.as_str());
             }

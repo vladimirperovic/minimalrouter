@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { apiFetch } from "../lib/api";
+import { useVisiblePolling } from "../lib/useVisiblePolling";
 import "./BootActivityPanel.css";
 
 type Boot = {
@@ -39,25 +40,22 @@ export default function BootActivityPanel({ pppoeEnabled, wireGuardEnabled }: Pr
   const [boot, setBoot] = useState<Boot | null>(null);
   const [unavailable, setUnavailable] = useState(false);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (signal: AbortSignal) => {
     try {
-      const response = await apiFetch("/api/v1/startup/boots");
+      const response = await apiFetch("/api/v1/startup/boots", { signal });
       if (!response.ok) throw new Error(`startup timeline unavailable (${response.status})`);
       const body = await response.json() as { boots?: Boot[] };
-      setBoot(Array.isArray(body.boots) && body.boots.length > 0 ? body.boots[0] : null);
+      if (signal.aborted) return;
+      const latest = Array.isArray(body.boots) ? body.boots[0] ?? null : null;
+      setBoot(latest);
       setUnavailable(false);
+      if (latest) return latest.completed ? 0 : 3000;
     } catch {
-      setUnavailable(true);
+      if (!signal.aborted) setUnavailable(true);
     }
   }, []);
 
-  useEffect(() => { void load(); }, [load]);
-
-  useEffect(() => {
-    if (!boot || boot.completed) return;
-    const timer = window.setInterval(() => void load(), 3000);
-    return () => window.clearInterval(timer);
-  }, [boot, load]);
+  useVisiblePolling(load, 30_000);
 
   const rows = useMemo<ActivityRow[]>(() => {
     if (!boot) return [];

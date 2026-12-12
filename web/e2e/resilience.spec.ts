@@ -60,7 +60,20 @@ async function stub(page: Page, degraded: string | null) {
   }
 }
 
-const SECTIONS = ["overview", "gateway", "network", "firewall", "security", "dns-filter", "qos", "wireguard", "cloudflare", "wifi", "traffic", "squid", "recovery", "logs"];
+const SECTIONS = ["overview", "gateway", "network", "firewall", "security", "dns-filter", "qos", "wireguard", "cloudflare", "wifi", "traffic", "dns-activity", "squid", "recovery", "logs"];
+
+test("WireGuard still shows the peer list when the public key or outbound client section is missing", async ({ page }) => {
+  await stub(page, null);
+  const peer = { id: "legacy", name: "Legacy device", enabled: false, allowed_ips: ["10.8.0.4/32"] };
+  await page.route("**/api/v1/config", route => route.fulfill({
+    json: { ...CONFIG, wg_client: undefined, wireguard: { ...CONFIG.wireguard, peers: [peer] } },
+  }));
+  await page.goto("/#wireguard");
+  await expect(page.getByText("Public key unavailable")).toBeVisible();
+  await expect(page.getByText(/Outbound client settings are unavailable/)).toBeVisible();
+  await page.getByRole("button", { name: "More info" }).click();
+  await expect(page.getByRole("dialog")).toContainText("Legacy device");
+});
 
 for (const [glob] of ENDPOINTS) {
   test(`a 200 with an empty body from ${glob}`, async ({ page }) => {

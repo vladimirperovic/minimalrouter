@@ -15,7 +15,7 @@ use crate::goish::time::Duration;
 
 /// Distinct device/site pairs stored per UTC day; new pairs beyond it are
 /// counted as unitemized.
-const MAX_DNS_DAILY_ROWS: i64 = 20000;
+pub(super) const MAX_DNS_DAILY_ROWS: i64 = 20000;
 /// The whole daily table; the oldest days go first.
 const MAX_DNS_TOTAL_ROWS: i64 = 1_000_000;
 
@@ -187,48 +187,52 @@ impl Store {
         if flush.is_empty() {
             return Ok(());
         }
+        // Sort once, outside the shared database lock. Ties at the daily
+        // limit are deterministic even if the hash map iterates differently.
+        let mut daily: Vec<_> = flush.daily.iter().collect();
+        daily.sort_unstable_by(|(a, left), (b, right)| {
+            right.lookups.cmp(&left.lookups).then_with(|| a.address.cmp(&b.address)).then_with(|| a.site.cmp(&b.site)).then_with(|| a.day.cmp(&b.day))
+        });
+        let mut unitemized = flush.unitemized.clone();
         let mut conn = self.lock();
         let txn = conn.transaction()?;
-        let mut rows_per_day: HashMap<i64, i64> = HashMap::new();
-        let mut unitemized = flush.unitemized.clone();
-        let mut keys: Vec<&DNSDailyKey> = flush.daily.keys().collect();
-        // Busy pairs first, so a day at the bound keeps its significant sites.
-        keys.sort_by(|a, b| flush.daily[*b].lookups.cmp(&flush.daily[*a].lookups));
-        for key in keys {
-            let count = flush.daily[key];
-            let changed = txn
-                .execute(
-                    "UPDATE dns_daily SET lookups = lookups + ?, first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?) WHERE day = ? AND address = ? AND site = ?",
-                    params![count.lookups, count.first_seen, count.last_seen, key.day, key.address, key.site],
-                )
-                .map_err(|e| wrapf("update DNS activity", e))?;
-            if changed > 0 {
-                continue;
+        if !daily.is_empty() {
+            let mut rows_per_day: HashMap<i64, i64> = HashMap::new();
+            let mut update = txn.prepare(
+                "UPDATE dns_daily SET lookups = lookups + ?, first_seen = MIN(first_seen, ?), last_seen = MAX(last_seen, ?) WHERE day = ? AND address = ? AND site = ?",
+            )?;
+            let mut insert = txn.prepare("INSERT INTO dns_daily(day, address, site, lookups, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)")?;
+            for (key, count) in daily {
+                let changed = update
+                    .execute(params![count.lookups, count.first_seen, count.last_seen, key.day, key.address, key.site])
+                    .map_err(|e| wrapf("update DNS activity", e))?;
+                if changed > 0 {
+                    continue;
+                }
+                let rows = match rows_per_day.entry(key.day) {
+                    std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                    std::collections::hash_map::Entry::Vacant(entry) => entry.insert(
+                        txn.query_row("SELECT COUNT(*) FROM dns_daily WHERE day = ?", params![key.day], |r| r.get(0))
+                            .map_err(|e| wrapf("count DNS activity rows", e))?,
+                    ),
+                };
+                if *rows >= MAX_DNS_DAILY_ROWS {
+                    *unitemized.entry(key.day).or_default() += count.lookups;
+                    continue;
+                }
+                insert
+                    .execute(params![key.day, key.address, key.site, count.lookups, count.first_seen, count.last_seen])
+                    .map_err(|e| wrapf("insert DNS activity", e))?;
+                *rows += 1;
             }
-            let rows = match rows_per_day.get(&key.day) {
-                Some(rows) => *rows,
-                None => txn
-                    .query_row("SELECT COUNT(*) FROM dns_daily WHERE day = ?", params![key.day], |r| r.get(0))
-                    .map_err(|e| wrapf("count DNS activity rows", e))?,
-            };
-            if rows >= MAX_DNS_DAILY_ROWS {
-                rows_per_day.insert(key.day, rows);
-                *unitemized.entry(key.day).or_default() += count.lookups;
-                continue;
-            }
-            txn.execute(
-                "INSERT INTO dns_daily(day, address, site, lookups, first_seen, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-                params![key.day, key.address, key.site, count.lookups, count.first_seen, count.last_seen],
-            )
-            .map_err(|e| wrapf("insert DNS activity", e))?;
-            rows_per_day.insert(key.day, rows + 1);
         }
-        for (key, lookups) in &flush.hourly {
-            txn.execute(
+        if !flush.hourly.is_empty() {
+            let mut hourly = txn.prepare(
                 "INSERT INTO dns_hourly(hour, address, lookups) VALUES (?, ?, ?) ON CONFLICT(hour, address) DO UPDATE SET lookups = lookups + excluded.lookups",
-                params![key.hour, key.address, lookups],
-            )
-            .map_err(|e| wrapf("record hourly DNS activity", e))?;
+            )?;
+            for (key, lookups) in &flush.hourly {
+                hourly.execute(params![key.hour, key.address, lookups]).map_err(|e| wrapf("record hourly DNS activity", e))?;
+            }
         }
         for (day, lookups) in unitemized {
             if lookups == 0 {

@@ -36,7 +36,7 @@ pub(crate) fn read_filter_state() -> Result<Applied> {
     if n == 0 || !line.ends_with('\n') || !line.starts_with(FILTER_HEADER) {
         return Err(errorf!("DNS filter state is invalid"));
     }
-    let state: Applied = dnsfilter::decode_metadata(line[FILTER_HEADER.len()..].as_bytes())?;
+    let state: Applied = dnsfilter::decode_metadata(&line.as_bytes()[FILTER_HEADER.len()..])?;
     state.policy.validate()?;
     Ok(state)
 }
@@ -248,7 +248,7 @@ fn apply_dns_filter(request: &Request, domains: &mut dyn BufRead) -> FilterResul
     {
         let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(&final_tmp).map_err(io(&state))?;
         crate::config::set_mode(&final_tmp.to_string_lossy(), 0o640).map_err(io(&state))?;
-        write!(out, "{}{}\n", FILTER_HEADER, metadata).map_err(io(&state))?;
+        writeln!(out, "{}{}", FILTER_HEADER, metadata).map_err(io(&state))?;
         let mut content = content;
         content.seek(std::io::SeekFrom::Start(0)).map_err(io(&state))?;
         std::io::copy(&mut content, &mut out).map_err(io(&state))?;

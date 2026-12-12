@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useReadOnlySession } from "../lib/api";
 import { operationLabel, recoveryDate, type RecoveryPreview, type RecoveryStatus } from "../lib/recovery";
 import type { RecoveryActions } from "../lib/useRecoveryActions";
 
@@ -9,7 +10,7 @@ export function RecoveryProgress({ status, fresh, preview, actions }: { status: 
   const state = op?.state;
   const activeStep = actions.busy.endsWith("preview") ? 0 : actions.busy === "apply" ? 2 : preview ? 1 : !op ? 0 : state === "applying" ? 2 : state === "awaiting_confirmation" ? 3 : state?.startsWith("dns_") ? 4 : 5;
   const failed = ["failed", "rolled_back", "needs_review", "dns_failed"].includes(state ?? "");
-  const canDNS = fresh && !status?.pending && (state === "dns_pending" || state === "dns_failed");
+  const canDNS = !useReadOnlySession() && fresh && !status?.pending && (state === "dns_pending" || state === "dns_failed");
   return <section className={`recovery-progress ${failed ? "has-error" : ""}`} aria-label="Restore progress">
     <div className="recovery-progress-heading"><strong>Restore, step by step</strong><span>{actions.busy.endsWith("preview") ? "Validating the restore candidate…" : actions.busy === "apply" ? "Applying configuration…" : preview ? "Review before applying" : operationLabel(state)}</span></div>
     <ol>{steps.map((label, index) => {
@@ -33,6 +34,7 @@ export function RecoveryProgress({ status, fresh, preview, actions }: { status: 
 }
 
 export function RecoveryReview({ preview, revision, blocked, actions }: { preview: RecoveryPreview; revision: number; blocked: boolean; actions: RecoveryActions }) {
+  const readOnly = useReadOnlySession();
   const [now, setNow] = useState(Date.now);
   useEffect(() => { const timer = window.setInterval(() => setNow(Date.now()), 1000); return () => window.clearInterval(timer); }, []);
   const { assessment } = preview;
@@ -49,6 +51,6 @@ export function RecoveryReview({ preview, revision, blocked, actions }: { previe
     {!!assessment.blockers.length && <div className="recovery-alert" role="alert"><div><strong>Resolve before restoring</strong><ul>{assessment.blockers.map(item => <li key={item}>{item}</li>)}</ul></div></div>}
     {(stale || expired) && <p className="recovery-inline-error" role="alert">{stale ? "Configuration changed after preview. Validate again before applying." : "This preview has expired. Validate the file again."}</p>}
     {blocked && <p className="recovery-inline-error">Wait for current status and finish any pending network or DNS restore before applying another configuration.</p>}
-    <div className="recovery-review-footer"><span>{seconds === null ? `Reviewed against revision ${preview.base_revision}` : `Preview ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} remaining · revision ${preview.base_revision}`}</span><div><button className="button secondary" type="button" disabled={actions.busy !== ""} onClick={actions.clearPreview}>Discard preview</button><button className="button danger" disabled={blocked || stale || expired || !assessment.can_apply || actions.busy !== ""} type="button" onClick={() => void actions.applyPreview()}>{source === "backup" ? "Apply validated backup" : source === "snapshot" ? "Restore snapshot" : "Apply pfSense migration"}</button></div></div>
+    <div className="recovery-review-footer"><span>{seconds === null ? `Reviewed against revision ${preview.base_revision}` : `Preview ${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")} remaining · revision ${preview.base_revision}`}</span><div><button className="button secondary" type="button" disabled={actions.busy !== ""} onClick={actions.clearPreview}>Discard preview</button><button className="button danger" disabled={readOnly || blocked || stale || expired || !assessment.can_apply || actions.busy !== ""} type="button" onClick={() => void actions.applyPreview()}>{source === "backup" ? "Apply validated backup" : source === "snapshot" ? "Restore snapshot" : "Apply pfSense migration"}</button></div></div>
   </>;
 }
