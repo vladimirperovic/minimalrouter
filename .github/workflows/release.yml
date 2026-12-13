@@ -167,14 +167,15 @@ jobs:
             sh packaging/alpine/build-iso.sh
           iso="$(ls build/iso/minimalrouter-*-amd64.iso)"
           cp "$iso" build/
-          (cd build && sha256sum "$(basename "$iso")" > "$(basename "$iso").sha256")
+          release_iso="build/$(basename "$iso")"
+          sh scripts/checksum-file.sh "$release_iso" "$release_iso.sha256"
 
       - name: Verify release ISO payload and production boot
         shell: bash
         run: |
           set -euo pipefail
           iso="$(ls build/iso/minimalrouter-*-amd64.iso)"
-          sha256sum -c "$iso.sha256"
+          sh scripts/checksum-file.sh --check "$iso.sha256"
           xorriso -indev "$iso" -ls /minimalrouter 2>/dev/null | grep -F VERSION
           xorriso -indev "$iso" -ls /minimalrouter 2>/dev/null | grep -F BUILD-INFO
           xorriso -indev "$iso" -ls /minimalrouter 2>/dev/null | grep -F golden.img.gz

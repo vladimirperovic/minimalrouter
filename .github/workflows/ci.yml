@@ -85,6 +85,8 @@ jobs:
           sh -n scripts/build-rust.sh
           sh -n scripts/ci/iso-validate.sh
           sh -n scripts/package-dist.sh
+      - name: Test release checksum verification
+        run: sh scripts/checksum-file_test.sh
       - name: Test offline installer dependency mode
         run: |
           sh packaging/alpine/install-dist_test.sh
