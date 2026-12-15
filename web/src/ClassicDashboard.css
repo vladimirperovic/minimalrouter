@@ -189,7 +189,7 @@
 .overview-resource-note { display: flex; align-items: center; gap: 7px; margin-top: 24px; border-top: 1px solid var(--classic-border); padding-top: 15px; color: var(--classic-green); font-size: 9px; font-weight: 700; }
 .overview-resource-note svg { width: 14px; height: 14px; }
 .overview-quality-panel { grid-column: auto; }
-.overview-live-state { display: inline-flex; min-height: 31px; align-items: center; gap: 7px; border-radius: 9px; padding: 0 11px; background: color-mix(in srgb, var(--classic-green) 10%, var(--classic-panel)); color: var(--classic-green); font-size: 9px; font-weight: 720; text-transform: capitalize; }
+.overview-live-state { display: inline-flex; min-height: 31px; align-items: center; gap: 7px; border-radius: 9px; padding: 0 11px; background: color-mix(in srgb, var(--classic-green) 10%, var(--classic-panel)); color: var(--classic-green); font-size: var(--text-xs); font-weight: 720; text-transform: capitalize; }
 .overview-live-state.is-warning { background: color-mix(in srgb, var(--classic-orange) 9%, var(--classic-panel)); color: var(--classic-orange); }
 .overview-live-state i { width: 7px; height: 7px; border-radius: 2px; background: currentColor; }
 .overview-quality-plot { border-radius: 13px; padding: 14px 15px 11px; background: color-mix(in srgb, var(--classic-blue) 5%, var(--classic-panel)); }
@@ -199,9 +199,9 @@
 .overview-chart-wrap.is-quality { height: 220px; }
 .overview-loss-band { margin-top: 12px; border-radius: 11px; padding: 11px 14px 12px; background: var(--classic-soft); }
 .overview-loss-band > div { display: flex; align-items: center; justify-content: space-between; gap: 14px; }
-.overview-loss-band span { display: flex; align-items: center; gap: 7px; color: var(--classic-muted); font-size: 9px; font-weight: 700; }
+.overview-loss-band span { display: flex; align-items: center; gap: 7px; color: var(--classic-muted); font-size: var(--text-xs); font-weight: 700; }
 .overview-loss-band span i { width: 7px; height: 7px; border-radius: 2px; background: var(--classic-purple); }
-.overview-loss-band strong { color: var(--classic-green); font-size: 9px; }
+.overview-loss-band strong { color: var(--classic-green); font-size: var(--text-xs); }
 .overview-loss-band progress { height: 4px; margin-top: 9px; }
 .overview-loss-band progress::-webkit-progress-value { background: var(--classic-purple); }
 .overview-loss-band progress::-moz-progress-bar { background: var(--classic-purple); }
@@ -1674,7 +1674,7 @@
   text-transform: uppercase;
 }
 
-.classic-security-page .classic-hero-heading h1 {
+.classic-security-page .classic-hero-heading h2 {
   max-width: 720px;
   margin: 0;
   font-size: clamp(28px, 3vw, 38px);
@@ -3264,7 +3264,7 @@
 /* QoS — speed test i predlozena podesavanja */
 .qos-speedtest{margin:.9rem 0 1.1rem;padding:1.1rem 1.2rem;border:1px solid var(--dashboard-border);border-radius:14px;background:var(--surface)}
 .qos-speedtest-head{display:flex;align-items:center;justify-content:space-between;gap:1rem;margin-bottom:.8rem}
-.qos-speedtest-head h4{margin:0 0 .2rem;font:600 1rem var(--font-sans);color:var(--text-primary)}
+.qos-speedtest-head h3{margin:0 0 .2rem;font:600 1rem var(--font-sans);color:var(--text-primary)}
 .qos-speedtest-head p{margin:0;color:var(--text-secondary);font-size:.85rem;max-width:52ch}
 .qos-speedtest-result{display:flex;align-items:stretch;gap:.7rem;flex-wrap:wrap}
 .qos-speedtest-measured,.qos-speedtest-suggested{flex:1;min-width:180px;padding:.8rem 1rem;border:1px solid var(--dashboard-border);border-radius:10px;background:var(--surface-muted)}

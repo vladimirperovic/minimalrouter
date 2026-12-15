@@ -136,7 +136,7 @@ html.demo-015-preview .demo-015-beta-badge {
    it `padding: 28px 30px`. Pass 2 overrode that with `4px 2px 18px`, which left
    the eyebrow, title and facts strip sitting 3px from the panel edge on every
    page that uses the hero, and drew a light 1px rule across a dark card. */
-html.demo-015-preview .demo-page-heading {
+html.demo-015-preview .dashboard-section-heading {
   gap: 24px;
   margin-bottom: 20px;
 }
@@ -145,13 +145,13 @@ html.demo-015-preview .demo-page-heading {
    single-column grid whose head and facts rows both span `grid-column: 1 / -1`;
    forcing flex on it dropped that placement and pushed the facts strip outside
    the 1480px panel, which is what turned every hero into an empty slab. */
-html.demo-015-preview .demo-page-heading:not(.has-facts) {
+html.demo-015-preview .dashboard-section-heading:not(.has-facts) {
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
 }
 
-html.demo-015-preview .demo-page-heading h2 {
+html.demo-015-preview .dashboard-section-heading h2 {
   margin: 0 0 6px;
   font-size: var(--demo-text-2xl);
   font-weight: var(--demo-weight-title);
@@ -161,8 +161,8 @@ html.demo-015-preview .demo-page-heading h2 {
 
 /* Colour and size live with the other hero copy rules further down, so there is
    one source of truth for what text on the navy panel looks like. */
-html.demo-015-preview .demo-page-heading .section-copy,
-html.demo-015-preview .demo-page-heading p {
+html.demo-015-preview .dashboard-section-heading .section-copy,
+html.demo-015-preview .dashboard-section-heading p {
   max-width: 760px;
   margin: 0;
 }
@@ -251,7 +251,7 @@ html.demo-015-preview .demo-015-quick-card small {
 }
 
 /* Unified cards, tables and forms. */
-html.demo-015-preview .demo-unified-table-card,
+html.demo-015-preview :is(.table-card, .modern-device-section),
 html.demo-015-preview #network .static-leases,
 html.demo-015-preview #firewall .firewall-rules {
   overflow: hidden;
@@ -261,7 +261,7 @@ html.demo-015-preview #firewall .firewall-rules {
   box-shadow: var(--demo-shadow);
 }
 
-html.demo-015-preview .demo-unified-table-card .card-title-row,
+html.demo-015-preview :is(.table-card, .modern-device-section) .card-title-row,
 html.demo-015-preview #network .static-leases .card-title-row,
 html.demo-015-preview #firewall .firewall-rules .card-title-row {
   margin: 0;
@@ -269,7 +269,7 @@ html.demo-015-preview #firewall .firewall-rules .card-title-row {
   border-bottom: 0;
 }
 
-html.demo-015-preview .demo-unified-table-card .card-title-row h3,
+html.demo-015-preview :is(.table-card, .modern-device-section) .card-title-row h3,
 html.demo-015-preview #network .static-leases .card-title-row h3,
 html.demo-015-preview #firewall .firewall-rules .card-title-row h3 {
   margin: 0 0 5px;
@@ -278,7 +278,7 @@ html.demo-015-preview #firewall .firewall-rules .card-title-row h3 {
   letter-spacing: -.025em;
 }
 
-html.demo-015-preview .demo-unified-table-card .card-title-row p,
+html.demo-015-preview :is(.table-card, .modern-device-section) .card-title-row p,
 html.demo-015-preview #network .static-leases .card-title-row p,
 html.demo-015-preview #firewall .firewall-rules .card-title-row p {
   color: var(--classic-muted);
@@ -435,7 +435,7 @@ html.demo-015-preview #firewall .firewall-rules .settings-form {
 
 /* Form system: fewer arbitrary rules, stronger sections, consistent controls. */
 .settings-form .field > span,
-html.demo-015-preview .demo-unified-form .field > span,
+html.demo-015-preview .settings-form .field > span,
 html.demo-015-preview .settings-form .field > span {
   margin-bottom: 7px;
   font-size: 11.5px;
@@ -615,14 +615,14 @@ html.demo-015-preview .demo-status-badge.is-muted {
 }
 
 /* Empty-state system. */
-html.demo-015-preview .demo-empty-state {
+html.demo-015-preview :is(.empty-state, .elegant-empty, .dns-records-empty) {
   min-height: 110px;
   padding: 26px !important;
   color: var(--classic-muted) !important;
   text-align: center;
 }
 
-html.demo-015-preview td.demo-empty-state::before {
+html.demo-015-preview td:is(.empty-state, .elegant-empty, .dns-records-empty)::before {
   content: "+";
   display: grid;
   width: 34px;
@@ -872,7 +872,7 @@ html.demo-015-preview .demo-015-qr img {
     display: none;
   }
 
-  html.demo-015-preview .demo-page-heading {
+  html.demo-015-preview .dashboard-section-heading {
     display: block;
   }
 
@@ -1251,7 +1251,7 @@ html.demo-015-preview .dns-filter-heading h2 {
 }
 
 html.demo-015-preview .wg-page-hero h2,
-html.demo-015-preview .classic-security-page > .classic-hero-card h1,
+html.demo-015-preview .classic-security-page > .classic-hero-card h2,
 html.demo-015-preview .overview-status-hero h1,
 html.demo-015-preview .overview-status-hero h2 {
   font-size: var(--demo-text-3xl);
@@ -1259,7 +1259,7 @@ html.demo-015-preview .overview-status-hero h2 {
 
 html.demo-015-preview .dns-filter-heading h2,
 html.demo-015-preview .wg-page-hero h2,
-html.demo-015-preview .classic-security-page > .classic-hero-card h1,
+html.demo-015-preview .classic-security-page > .classic-hero-card h2,
 html.demo-015-preview .overview-status-hero h1,
 html.demo-015-preview .overview-status-hero h2 {
   font-weight: var(--demo-weight-title);
@@ -1269,7 +1269,7 @@ html.demo-015-preview .overview-status-hero h2 {
 
 /* The eyebrow above a hero title is the same label part on every page. The two
    heading classes had drifted to different sizes, weights and tracking. */
-html.demo-015-preview .demo-page-heading .eyebrow,
+html.demo-015-preview .dashboard-section-heading .eyebrow,
 html.demo-015-preview .dns-filter-heading .eyebrow,
 html.demo-015-preview .wg-page-hero .eyebrow,
 html.demo-015-preview .classic-security-page .eyebrow,
@@ -1283,11 +1283,11 @@ html.demo-015-preview .overview-status-hero .eyebrow {
 
 /* Hero body copy shares one measure, rhythm and colour so the panels read as
    siblings. `--classic-muted` is the grey for light surfaces; pass 2 applied it
-   to `.demo-page-heading` copy, which put a 4.2:1 light-theme grey on the navy
+   to `.dashboard-section-heading` copy, which put a 4.2:1 light-theme grey on the navy
    panel across twelve pages while DNS Filter kept the properly tuned on-navy
    tone. Standardise on the on-navy tone. */
-html.demo-015-preview .demo-page-heading .section-copy,
-html.demo-015-preview .demo-page-heading > .subpage-hero-head p:not(.eyebrow),
+html.demo-015-preview .dashboard-section-heading .section-copy,
+html.demo-015-preview .dashboard-section-heading > .subpage-hero-head p:not(.eyebrow),
 html.demo-015-preview .dns-filter-heading .dns-filter-intro,
 html.demo-015-preview .wg-page-hero p:not(.eyebrow),
 html.demo-015-preview .overview-status-hero p:not(.eyebrow) {
@@ -1352,10 +1352,10 @@ html.demo-015-preview .demo-015-quick-card strong {
    Pass 2 listed section ids by hand and two of them never matched: the Security
    page renders without an id, and DNS Filter's element is `#adguard`, not
    `#dns-filter`. markVisualSystem() already tags every settings form with
-   `.demo-unified-form`, so drive the system from that class instead. It also
+   `.settings-form`, so drive the system from that class instead. It also
    picks up Gateway, which the hand-written list omitted. */
 .settings-form > fieldset,
-html.demo-015-preview .demo-unified-form > fieldset {
+html.demo-015-preview .settings-form > fieldset {
   margin: 0 0 18px;
   border: 1px solid var(--classic-border);
   border-radius: var(--demo-card-radius);
@@ -1365,7 +1365,7 @@ html.demo-015-preview .demo-unified-form > fieldset {
 }
 
 .settings-form > fieldset legend,
-html.demo-015-preview .demo-unified-form > fieldset legend {
+html.demo-015-preview .settings-form > fieldset legend {
   padding: 0 10px;
   margin-left: 12px;
   background: var(--classic-panel);
@@ -1379,7 +1379,7 @@ html.demo-015-preview .demo-unified-form > fieldset legend {
 .settings-form > fieldset .fieldset-title,
 .dns-records-fieldset .fieldset-title,
 html.demo-015-preview .settings-form > fieldset .fieldset-title,
-html.demo-015-preview .demo-unified-form > fieldset .fieldset-title,
+html.demo-015-preview .settings-form > fieldset .fieldset-title,
 html.demo-015-preview .dns-records-fieldset .fieldset-title {
   margin: 0 0 14px;
   color: var(--classic-text);
@@ -1389,7 +1389,7 @@ html.demo-015-preview .dns-records-fieldset .fieldset-title {
 }
 
 .settings-form > fieldset:last-of-type,
-html.demo-015-preview .demo-unified-form > fieldset:last-of-type {
+html.demo-015-preview .settings-form > fieldset:last-of-type {
   margin-bottom: 0;
 }
 
@@ -1434,7 +1434,7 @@ html.demo-015-preview:root[data-theme="dark"] .demo-015-qr {
 /* --- Empty states ----------------------------------------------------------
    The tile read as a disabled control. Tie it to the accent so it reads as the
    invitation it is. */
-html.demo-015-preview td.demo-empty-state::before {
+html.demo-015-preview td:is(.empty-state, .elegant-empty, .dns-records-empty)::before {
   border-color: color-mix(in srgb, var(--classic-blue) 22%, var(--classic-border));
   background: color-mix(in srgb, var(--classic-blue) 6%, var(--classic-panel));
 }

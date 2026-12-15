@@ -17,9 +17,8 @@ type CachedResponse = {
   storedAt: number;
 };
 
-// Passive dashboard data does not need to wake the appliance at animation-like
-// rates. Keep the one live bandwidth source reasonably fresh while allowing
-// stable configuration/status cards to settle at an appliance-friendly cadence.
+// Full system status and stable configuration can share short-lived reads.
+// The live bandwidth request bypasses this cache and samples fresh counters.
 // Mutations invalidate this cache immediately below, so operator actions never
 // wait for a polling TTL to become visible.
 const PASSIVE_GET_TTL_MS = new Map<string, number>([

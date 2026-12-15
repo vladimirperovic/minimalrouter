@@ -55,13 +55,41 @@ The agent can only perform actions in systems it is genuinely connected to; othe
 
 ## Overview
 
+Use **Find settings** in the navigation menu or press **Ctrl+K** (**Command+K**
+on Mac). Search for a page or a task such as “VPN”, “backup” or “reservations”.
+Use the arrow keys to move through results, **Enter** to open one and **Escape**
+to return. Search for “theme” or “account” to open the corresponding controls.
+The search understands common shortcuts such as “wifi”, “ddns”, “lease” and
+“totp”. It runs locally and never applies a setting or signs you out. When
+leaving an edited network or service form, choose **Keep editing** to stay
+on the page. **Discard changes** drops the draft.
+
+On phones the notification bell is next to **Find settings** in the menu.
+It takes you to recovery first, then to appliance checks or DNS risk alerts.
+If a status refresh fails, **Out of date** marks the last
+known system details. A recovery warning stays visible until the router
+reports a new status.
+
 **Overview** answers three questions: is the router healthy, is the Internet working, and which devices are present? CPU/RAM/traffic counters are operational indicators, not tuning targets. A short spike during boot, update, backup, DNS refresh, or diagnostics is normal.
+
+Select a name in **Top devices** or **Active devices** to open that IP in
+**LAN & DHCP**. Clear the search box to see the whole inventory. **View all
+devices** goes straight to the inventory with no filter.
+
+The live bandwidth graph samples WAN counters every five seconds while the
+overview is visible. It uses the router's measurement times so a slow response
+does not distort the rate. A counter reset, interface change or gap in readings
+starts a fresh measurement. **Measure speed** runs a separate test on demand.
+It uses Internet data and briefly bypasses QoS.
 
 ## Gateway Quality and Internet recovery
 
 Gateway Quality watches the WAN path over time. Latency is response delay; packet loss is the percentage of probes that did not return. The automatic recovery supervisor is deliberately conservative: it acts only after the PPPoE link itself remains down, not merely because one website, DNS server, or probe target is unavailable. **Diagnose connection** checks the chain in order: PPPoE, public reachability, DNS and HTTPS. Use it before changing settings.
 
-Gateway Health also exposes three fixed recovery actions: **Reconnect WAN**, **Restart DNS & DHCP**, and **Restart WireGuard**. These are allowlisted operations; the dashboard cannot choose arbitrary service names or execute shell commands.
+Gateway Health asks for confirmation before **Reconnect WAN**, **Restart DNS
+& DHCP** or **Restart WireGuard**. Restarting WireGuard can interrupt your own
+management session if you are connected through the tunnel. The dashboard
+can request only these fixed service actions.
 
 ## Network: WAN, LAN, DHCP and local DNS
 
@@ -70,6 +98,37 @@ Gateway Health also exposes three fixed recovery actions: **Reconnect WAN**, **R
 Changing the management LAN can disconnect the browser. Safe Apply gives you 90 seconds to test a critical network change. Open the new dashboard address, sign in if needed and select **Confirm access** to keep the change.
 
 To undo the pending change, select **Roll back now**, note the previous dashboard address and select **Restore previous settings**. Reconnect at that address if the browser disconnects. If you cannot reach the dashboard, the router attempts to restore the previous settings automatically when time runs out. If verification fails, check the recovery alert before making another change.
+
+### Find a device
+
+Choose **Devices & reservations** in **Find settings** or open **LAN & DHCP**.
+Search by name, IP or MAC. **Clear filters** restores the full list and keeps
+your sort order. Use the copy button beside an address to put it on your clipboard.
+The **Address conflicts** filter finds a reservation and a DHCP lease with
+different MACs at the same IP. Check both before editing the reservation.
+
+With accounting enabled in **Traffic**, sort by **Monthly traffic** to see the
+largest totals first. The total combines both directions at that IP for the
+current UTC month. An address can change owners. An absent total means there
+is no measurement for that address in the returned data.
+
+- **Recent** and **Traffic in last 10 min** use the router's observation time. Quiet devices
+  and devices communicating only on the LAN can be absent.
+- **New IPs this month** shows addresses recorded this month with no record
+  in the previous UTC month. Short retention or cleared history can make a
+  familiar address appear new.
+
+In **Traffic**, search a monthly table by name or IP. Sort by total,
+download, upload or device name. Shares always use the full month’s total.
+The table displays up to 25 devices per page. **Export CSV** downloads every
+matching row in the selected order, including rows on other pages. The file
+contains device names and IP addresses. Keep it private. **Show older months**
+requests the retained history when the first six months are full.
+
+Select an address in the table or a name under **Most active devices** in
+**Traffic** or **DNS Activity** to check the current inventory for that IP.
+DNS alerts also link the last observed IPv4 address. Verify the current lease
+before pausing access, since another device may now have that address.
 
 ## Firewall
 

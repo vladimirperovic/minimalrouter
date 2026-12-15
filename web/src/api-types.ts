@@ -186,6 +186,8 @@ export type SystemStatus = {
     memory_used_bytes?: number;
     memory_total_bytes?: number;
     app_memory_bytes?: number;
+    counter_interface?: string;
+    sampled_at_ms?: number;
     rx_bytes?: number;
     tx_bytes?: number;
     disk_used_bytes?: number;

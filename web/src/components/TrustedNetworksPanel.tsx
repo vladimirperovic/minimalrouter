@@ -2,6 +2,7 @@ import { FormEvent, useState } from "react";
 import { useReadOnlySession } from "../lib/api";
 import { previewAndApplyConfig, readConfiguration, useConfiguration } from "../lib/configuration";
 import { untrustedWireGuardNetwork } from "../lib/trustedNetworks";
+import { assertUnchanged } from "../lib/network";
 
 type Props = {
   onError: (message: string) => void;
@@ -33,12 +34,20 @@ export default function TrustedNetworksPanel({ onError }: Props) {
   const readOnly = useReadOnlySession();
   const [input, setInput] = useState("");
 
-  const persist = async (next: string[]) => {
+  const persist = async (action: "add" | "remove", network: string) => {
     if (readOnly || saving) return false;
     setSaving(true);
     try {
       const config = await readConfiguration({ cache: "reload" });
-      config.trusted_networks = next;
+      const current = config.trusted_networks ?? [];
+      if (action === "add") {
+        if (current.includes(network)) throw new Error(`${network} is already on the trusted list.`);
+        config.trusted_networks = [...current, network];
+      } else {
+        // A concurrent removal could make this the last path to the dashboard.
+        assertUnchanged(networks, current);
+        config.trusted_networks = current.filter(item => item !== network);
+      }
       const result = await previewAndApplyConfig(config);
       if (result.cancelled) return false;
       onError("");
@@ -58,15 +67,11 @@ export default function TrustedNetworksPanel({ onError }: Props) {
       onError(`"${value}" is not a valid CIDR network (e.g. 192.168.1.0/24).`);
       return;
     }
-    if (networks.includes(value)) {
-      onError(`${value} is already on the trusted list.`);
-      return;
-    }
-    if (await persist([...networks, value])) setInput("");
+    if (await persist("add", value)) setInput("");
   };
 
   const remove = async (network: string) => {
-    await persist(networks.filter((item) => item !== network));
+    await persist("remove", network);
   };
 
   return (
@@ -83,7 +88,7 @@ export default function TrustedNetworksPanel({ onError }: Props) {
             WireGuard is on, but its network <code>{untrustedTunnel}</code> is not trusted. Remote devices can open the
             dashboard page through the tunnel, yet cannot sign in or manage the router until you trust it.
           </p>
-          <button className="button secondary" disabled={saving || readOnly} onClick={() => persist([...networks, untrustedTunnel])} type="button">
+          <button className="button secondary" disabled={saving || readOnly} onClick={() => persist("add", untrustedTunnel)} type="button">
             Trust WireGuard network
           </button>
         </div>
@@ -92,10 +97,11 @@ export default function TrustedNetworksPanel({ onError }: Props) {
       {!loaded ? (
         <p className="classic-security-empty">Loading…</p>
       ) : (
-        <form className="form-grid" onSubmit={add}>
+        <form className="form-grid" data-unsaved={!!input.trim()} onSubmit={add}>
           <label className="field">
             <span>Network (CIDR)</span>
             <input
+              disabled={saving || readOnly}
               onChange={(event) => setInput(event.target.value)}
               placeholder="192.168.1.0/24"
               value={input}
@@ -115,7 +121,7 @@ export default function TrustedNetworksPanel({ onError }: Props) {
           {loaded && networks.map((network) => (
             <tr key={network}>
               <td><code>{network}</code></td>
-              <td><button className="icon-danger" disabled={saving || readOnly} onClick={() => remove(network)} title="Remove network" type="button">✕</button></td>
+              <td><button className="icon-danger" disabled={saving || readOnly} onClick={() => remove(network)} aria-label={`Remove network ${network}`} title="Remove network" type="button">✕</button></td>
             </tr>
           ))}
         </tbody>

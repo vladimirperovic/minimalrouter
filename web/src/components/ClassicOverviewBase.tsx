@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import type { ReactNode } from "react";
 import type { ApplianceHealth, GatewayHistoryPoint, GatewaySummary, RouterConfig, SystemStatus } from "../api-types";
 import { apiFetch } from "../lib/api";
@@ -8,6 +8,7 @@ import OverviewAvailability from "./OverviewAvailability";
 import OverviewSpeedTest from "./OverviewSpeedTest";
 import OverviewTopTraffic from "./OverviewTopTraffic";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
+import { useBandwidth } from "../lib/useBandwidth";
 import { ddnsState, ddnsChipTone } from "../lib/ddnsStatus";
 
 type Runtime = NonNullable<SystemStatus["runtime"]>;
@@ -154,48 +155,14 @@ export default function ClassicOverview({
 }: Props) {
   const [history, setHistory] = useState<GatewayHistoryPoint[]>([]);
   const [historyUnavailable, setHistoryUnavailable] = useState(false);
-  const [bandwidthHistory, setBandwidthHistory] = useState<Array<{ rx: number; tx: number }>>([]);
-  const [bandwidthUnavailable, setBandwidthUnavailable] = useState(false);
+  const { samples: bandwidthHistory, unavailable: bandwidthUnavailable } = useBandwidth();
   const [securityCount, setSecurityCount] = useState<number | null>(null);
+  const [auditUnavailable, setAuditUnavailable] = useState(false);
   const [lastLogin, setLastLogin] = useState<{ timestamp: string; actor: string } | null>(null);
   const [healthDetailsOpen, setHealthDetailsOpen] = useState(false);
-  const lastBytesRef = useRef<{ rx: number; tx: number; time: number } | null>(null);
   const toggleHealthDetails = () => {
     setHealthDetailsOpen((open) => !open);
   };
-
-  const sampleBandwidth = useCallback(async (signal: AbortSignal) => {
-    // A hidden tab must start a new baseline rather than average its idle time.
-    signal.addEventListener("abort", () => { lastBytesRef.current = null; }, { once: true });
-    try {
-      const response = await apiFetch("/api/v1/system", { signal });
-      if (!response.ok) throw new Error("System status unavailable");
-      const data = (await response.json() as SystemStatus).runtime;
-      if (signal.aborted) return;
-      const rx = data?.rx_bytes;
-      const tx = data?.tx_bytes;
-      if (!data?.available || typeof rx !== "number" || typeof tx !== "number"
-        || !Number.isFinite(rx) || !Number.isFinite(tx) || rx < 0 || tx < 0) throw new Error("Missing counters");
-      const now = performance.now();
-      const last = lastBytesRef.current;
-      if (last && rx >= last.rx && tx >= last.tx) {
-        const elapsed = Math.max(0.1, (now - last.time) / 1000);
-        const rxRate = (rx - last.rx) * 8 / (1_000_000 * elapsed);
-        const txRate = (tx - last.tx) * 8 / (1_000_000 * elapsed);
-        setBandwidthHistory((previous) => [...previous, { rx: rxRate, tx: txRate }].slice(-13));
-      } else {
-        setBandwidthHistory([]);
-      }
-      lastBytesRef.current = { rx, tx, time: now };
-      setBandwidthUnavailable(false);
-    } catch {
-      if (signal.aborted) return;
-      lastBytesRef.current = null;
-      setBandwidthHistory([]);
-      setBandwidthUnavailable(true);
-    }
-  }, []);
-  useVisiblePolling(sampleBandwidth, 5000);
 
   const loadHistory = useCallback(async (signal: AbortSignal) => {
     try {
@@ -213,17 +180,19 @@ export default function ClassicOverview({
   useVisiblePolling(loadHistory, 30_000);
 
   useEffect(() => {
-    let active = true;
-    void apiFetch("/api/v1/audit/events?limit=50")
+    const controller = new AbortController();
+    void apiFetch("/api/v1/audit/events?limit=50", { signal: controller.signal })
       .then((response) => response.ok ? response.json() : Promise.reject(new Error("Audit events unavailable")))
       .then((body: { events?: Array<{ event_type: string; timestamp: string; actor: string }> }) => {
-        if (!active || !Array.isArray(body.events)) return;
+        if (controller.signal.aborted) return;
+        if (!Array.isArray(body.events)) throw new Error("Audit events unavailable");
         const login = body.events.find((event) => event.event_type === "auth.login_succeeded");
+        setAuditUnavailable(false);
         setLastLogin(login ? { timestamp: login.timestamp, actor: login.actor } : null);
         setSecurityCount(body.events.filter((event) => /auth\.(csrf|origin|cross_site)_rejected/.test(event.event_type)).length);
       })
-      .catch(() => undefined);
-    return () => { active = false; };
+      .catch(() => { if (!controller.signal.aborted) { setAuditUnavailable(true); setLastLogin(null); setSecurityCount(null); } });
+    return () => controller.abort();
   }, [lastRefresh]);
 
   const bandwidthDomain = useMemo<ChartDomain>(() => ({
@@ -249,7 +218,7 @@ export default function ClassicOverview({
   const connectionKnown = Boolean(gatewaySummary?.available) || (runtime.available === true && typeof runtime.wan_connected === "boolean");
   const wanConnected = gatewaySummary?.available ? gatewaySummary.link.connected : runtime.available === true && runtime.wan_connected === true;
   const recoveryRequired = system.recovery_required || (!healthUnavailable && health?.state === "recovery_required");
-  const verified = wanConnected && config.firewall.stateful_firewall && !recoveryRequired
+  const verified = runtime.available !== false && wanConnected && config.firewall.stateful_firewall && !recoveryRequired
     && !healthUnavailable && health?.state === "healthy" && gatewaySummary?.available === true && gatewayState === "healthy";
   const statusUnknown = healthUnavailable || !health || health.state === "unknown" || !gatewaySummary?.available || gatewayState === "unknown";
   const headline = recoveryRequired
@@ -265,8 +234,8 @@ export default function ClassicOverview({
   const ddnsProvider = config.cloudflare.ddns_provider === "noip" ? "No-IP" : "Cloudflare";
   const gatewayLabel = gatewayState === "unknown" ? "Gateway checking" : `Gateway ${gatewayState}`;
   const lastLoginDate = lastLogin ? new Date(lastLogin.timestamp) : null;
-  const lastLoginTime = lastLoginDate ? lastLoginDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Checking";
-  const lastLoginDetail = lastLogin && lastLoginDate ? `${lastLogin.actor} · ${lastLoginDate.toLocaleDateString()}` : "Audit event pending";
+  const lastLoginTime = lastLoginDate ? lastLoginDate.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : auditUnavailable ? "Unavailable" : securityCount === null ? "Checking" : "None";
+  const lastLoginDetail = lastLogin && lastLoginDate ? `${lastLogin.actor} · ${lastLoginDate.toLocaleDateString()}` : auditUnavailable ? "Audit unavailable" : securityCount === null ? "Audit event pending" : "No recent login";
   const loss = gatewaySummary?.available && Number.isFinite(gatewaySummary.packet_loss_percent)
     ? Math.min(100, Math.max(0, gatewaySummary.packet_loss_percent)) : undefined;
   const today = `${new Date().toLocaleDateString("en-GB").replaceAll("/", ".")}.`;
@@ -341,13 +310,13 @@ export default function ClassicOverview({
       <div className="overview-summary-header">
       <header className="overview-masthead">
         <span className="overview-hero-kicker"><i aria-hidden="true" className={heroState} />System status · {today}</span>
-        <h1>{headline}</h1>
+        <h2>{headline}</h2>
         <p>{verified ? "WAN, security policy and local services are operating normally." : "Review WAN connectivity and the active appliance alerts."}</p>
       </header>
 
       <dl className="overview-headline-readings" aria-label="Headline readings">
-        <div><dt>Uptime</dt><dd>{formatUptime(gatewaySummary?.pppoe_uptime_seconds || 0)}</dd><small>{gatewaySummary?.reconnects_24h ?? 0} reconnects / 24h</small></div>
-        <div><dt>Latency</dt><dd>{formatMetric(gatewaySummary?.latency_ms, " ms")}</dd><small>jitter {formatMetric(gatewaySummary?.jitter_ms, " ms")}</small></div>
+        <div><dt>Uptime</dt><dd>{formatUptime(gatewaySummary?.pppoe_uptime_seconds || 0)}</dd><dd className="overview-detail"><small>{gatewaySummary?.reconnects_24h ?? 0} reconnects / 24h</small></dd></div>
+        <div><dt>Latency</dt><dd>{formatMetric(gatewaySummary?.latency_ms, " ms")}</dd><dd className="overview-detail"><small>jitter {formatMetric(gatewaySummary?.jitter_ms, " ms")}</small></dd></div>
         <OverviewSpeedTest connected={wanConnected} />
       </dl>
       </div>
@@ -359,7 +328,7 @@ export default function ClassicOverview({
           <h2>Connection</h2>
           <dl>
             <div><dt>State</dt><dd className={!connectionKnown ? "is-info" : wanConnected ? "is-good" : "is-bad"}>{connectionKnown ? wanConnected ? "Connected" : "Disconnected" : "Checking"}</dd></div>
-            <div><dt>Session</dt><dd className="is-info">PPPoE</dd></div>
+            <div><dt>Session</dt><dd className="is-info">{config.wan.enabled ? "PPPoE" : "Disabled"}</dd></div>
             <div><dt>Public IP</dt><dd className="is-identifier">{runtime.public_ip || "Unavailable"}</dd></div>
             <div><dt>MTU</dt><dd>{config.wan.mtu || 1492}</dd></div>
             <div><dt>Probe targets</dt><dd>{gatewaySummary?.targets?.length || gatewayTargetCount}</dd></div>
@@ -373,7 +342,7 @@ export default function ClassicOverview({
             <div><dt>CPU state</dt><dd>{cpuIdle}</dd></div>
             <div><dt>Load average</dt><dd>{loadAverage}</dd></div>
             <div><dt>Conntrack</dt><dd>{runtime.conntrack_count ?? 0} / {runtime.conntrack_max ?? 0}</dd></div>
-            <div className="overview-request-state"><dt>Rejected requests</dt><dd className={securityCount === null ? "is-info" : undefined}>{securityCount ?? "Checking"}</dd></div>
+            <div className="overview-request-state"><dt>Rejected requests</dt><dd className={securityCount === null ? "is-info" : undefined}>{securityCount ?? (auditUnavailable ? "Unavailable" : "Checking")}</dd></div>
             <OverviewAvailability />
           </dl>
         </section>
@@ -381,8 +350,8 @@ export default function ClassicOverview({
         <section className="overview-group" aria-label="Trust and access">
           <h2>Trust &amp; access</h2>
           <dl>
-            <div><dt>Update trust</dt><dd>{system.update_trust_configured ? "Signed updates enabled" : "Updates unavailable"}</dd><small>{system.update_trust_configured ? "Package verification enforced" : "Signing key unavailable"}</small></div>
-            <div><dt>Last admin access</dt><dd className="is-nowrap">{lastLoginTime}</dd><small>{lastLoginDetail}</small></div>
+            <div><dt>Update trust</dt><dd>{system.update_trust_configured ? "Signed updates enabled" : "Updates unavailable"}</dd><dd className="overview-detail"><small>{system.update_trust_configured ? "Package verification enforced" : "Signing key unavailable"}</small></dd></div>
+            <div><dt>Last admin access</dt><dd className="is-nowrap">{lastLoginTime}</dd><dd className="overview-detail"><small>{lastLoginDetail}</small></dd></div>
             <div><dt>Time synchronization</dt><dd className={runtime.time_synchronized ? "is-good" : "is-warning"}>{runtime.time_synchronized ? "Synchronized" : "Not synchronized"}</dd></div>
           </dl>
         </section>
@@ -393,7 +362,7 @@ export default function ClassicOverview({
       <footer className="overview-technical-facts" aria-label="Router identity">
         <div><span>WAN MAC{config.wan.interface ? ` · ${config.wan.interface}` : ""}</span><strong>{runtime.wan_mac || "Unknown"}</strong></div>
         <div><span>LAN MAC{config.lan.interface ? ` · ${config.lan.interface}` : ""}</span><strong>{runtime.lan_mac || "Unknown"}</strong></div>
-        <div><span>Guide</span><strong><a href="/help.html" target="_blank" rel="noreferrer" className="overview-help-link">Help &amp; operator guide ↗</a></strong></div>
+        <div><span>Guide</span><strong><a href={`${import.meta.env.BASE_URL}help.html`} target="_blank" rel="noreferrer" className="overview-help-link">Help &amp; operator guide ↗</a></strong></div>
       </footer>
     </article>
 

@@ -1,4 +1,49 @@
 /* Shared panel geometry; colors follow Noema or Studio, light or dark. */
+.traffic-device-tools {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) auto auto auto;
+  gap: var(--space-2);
+  width: min(100%, 39rem);
+}
+.traffic-month-picker {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.traffic-match-count {
+  color: var(--text-secondary);
+  padding-inline: var(--card-padding);
+  font-size: .875rem;
+}
+.traffic-device-tools :is(input, select) {
+  min-width: 0;
+  width: 100%;
+}
+.traffic-empty { padding: var(--space-4) var(--card-padding); }
+.dashboard-app .insight-device-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  color: var(--text);
+  font-weight: 600;
+  text-decoration: underline;
+  text-decoration-color: var(--accent);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+@container (max-width: 60rem) {
+  .dashboard-app .traffic-devices > .card-title-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .traffic-device-tools { width: 100%; }
+}
+@container (max-width: 40rem) {
+  .traffic-device-tools { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .traffic-device-tools :is(input, select) { grid-column: 1 / -1; }
+  .dashboard-app .traffic-device-tools .button { padding-inline: var(--space-2); }
+}
 :root:root { --insight-color-1: var(--classic-green); --insight-color-2: color-mix(in srgb,var(--classic-green) 72%,var(--surface)); --insight-color-3: var(--classic-azure); --insight-color-4: var(--classic-purple); --insight-color-5: var(--classic-orange); --insight-color-6: var(--text-tertiary); }
 :root:root .dashboard-app .traffic-insights { display: grid; gap: 24px; min-width: 0; }
 :root:root .dashboard-app .insights-card { border: 1px solid var(--separator); border-radius: 18px; background: var(--surface); padding: 30px; min-width: 0; box-shadow: var(--skin-shadow); }
@@ -10,14 +55,12 @@
 :root:root .dashboard-app .insights-history { margin: 38px 0 25px; }
 :root:root .dashboard-app .insights-bars { display: flex; gap: clamp(3px,.6vw,10px); align-items: stretch; height: 178px; background: repeating-linear-gradient(to top,transparent 0,transparent calc(25% - 1px),var(--separator) calc(25% - 1px),var(--separator) 25%); }
 :root:root .dashboard-app .insights-bar-column { flex: 1; min-width: 0; display: flex; align-items: flex-end; position: relative; cursor: default; }
-:root:root .dashboard-app .insights-bar-column > svg rect { display: block; width: 100%; border-radius: 4px 4px 0 0; fill: color-mix(in srgb,var(--classic-green) 22%,var(--surface)); min-height: 2px; }
-:root:root .dashboard-app .insights-bar-column:nth-last-child(-n+6) > span { fill: color-mix(in srgb,var(--classic-green) 62%,var(--surface)); }
-:root:root .dashboard-app .insights-bar-column.is-gap > span { background: transparent; min-height: 0; }
+:root:root .dashboard-app .insights-bar-column > svg rect { display: block; width: 100%; fill: var(--classic-green); }
 :root:root .dashboard-app .insights-bar-column > small { position: absolute; bottom: 102%; left: 50%; transform: translateX(-50%); min-width: 110px; padding: 10px; border: 1px solid var(--separator); background: var(--surface-raised); color: var(--text); border-radius: 8px; font-size: 10px; white-space: nowrap; display: none; z-index: 2; box-shadow: 0 5px 15px #0002; }
 :root:root .dashboard-app .insights-bar-column:nth-child(-n+3) > small { left: 0; transform: none; }
 :root:root .dashboard-app .insights-bar-column:nth-last-child(-n+3) > small { left: auto; right: 0; transform: none; }
 :root:root .dashboard-app .insights-bar-column > small b { display: block; margin-top: 5px; font-weight: 550; }
-:root:root .dashboard-app .insights-bar-column:is(:hover,:focus-visible) > small { display: block; }
+:root:root .dashboard-app .insights-bar-column:is(:hover,:focus) > small { display: block; }
 :root:root .dashboard-app .insights-axis { display: flex; justify-content: space-between; margin-top: 20px; font: 400 10px var(--font-mono); color: var(--text-tertiary); gap: 10px; }
 :root:root .dashboard-app .insights-stats { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 25px; margin: 30px 0 20px; }
 :root:root .dashboard-app .insights-stats dt { color: var(--text-secondary); font-size: 12px; margin-bottom: 12px; }

@@ -42,14 +42,18 @@ for (const design of ["noema", "studio"]) {
     const section = page.locator("#overview-devices");
     await expect(section.getByRole("heading", { name: "Active devices" })).toBeVisible();
     await expect(section.locator(".device-hostname")).toHaveText(["active-laptop", "static-sensor"]);
-    await expect(section.locator(design === "studio" ? ".device-last-seen" : ".elegant-cell-expires")).toHaveText(["1 min ago", "5 min ago"]);
-    if (design === "noema") {
+    expect(await section.evaluate(el => el.clientWidth)).toBeGreaterThan(250);
+    await expect(section.locator("tbody tr").first()).toContainText("New IP this month");
+    await expect(section.locator("tbody tr").last()).not.toContainText("New IP this month");
+    await expect(section.locator(".elegant-cell-expires")).toHaveText(["1 min ago", "5 min ago"]);
+    await expect(page.locator(".overview-speed-test")).toBeVisible();
+    await expect(page.locator(".overview-top-traffic")).toBeVisible();
+    await expect(section.getByRole("button", { name: "Wake active-laptop" })).toBeVisible();
     await expect(section.locator("thead")).toContainText("Last seen");
     await section.getByPlaceholder("Search name, IP or MAC").fill("sleeping");
     await expect(section.getByText("No devices match your search.")).toBeVisible();
-    }
     await section.getByRole("link", { name: "View all devices" }).click();
-    await expect(page.getByRole("heading", { name: "Devices & reservations", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Devices & reservations", exact: true })).toBeInViewport();
     await expect(page.locator(".net-device-identity strong")).toHaveText(["active-laptop", "lease-only", "sleeping-laptop"]);
     expect(state.writes).toBe(0);
   });
@@ -83,6 +87,38 @@ test("activity clears on failed refresh and recovers, with a separate measured-e
   await page.clock.runFor(31000);
   await expect(section.getByText("No device traffic recorded in the last 10 minutes.")).toBeVisible();
   await expect(section.locator(".modern-device-count")).toHaveText("0 active");
+  expect(state.writes).toBe(0);
+});
+
+test("a failed pause check blocks changes until retry, without hiding activity", async ({ page }) => {
+  const state = await setup(page);
+  let healthy = false;
+  await page.route("**/api/v1/devices/pauses", route =>
+    route.fulfill({ json: healthy ? { pauses: [] } : { pauses: [null] } }));
+  await page.goto("/#overview");
+  const section = page.locator("#overview-devices");
+  const pause = section.getByRole("button", { name: "Pause Internet" }).first();
+  await expect(section.locator(".device-hostname")).toHaveCount(2);
+  await expect(section).toContainText("Internet pause state unavailable");
+  await expect(pause).toBeDisabled();
+  healthy = true;
+  await section.getByRole("button", { name: "Retry" }).click();
+  await expect(section).not.toContainText("Internet pause state unavailable");
+  await expect(pause).toBeEnabled();
+  expect(state.writes).toBe(0);
+});
+
+test("an IP conflict keeps activity visible and prevents actions against the wrong host", async ({ page }) => {
+  const state = await setup(page);
+  await page.route("**/api/v1/config", route => route.fulfill({ json: {
+    ...CONFIG, accounting: { enabled: true, retention_months: 13 },
+    dhcp: { ...CONFIG.dhcp, static_leases: [{ id: "fixed", ip_address: "192.168.1.100", hostname: "different", mac: "02:00:00:00:00:99" }] },
+  } }));
+  await page.goto("/#overview");
+  const row = page.locator("#overview-devices tbody tr").first();
+  await expect(row).toContainText("Address conflict");
+  await expect(row.getByRole("button", { name: "Pause Internet" })).toBeDisabled();
+  await expect(row.getByRole("button", { name: /Wake|Reserve IP/ })).toHaveCount(0);
   expect(state.writes).toBe(0);
 });
 
@@ -124,9 +160,13 @@ for (const theme of ["light", "dark"]) {
       expect(rows[0].pause.x).toBeCloseTo(rows[1].pause.x, 0);
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
     }
+    await expect(table.locator("tbody tr").last().getByRole("button", { name: "Pause Internet", exact: true })).toBeDisabled();
     await table.locator("tbody tr").first().getByRole("button", { name: "Pause Internet", exact: true }).click();
-    await expect(table.getByRole("menu")).toBeVisible();
+    await expect(table.getByRole("group", { name: "Pause duration" })).toBeVisible();
     await expect(table.getByRole("button", { name: "15 min", exact: true })).toBeVisible();
+    await table.getByRole("button", { name: "Until resumed" }).click({ trial: true });
+    await page.keyboard.press("Escape");
+    await expect(table.getByRole("group", { name: "Pause duration" })).toBeHidden();
     expect(state.writes).toBe(0);
   });
 }

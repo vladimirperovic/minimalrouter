@@ -102,7 +102,7 @@ function SectionEditor<T>({
     }
   };
   return (
-    <form className="net-card net-editor" onSubmit={submit}>
+    <form className="net-card net-editor" data-unsaved={dirty} onSubmit={submit}>
       <header className="net-card-head">
         <span className="net-card-icon" aria-hidden="true">
           {icon}
@@ -113,7 +113,7 @@ function SectionEditor<T>({
         </div>
       </header>
       <div className="net-card-body">
-        {children(draft, change)}
+        <fieldset className="net-editor-fields" disabled={readOnly || busy || pending}>{children(draft, change)}</fieldset>
         {changedElsewhere && (
           <div className="net-notice is-warning" role="alert">
             These settings changed in another session. Your draft is kept.
@@ -370,26 +370,32 @@ export default function NetworkPage({
         <dl className="net-facts">
           <div>
             <dt>LAN gateway</dt>
-            <dd>{config.lan.ip_address}</dd>
-            <small>{config.lan.cidr}</small>
+            <dd>
+              {config.lan.ip_address}
+              <small>{config.lan.cidr}</small>
+            </dd>
           </div>
           <div>
             <dt>DHCP allocation</dt>
-            <dd>{config.dhcp.enabled ? "Enabled" : "Disabled"}</dd>
-            <small>
-              {config.dhcp.range_start}–{config.dhcp.range_end.split(".").pop()}
-            </small>
+            <dd>
+              {config.dhcp.enabled ? "Enabled" : "Disabled"}
+              <small>
+                {config.dhcp.range_start}–{config.dhcp.range_end.split(".").pop()}
+              </small>
+            </dd>
           </div>
           <div>
             <dt>DNS health</dt>
             <dd>
               {dnsCheck?.state === "healthy"
                 ? "Resolving"
-                : dnsCheck?.state === "degraded"
+                : dnsCheck?.state === "recovery_required"
+                  ? "Recovery required"
+                : dnsCheck?.state === "degraded" || dnsCheck?.state === "warning"
                   ? "Needs attention"
                   : "Unknown"}
+              <small>{dnsCheck?.summary || "No current DNS observation"}</small>
             </dd>
-            <small>{dnsCheck?.summary || "No current DNS observation"}</small>
           </div>
         </dl>
       </header>
@@ -678,7 +684,7 @@ export default function NetworkPage({
                       />
                     </Field>
                     <button
-                      className="button secondary small"
+                      className="button secondary"
                       type="button"
                       aria-label={`Remove ${record.name || "record"}`}
                       onClick={() =>
@@ -774,7 +780,7 @@ export default function NetworkPage({
                     type="number"
                     min={1280}
                     max={1500}
-                    value={draft.mtu}
+                    value={draft.mtu || ""}
                     onChange={(e) =>
                       change({ ...draft, mtu: Number(e.target.value) })
                     }

@@ -2308,6 +2308,7 @@ footer {
   *::before,
   *::after {
     scroll-behavior: auto !important;
-    transition-duration: 0.01ms !important;
+    /* A nonzero duration can leave newly revealed controls hidden for a frame. */
+    transition: none !important;
   }
 }

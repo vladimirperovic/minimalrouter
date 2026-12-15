@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+- Find dashboard pages, appearance, account settings, updates or devices from the navigation
+  menu with **Find settings**, **Ctrl+K** or **Command+K**.
+- Align controls and device actions across both dashboard designs. Keep
+  monthly traffic, audit events and activity filters readable on narrow screens.
+- Search monthly usage by name or IP and sort by download, upload or total.
+  Open an IPv4 address in the device list from Traffic, DNS Activity or risk alerts.
+- Page through long tables, load older months on demand and export all matching
+  traffic rows to a local CSV file.
+- Keep recovery warnings and monitoring edits during failed refreshes. Confirm
+  disruptive service actions and warn before discarding unsaved settings.
+- Preserve unrelated changes by other administrators across DNS and trusted
+  network edits. Keep DNS exemptions visible after a reservation disappears.
+- Reduce background requests on idle pages and pause update checks in hidden tabs.
+- Show top traffic consumers, line speed and device actions in both layouts.
+  Use the router's sample intervals and a smaller WAN response for live rates.
+- Open an address directly from Overview, copy IP and MAC addresses and filter
+  the device list by conflicts, recent traffic or newly observed IPs. Sort
+  addresses by monthly usage and search locally without another API request.
+
 ## [0.5.0] — candidate
 
 - Add a persistent confirmation banner for pending network changes, including

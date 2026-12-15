@@ -228,12 +228,17 @@
   gap: var(--space-2);
   min-height: var(--control-height);
   padding: 0 var(--space-5);
-  border-radius: var(--radius-pill);
+  border-radius: var(--radius);
   border: 1px solid transparent;
   font-family: var(--font-ui);
   font-size: var(--text-sm);
   font-weight: var(--weight-semibold);
-  letter-spacing: 0.02em;
+  letter-spacing: 0;
+  line-height: var(--leading-snug);
+  text-transform: none;
+  text-align: center;
+  text-decoration: none;
+  white-space: normal;
   cursor: pointer;
   transition: background var(--duration) var(--ease-out),
     border-color var(--duration) var(--ease-out),
@@ -246,20 +251,22 @@
   font-size: var(--text-xs);
 }
 
+:root:root .dashboard-app .classic-port-forwards .modal-action-button,
 :root:root .dashboard-app .button.primary {
-  background: transparent;
-  border-color: var(--accent);
-  color: var(--accent);
+  background: var(--action-fill);
+  border-color: var(--action-fill);
+  color: var(--action-ink);
   box-shadow: none;
 }
 
+:root:root .dashboard-app .classic-port-forwards .modal-action-button:hover:not(:disabled),
 :root:root .dashboard-app .button.primary:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 12%, transparent);
+  background: color-mix(in srgb, var(--action-fill) 90%, black);
 }
 
 :root:root .dashboard-app .button.secondary {
   background: var(--classic-panel);
-  border-color: var(--classic-border);
+  border-color: color-mix(in srgb, var(--text) 21%, transparent);
   color: var(--classic-text);
 }
 
@@ -272,7 +279,7 @@
 :root:root .dashboard-app .button.danger {
   background: transparent;
   border-color: rgba(180, 60, 44, 0.5);
-  color: #a8402e;
+  color: var(--danger-ink);
 }
 
 :root:root .dashboard-app .button.danger:hover:not(:disabled) {
@@ -287,9 +294,16 @@
   cursor: not-allowed;
 }
 
-:root:root .dashboard-app .button:focus-visible {
-  outline: 2px solid var(--classic-blue);
+:root:root .dashboard-app :is(a, button, summary, [tabindex]):focus-visible {
+  outline: 2px solid var(--ink-eyebrow);
   outline-offset: 2px;
+}
+:root:root .dashboard-app :is(a, button, summary, input, textarea, select, [tabindex]) {
+  scroll-margin-block: 88px 16px;
+}
+:root:root .dashboard-app .dashboard-sidebar :focus-visible {
+  outline-color: currentColor;
+  outline-offset: -3px;
 }
 
 /* Destructive icon buttons carry the same meaning as a danger button and must
@@ -306,7 +320,7 @@
   min-width: var(--control-height-sm);
   min-height: var(--control-height-sm);
   border-radius: var(--radius-sm);
-  color: #a8402e;
+  color: var(--danger-ink);
   background: transparent;
   border: 1px solid transparent;
   cursor: pointer;
@@ -340,6 +354,8 @@
    Inputs share the control height so a row of fields and the
    button that submits them sit on one baseline. */
 :root:root .dashboard-app input[type="text"],
+:root:root .dashboard-app input:not([type]),
+:root:root .dashboard-app input[type="search"],
 :root:root .dashboard-app input[type="password"],
 :root:root .dashboard-app input[type="number"],
 :root:root .dashboard-app input[type="email"],
@@ -349,6 +365,39 @@
   border-radius: var(--radius);
   font-family: var(--font-ui);
   font-size: var(--text-base);
+}
+:root:root .dashboard-app input::placeholder,
+.dashboard-search input::placeholder {
+  color: var(--text-tertiary);
+  opacity: 1;
+}
+
+:root:root .dashboard-app :is(.wg-peer-actions, .port-forward-actions, .fw-row-actions) button {
+  min-height: var(--control-height-sm);
+  font-size: var(--text-xs);
+  line-height: var(--leading-snug);
+  border-radius: var(--radius-sm);
+}
+:root:root .dashboard-app :is(.dns-activity-filters, .dns-activity-actions, .logs-filter-grid) .button {
+  min-height: var(--control-height);
+  align-self: end;
+}
+:root:root .dashboard-app :is(.dns-activity-filters, .dns-activity-actions) {
+  align-items: end;
+}
+:root:root .dashboard-app .dns-activity-filters label {
+  display: grid;
+  gap: 6px;
+  font-size: var(--text-sm);
+  min-width: 0;
+}
+@media (max-width: 720px), (pointer: coarse) {
+  .dashboard-app {
+    --control-height-sm: 44px;
+  }
+  :root:root .dashboard-app :is(input:not([type="checkbox"],[type="radio"]), select, textarea) {
+    font-size: 16px;
+  }
 }
 
 /* Search fields reserve space for the shared icon and clear button. Match

@@ -1004,6 +1004,13 @@ impl Server {
     pub(crate) fn handle_get_system(&self, r: &mut Request<'_>) -> Response {
         log::info!("[API] GET {} from {}", r.path, r.remote_addr);
         let cfg = self.engine.config_snapshot();
+        let query = r.query();
+        if query.has("view") {
+            if query.get("view") != "bandwidth" {
+                return Response::error("Unknown system view", 400);
+            }
+            return bandwidth_response(telemetry::wan_counters(&cfg.wan.interface));
+        }
         let status = self.engine.get_status();
         let runtime = runtime_snapshot(&cfg.wan.interface, cfg.runtime_lan_interface(), &appliance_data_dir());
         let connection = if cfg.wan.enabled && runtime.wan_connected { "Connected" } else { "Disconnected" };
@@ -1275,9 +1282,41 @@ pub fn write_storage_pressure(status: &crate::storage::Status) -> Response {
     )
 }
 
+fn bandwidth_response(sample: Option<telemetry::WanCounters<'_>>) -> Response {
+    // Only elapsed time between samples matters. Wall-clock corrections and
+    // network latency should not change the rate shown by the dashboard.
+    static FIRST_SAMPLE: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+    let sampled_at_ms = FIRST_SAMPLE.get_or_init(Instant::now).elapsed().as_millis() as u64;
+    let runtime = match sample {
+        Some(counters) => json!({
+            "available": true, "counter_interface": counters.interface,
+            "sampled_at_ms": sampled_at_ms,
+            "rx_bytes": counters.rx_bytes, "tx_bytes": counters.tx_bytes,
+        }),
+        None => json!({"available": false}),
+    };
+    Response::json(200, &json!({"runtime": runtime}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bandwidth_keeps_zero_counters_distinct_from_missing_data() {
+        let sample = telemetry::WanCounters { interface: "ppp0", rx_bytes: 0, tx_bytes: 123 };
+        for (input, expected) in [
+            (Some(sample), json!({"runtime": {"available": true, "counter_interface": "ppp0", "rx_bytes": 0, "tx_bytes": 123}})),
+            (None, json!({"runtime": {"available": false}})),
+        ] {
+            let crate::httpd::ResponseBody::Bytes(body) = bandwidth_response(input).body else { panic!("expected JSON") };
+            let mut value: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            if value["runtime"]["available"] == true {
+                assert!(value["runtime"].as_object_mut().unwrap().remove("sampled_at_ms").unwrap().is_u64());
+            }
+            assert_eq!(value, expected);
+        }
+    }
 
     #[test]
     fn decode_json_rejects_unknown_and_trailing_values() {

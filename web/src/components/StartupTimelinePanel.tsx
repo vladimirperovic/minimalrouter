@@ -2,7 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { apiFetch } from "../lib/api";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { bootStatus, type Boot } from "../lib/logs";
-import type { StorageStatus, SystemStatus } from "../api-types";
+import type { StorageStatus } from "../api-types";
 import StartupResourceChart from "./StartupResourceChart";
 
 export type StartupDiagnostics = {
@@ -10,7 +10,7 @@ export type StartupDiagnostics = {
   collected_at: string | null; errors: string[];
   selected_boot_id: string | null; samples_state: "none" | "loading" | "ready" | "unavailable";
 };
-type Props = { refreshKey?: number; paused?: boolean; onSnapshot?: (value: StartupDiagnostics) => void };
+type Props = { storage?: StorageStatus; refreshKey?: number; paused?: boolean; onSnapshot?: (value: StartupDiagnostics) => void };
 const MILESTONES = [
   { key: "management_seconds", kind: "management", label: "Management", detail: "management listener bound", tone: "tl-azure" },
   { key: "pppoe_seconds", kind: "pppoe", label: "PPPoE", detail: "ppp0 interface detected", tone: "tl-green" },
@@ -23,14 +23,13 @@ const STATUS_LABELS: Record<string, string> = {
   interrupted: "Capture interrupted", unknown: "Capture ended — outcome not recorded",
 };
 
-export default function StartupTimelinePanel({ refreshKey = 0, paused = false, onSnapshot }: Props) {
+export default function StartupTimelinePanel({ storage, refreshKey = 0, paused = false, onSnapshot }: Props) {
   const [boots, setBoots] = useState<Boot[]>([]);
   const [selectedID, setSelectedID] = useState("");
   const [detail, setDetail] = useState<Boot | null>(null);
   const [error, setError] = useState("");
   const [detailError, setDetailError] = useState("");
-  const [storageError, setStorageError] = useState("");
-  const [storage, setStorage] = useState<StorageStatus | null>(null);
+  const storageError = storage ? "" : "Current storage telemetry unavailable";
   const [collectedAt, setCollectedAt] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [refresh, setRefresh] = useState(0);
@@ -40,29 +39,23 @@ export default function StartupTimelinePanel({ refreshKey = 0, paused = false, o
 
   const load = useCallback(async (signal: AbortSignal) => {
     setLoading(true);
-    const [history, system] = await Promise.allSettled([
-      apiFetch("/api/v1/startup/boots", { signal, cache: "no-store" }).then(async response => {
-        if (!response.ok) throw new Error(`Startup timeline unavailable (${response.status})`);
-        const body = await response.json() as { boots?: Boot[] };
-        if (!Array.isArray(body.boots)) throw new Error("Invalid startup response");
-        return body.boots;
-      }),
-      apiFetch("/api/v1/system", { signal, cache: "no-store" }).then(async response => {
-        if (!response.ok) throw new Error("Current storage telemetry unavailable");
-        return (await response.json() as SystemStatus).runtime?.storage ?? null;
-      }),
-    ]);
-    if (signal.aborted) return;
-    setLoading(false);
-    if (history.status === "fulfilled") {
-      setBoots(history.value);
-      setSelectedID(current => history.value.some(item => item.id === current) ? current : history.value[0]?.id ?? "");
+    try {
+      const response = await apiFetch("/api/v1/startup/boots", { signal, cache: "no-store" });
+      if (!response.ok) throw new Error(`Startup timeline unavailable (${response.status})`);
+      const { boots: next } = await response.json() as { boots?: Boot[] };
+      if (signal.aborted) return;
+      if (!Array.isArray(next)) throw new Error("Invalid startup response");
+      setBoots(next);
+      setSelectedID(current => next.some(item => item.id === current) ? current : next[0]?.id ?? "");
       setError("");
       setCollectedAt(new Date().toISOString());
-    } else { setError(history.reason instanceof Error ? history.reason.message : "Startup timeline unavailable"); }
-    setStorage(system.status === "fulfilled" ? system.value : null);
-    setStorageError(system.status === "rejected" ? "Current storage telemetry unavailable" : "");
-  }, []);
+      return paused ? 0 : next.some(item => bootStatus(item) === "capturing") ? 15_000 : 60_000;
+    } catch (cause) {
+      if (!signal.aborted) setError(cause instanceof Error ? cause.message : "Startup timeline unavailable");
+    } finally {
+      if (!signal.aborted) setLoading(false);
+    }
+  }, [paused]);
   useVisiblePolling(load, paused ? 0 : 15_000, true, refreshToken);
 
   const loadDetail = useCallback(async (signal: AbortSignal) => {
@@ -83,7 +76,7 @@ export default function StartupTimelinePanel({ refreshKey = 0, paused = false, o
   useEffect(() => {
     onSnapshot?.({ summaries: boots, selected_boot: selectedDetail, selected_boot_id: selectedID || null,
       samples_state: !selectedID ? "none" : detailError ? "unavailable" : selectedDetail ? "ready" : "loading",
-      storage_now: storage, collected_at: collectedAt, errors: [error, detailError, storageError].filter(Boolean) });
+      storage_now: storage ?? null, collected_at: collectedAt, errors: [error, detailError, storageError].filter(Boolean) });
   }, [boots, selectedDetail, selectedID, storage, collectedAt, error, detailError, storageError, onSnapshot]);
 
   const items: { offset: number | null; label: string; detail: string; tone: string }[] = [];

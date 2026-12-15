@@ -2,6 +2,9 @@ import { FormEvent, MouseEvent, ReactNode, useCallback, useEffect, useMemo, useR
 import AuthGate from "./components/AuthGate";
 import AppearancePicker from "./components/AppearancePicker";
 import StudioOverview from "./components/StudioOverview";
+import { DeviceNavigation } from "./components/DeviceLink";
+import DashboardSearch from "./components/DashboardSearch";
+import MobileNavigationBehavior from "./components/MobileNavigationBehavior";
 import { DESIGN_STORAGE_KEY, THEME_STORAGE_KEY, initialDesign, initialDark } from "./theme/preferences";
 import ClassicOverview from "./components/ClassicOverview";
 import SecuritySettings from "./components/SecuritySettings";
@@ -14,6 +17,7 @@ import { updateBadgeLabel, useUpdates } from "./lib/updates";
 import type { GatewaySettings, GatewaySummary, PendingTransaction, RouterConfig, SystemStatus } from "./api-types";
 import DashboardSections, { type SectionID } from "./components/DashboardSections";
 import { assertUnchanged } from "./lib/network";
+import { confirmDiscard, hasUnsavedChanges } from "./lib/unsavedChanges";
 import { useApplianceHealth } from "./components/HealthBanner";
 import { DNSRiskProvider, useDNSRisk } from "./lib/dnsRisk";
 import { DNSRiskCallout } from "./components/DNSRiskPanel";
@@ -83,6 +87,8 @@ function field(form: FormData, name: string) {
 
 function Dashboard() {
   const [active, setActive] = useState<SectionID>(sectionFromHash);
+  const [deviceTarget, setDeviceTarget] = useState<{ address: string | null }>({ address: null });
+  const deviceAddress = deviceTarget.address;
   const config = useConfiguration();
   const readOnly = useReadOnlySession();
   const [system, setSystem] = useState<SystemStatus>({});
@@ -90,9 +96,13 @@ function Dashboard() {
   const [gatewaySettings, setGatewaySettings] = useState<GatewaySettings | null>(null);
   const [error, setError] = useState("");
   const [liveError, setLiveError] = useState("");
+  const [systemStale, setSystemStale] = useState(false);
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [notice, setNotice] = useState("");
   const [busy, setBusy] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [appearanceOpen, setAppearanceOpen] = useState(false);
+  const [accountOpen, setAccountOpen] = useState(false);
   const [dark, setDark] = useState(initialDark);
   const [design, setDesign] = useState(initialDesign);
   const [pendingTx, setPendingTx] = useState<ReturnType<typeof pendingChange>>(null);
@@ -111,36 +121,46 @@ function Dashboard() {
     const controller = new AbortController();
     pollController.current = controller;
     const { signal } = controller;
-    // Finish parsing each response independently. A broken status endpoint
-    // must not suppress another endpoint's pending access confirmation.
+    // Keep a slow endpoint from delaying live readings or blocking the next poll.
+    const readSignal = AbortSignal.any([signal, AbortSignal.timeout(15_000)]);
+    const cache = fresh ? "reload" : undefined;
     const [configuration, status, gateway, settings, pending] = await Promise.all([
-      readConfiguration({ signal, cache: fresh ? "reload" : undefined }).catch(() => null),
-      readStatus<SystemStatus>("/api/v1/system", signal, fresh ? "reload" : undefined),
-      readStatus<GatewaySummary>("/api/v1/gateway/summary", signal),
-      readStatus<GatewaySettings>("/api/v1/gateway/settings", signal),
-      readStatus<PendingTransaction>("/api/v1/transactions/pending", signal).then(tx => {
+      readConfiguration({ signal: readSignal, cache }).catch(() => null),
+      readStatus<SystemStatus>("/api/v1/system", readSignal, cache).then(value => {
+        if (signal.aborted) return null;
+        const valid = value && (value.runtime || typeof value.recovery_required === "boolean");
+        setSystemStale(!valid);
+        if (!valid) return null;
+        setSystem(value);
+        setLastRefresh(new Date());
+        return value;
+      }),
+      readStatus<GatewaySummary>("/api/v1/gateway/summary", readSignal, cache).then(value => {
+        const summary = value?.link && typeof value.link === "object" ? value : null;
+        if (!signal.aborted) setGatewaySummary(summary);
+        return summary;
+      }),
+      readStatus<GatewaySettings>("/api/v1/gateway/settings", readSignal, cache).then(value => {
+        const valid = value && typeof value.enabled === "boolean" && Array.isArray(value.targets)
+          && value.targets.length > 0 && value.targets.length <= 2 && value.targets.every(target => typeof target === "string")
+          && Number.isInteger(value.interval_seconds) && value.interval_seconds >= 15 && value.interval_seconds <= 300;
+        if (!signal.aborted) setGatewaySettings(valid ? value : null);
+        return valid;
+      }),
+      readStatus<PendingTransaction>("/api/v1/transactions/pending", readSignal).then(tx => {
         if (tx && !signal.aborted) setPendingTx(pendingChange(tx));
         return tx;
       }),
     ]);
     if (signal.aborted) return;
     const unavailable: string[] = [];
-    setSystem(status ?? {});
-    setLastRefresh(status ? new Date() : null);
     if (!status) unavailable.push("system status");
-    if (gateway?.link && typeof gateway.link === "object") {
-      setGatewaySummary(gateway);
-    } else {
-      setGatewaySummary(null);
-      unavailable.push("gateway quality");
-    }
-    const validSettings = settings && typeof settings.enabled === "boolean" && Array.isArray(settings.targets)
-      && settings.targets.length > 0 && settings.targets.length <= 2 && settings.targets.every(target => typeof target === "string")
-      && Number.isInteger(settings.interval_seconds) && settings.interval_seconds >= 15 && settings.interval_seconds <= 300;
-    setGatewaySettings(validSettings ? settings : null);
+    if (!gateway) unavailable.push("gateway quality");
+    if (!settings) unavailable.push("monitoring settings");
     if (!pending) unavailable.push("pending changes");
     setLiveError(!configuration ? "Configuration unavailable" : unavailable.length ? `Live data unavailable: ${unavailable.join(", ")}.` : "");
   }, []);
+  const refreshAfterDeadline = useCallback(() => void load(true), [load]);
 
   useEffect(() => {
     let polling = true;
@@ -204,6 +224,14 @@ function Dashboard() {
   }, [load]);
 
   useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === THEME_STORAGE_KEY && (event.newValue === "light" || event.newValue === "dark")) setDark(event.newValue === "dark");
+    };
+    window.addEventListener("storage", sync);
+    return () => window.removeEventListener("storage", sync);
+  }, []);
+
+  useEffect(() => {
     document.documentElement.dataset.theme = dark ? "dark" : "light";
     try {
       window.localStorage.setItem(THEME_STORAGE_KEY, dark ? "dark" : "light");
@@ -221,26 +249,48 @@ function Dashboard() {
   const dashboardReady = Boolean(config);
 
   useEffect(() => {
-    if (!dashboardReady) return;
+    if (!dashboardReady || deviceAddress !== null) return;
     const frame = window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "instant" }));
     return () => window.cancelAnimationFrame(frame);
-  }, [active, dashboardReady]);
+  }, [active, dashboardReady, deviceAddress]);
 
-  useEffect(() => {
-    const syncSectionFromHash = () => {
-      setActive(sectionFromHash());
-      window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "instant" }));
-    };
-    window.addEventListener("hashchange", syncSectionFromHash);
-    return () => window.removeEventListener("hashchange", syncSectionFromHash);
-  }, []);
-
-  const showSection = (id: SectionID) => {
-    if (window.location.hash !== `#${id}`) window.history.pushState(null, "", `#${id}`);
+  const showSection = useCallback(async (id: SectionID, address: string | null = null, fromHistory = false) => {
+    if (id !== active && hasUnsavedChanges() && !await confirmDiscard()) {
+      if (fromHistory) history.replaceState(null, "", `#${active}`);
+      return false;
+    }
+    if (!fromHistory && location.hash !== `#${id}`) history.pushState(null, "", `#${id}`);
+    // Re-selecting LAN exits a deep link. Preserve ordinary, user-entered filters.
+    if (id !== active || address !== null || deviceAddress) setDeviceTarget({ address });
     setActive(id);
     setMenuOpen(false);
-    window.requestAnimationFrame(() => window.scrollTo({ top: 0, behavior: "instant" }));
-  };
+    setNotificationsOpen(false);
+    if (address === null) window.requestAnimationFrame(() => {
+      window.scrollTo({ top: 0, behavior: "instant" });
+      document.getElementById("dashboard-title")?.focus({ preventScroll: true });
+    });
+    return true;
+  }, [active, deviceAddress]);
+
+  useEffect(() => {
+    const syncSection = () => void showSection(sectionFromHash(), null, true);
+    const beforeUnload = (event: BeforeUnloadEvent) => {
+      if (!hasUnsavedChanges()) return;
+      event.preventDefault();
+      event.returnValue = "";
+    };
+    window.addEventListener("hashchange", syncSection);
+    window.addEventListener("beforeunload", beforeUnload);
+    return () => {
+      window.removeEventListener("hashchange", syncSection);
+      window.removeEventListener("beforeunload", beforeUnload);
+    };
+  }, [showSection]);
+
+  const deviceNavigation = useMemo(() => ({
+    ...deviceTarget,
+    open: (address: string) => showSection("network", address),
+  }), [deviceTarget, showSection]);
 
   const navigateToSection = (event: MouseEvent<HTMLAnchorElement>, id: SectionID) => {
     event.preventDefault();
@@ -302,6 +352,7 @@ function Dashboard() {
       mutate(next, fields);
     }, success).then(saved => {
       // Secret-only changes return the same masked config and do not remount the form.
+      if (saved) delete form.dataset.unsaved;
       if (saved) for (const input of secrets) {
         if (input.value === fields.get(input.name)) input.value = "";
       }
@@ -331,11 +382,15 @@ function Dashboard() {
   };
 
   const applyGatewayMonitoring = (settings: GatewaySettings) => {
+    if (busy || readOnly || !gatewaySettings) return;
     void (async () => {
       setBusy(true);
       setNotice("");
       setError("");
       try {
+        const latest = await apiFetch("/api/v1/gateway/settings", { cache: "reload" });
+        if (!latest.ok) throw new Error("Cannot verify the current monitoring settings. Your changes have not been sent.");
+        assertUnchanged(gatewaySettings, await latest.json());
         const response = await apiFetch("/api/v1/gateway/settings", {
           method: "PUT",
           headers: { "Content-Type": "application/json" },
@@ -492,7 +547,8 @@ function Dashboard() {
     } finally { setBusy(false); }
   };
 
-  const runtime = system.runtime || {};
+  const runtime = systemStale ? { ...system.runtime, available: false, storage: undefined,
+    dhcp_lease_status: { available: false, collected_at: "", rejected_entries: 0, truncated: false } } : system.runtime || {};
   const memoryPercent = runtime.memory_total_bytes ? Math.round(((runtime.memory_used_bytes || 0) / runtime.memory_total_bytes) * 100) : 0;
   const diskPercent = runtime.disk_total_bytes ? Math.round(((runtime.disk_used_bytes || 0) / runtime.disk_total_bytes) * 100) : 0;
   const leases = useMemo(() => runtime.dhcp_leases || [], [runtime.dhcp_leases]);
@@ -504,98 +560,127 @@ function Dashboard() {
   const activeLabel = navigation.find(([id]) => id === active)?.[1] || "Overview";
   const failingChecks = health?.checks?.filter((check) => check.state !== "healthy") ?? [];
   const riskCount = dnsRisk?.new_count ?? 0;
-  const alertCount = failingChecks.length + (system.recovery_required ? 1 : 0) + riskCount;
-  const alertSummary = healthUnavailable
-    ? "Appliance health could not be read, so alert state is unknown."
-    : system.recovery_required
-      ? `Recovery required. ${failingChecks.length} additional check(s) need attention.`
-      : failingChecks.length === 0
-        ? "No active appliance alerts. All health checks are passing."
-        : `${failingChecks.length} check(s) need attention: ${failingChecks.map((check) => check.label).join(", ")}.`;
+  const recoveryRequired = Boolean(system.recovery_required || health?.state === "recovery_required");
+  const alertTarget = recoveryRequired ? "recovery" : failingChecks.length || healthUnavailable || systemStale
+    ? "overview" : riskCount ? "dns-activity" : "overview";
+  const alerts = [
+    recoveryRequired && "Recovery required.",
+    systemStale && "System data may be out of date.",
+    healthUnavailable && "Appliance health could not be read.",
+    failingChecks.length > 0 && `Checks needing attention: ${failingChecks.map(check => check.label).join(", ")}.`,
+    riskCount > 0 && `${riskCount} new DNS risk alert${riskCount === 1 ? "" : "s"}.`,
+  ].filter(Boolean);
+  const alertSummary = alerts.join(" ") || "No active appliance alerts. All health checks are passing.";
 
   const Overview = design === "studio" ? StudioOverview : ClassicOverview;
+  const notificationButton = (className: string) => (
+    <button aria-label={`Notifications: ${alertSummary}`} className={className}
+      onClick={async () => { if (await showSection(alertTarget)) setNotificationsOpen(true); }} type="button">
+      <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
+      {alerts.length > 0 && <i aria-hidden="true" />}
+    </button>
+  );
 
   return (
     <div className="dashboard-app">
-      <aside className={menuOpen ? "dashboard-sidebar is-open" : "dashboard-sidebar"}>
+      <a inert={menuOpen} className="dashboard-skip" href="#dashboard-title" onClick={event => {
+        event.preventDefault();
+        document.getElementById("dashboard-title")?.focus();
+      }}>Skip to content</a>
+      <MobileNavigationBehavior open={menuOpen} setOpen={setMenuOpen} />
+      <aside id="dashboard-sidebar" className={menuOpen ? "dashboard-sidebar is-open" : "dashboard-sidebar"}>
         <div className="dashboard-brand">{design === "studio" && <span className="studio-brand-mark" aria-hidden="true"><svg viewBox="0 0 32 32"><path d="M7 24V8l9 9 9-9v16" fill="none" stroke="currentColor" strokeWidth="3"/></svg></span>}<div className="dashboard-brand-title"><strong>{design === "studio" ? "minimal." : "minimalrouter"}</strong>{design === "studio" && <small>ROUTER OS</small>}</div></div>
         <nav className="dashboard-navigation" aria-label="Router sections">
+          <div className="dashboard-shortcuts">
+            <DashboardSearch sections={navigation} navigate={showSection}
+              readOnly={readOnly}
+              preferences={choice => {
+                setMenuOpen(false);
+                setAppearanceOpen(choice === "appearance");
+                setAccountOpen(choice === "account");
+              }}
+              devices={() => showSection("network", "")}
+              updates={() => { setMenuOpen(false); setUpdateDialogOpen(true); }}
+            />
+            {menuOpen && notificationButton("mobile-notifications")}
+          </div>
           {navigationGroups.map((group) => <section className="dashboard-nav-group" key={group.label || "top"}>
             {group.label !== "" && <h2>{group.label}</h2>}
             <div>{group.items.map(([id, label]) => (
-              <a className={active === id ? "is-active" : ""} href={`#${id}`} key={id} onClick={(event) => navigateToSection(event, id)}><svg className="dashboard-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{navIcons[id]}</svg><span>{label}</span>{id === "dns-activity" && riskCount > 0 && <b className="dns-risk-nav-count" aria-label={`${riskCount} new alerts`}>{riskCount > 99 ? "99+" : riskCount}</b>}</a>
+              <a className={active === id ? "is-active" : ""} aria-current={active === id ? "page" : undefined} href={`#${id}`} key={id} onClick={(event) => navigateToSection(event, id)}><svg className="dashboard-nav-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.75" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{navIcons[id]}</svg><span>{label}</span>{id === "dns-activity" && riskCount > 0 && <b className="dns-risk-nav-count" aria-label={`${riskCount} new alerts`}>{riskCount > 99 ? "99+" : riskCount}</b>}</a>
             ))}</div>
           </section>)}
         </nav>
         <div className="dashboard-sidebar-footer">
           {updateBadge
-            ? <button className="sidebar-update-button" onClick={() => setUpdateDialogOpen(true)} type="button">
+            ? <button className="sidebar-update-button" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setUpdateDialogOpen(true); }} type="button">
                 <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 19V5M5 12l7-7 7 7" /></svg>
                 <span>{updateBadge}</span>
               </button>
-            : <button className="sidebar-update-link" onClick={() => setUpdateDialogOpen(true)} type="button">Updates</button>}
+            : <button className="sidebar-update-link" onClick={event => { event.currentTarget.focus({ preventScroll: true }); setUpdateDialogOpen(true); }} type="button">Updates</button>}
           <div className="dashboard-brand-revision">Minimal Router OS <span>{system.version && system.version !== "dev" ? system.version : `r${config.revision}`}</span></div>
         </div>
       </aside>
 
-      <main className="dashboard-main">
+      <main className="dashboard-main" inert={menuOpen}>
         <header className="dashboard-topbar classic-topbar">
-          <button aria-label="Open navigation" className="dashboard-menu" onClick={() => setMenuOpen((value) => !value)} type="button">☰</button>
-          <div className="classic-page-heading"><h1>{activeLabel}</h1></div>
+          <div className="classic-page-heading"><h1 id="dashboard-title" tabIndex={-1}>{activeLabel}</h1></div>
           <div className="classic-topbar-actions">
-            <div className="classic-live-sync"><i aria-hidden="true" /><span><strong>Live</strong><small>{lastRefresh ? `Updated ${lastRefresh.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : "Connecting"}</small></span></div>
-            <AppearancePicker design={design} onDesign={setDesign} dark={dark} onDark={setDark} />
+            <div className="classic-live-sync"><i aria-hidden="true" /><span><strong>{systemStale ? "Out of date" : "Live"}</strong><small>{lastRefresh ? `Updated ${lastRefresh.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}` : systemStale ? "Unavailable" : "Connecting"}</small></span></div>
+            <AppearancePicker open={appearanceOpen} setOpen={setAppearanceOpen}
+              design={design} onDesign={setDesign} dark={dark} onDark={setDark} />
             <button title={dark ? "Switch to light mode" : "Switch to dark mode"} aria-pressed={dark} className="classic-topbar-button" onClick={() => setDark((value) => !value)} type="button" aria-label="Toggle appearance">
               {dark
                 ? <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M20.7 15.2A8.5 8.5 0 0 1 8.8 3.3 8.5 8.5 0 1 0 20.7 15.2Z" /></svg>
                 : <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3.8" /><path d="M12 2v2M12 20v2M4.93 4.93l1.42 1.42M17.65 17.65l1.42 1.42M2 12h2M20 12h2M4.93 19.07l1.42-1.42M17.65 6.35l1.42-1.42" /></svg>}
             </button>
-            <button aria-label={`Notifications: ${riskCount ? `${riskCount} new DNS risk alerts. ` : ""}${alertSummary}`} className="classic-topbar-button classic-notification-button" onClick={() => { showSection(riskCount ? "dns-activity" : "overview"); setNotice(alertSummary); }} type="button">
-              <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" /></svg>
-              {alertCount > 0 && <i aria-hidden="true" />}
-            </button>
-            <a aria-label="Help and operator guide" className="classic-topbar-button classic-help-button" href="/help.html" rel="noreferrer" target="_blank"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9.2" /><path d="M9.2 9.2a2.8 2.8 0 1 1 3.9 2.6c-.7.3-1.1.8-1.1 1.6" /><circle cx="12" cy="16.8" r=".5" /></svg><span>Help</span></a>
-            <ProfileMenu changePassword={changePassword} logout={logout} error={error} setError={setError} openUpdates={() => setUpdateDialogOpen(true)} updateAvailable={Boolean(updates.status?.update_available)} />
+            {notificationButton("classic-topbar-button classic-notification-button")}
+            <a aria-label="Help and operator guide" className="classic-topbar-button classic-help-button" href={`${import.meta.env.BASE_URL}help.html`} rel="noreferrer" target="_blank"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="9.2" /><path d="M9.2 9.2a2.8 2.8 0 1 1 3.9 2.6c-.7.3-1.1.8-1.1 1.6" /><circle cx="12" cy="16.8" r=".5" /></svg><span>Help</span></a>
+            <ProfileMenu open={accountOpen} setOpen={setAccountOpen}
+              changePassword={changePassword} logout={logout} error={error} setError={setError} openUpdates={() => setUpdateDialogOpen(true)} updateAvailable={Boolean(updates.status?.update_available)} />
           </div>
         </header>
 
         {readOnly && <div className="dashboard-alert is-warning" role="status">Read-only session. Sign out and sign back in to make changes.</div>}
         {(error || liveError) && <div className="dashboard-alert is-error" role="alert">{error || liveError}<button aria-label="Dismiss error" onClick={() => error ? setError("") : setLiveError("")} type="button">✕</button></div>}
+        {notificationsOpen && <div className={`dashboard-alert ${alerts.length ? "is-warning" : "is-success"}`} role="status">{alertSummary}<button aria-label="Dismiss notifications" onClick={() => setNotificationsOpen(false)} type="button">✕</button></div>}
         {notice && <div className="dashboard-alert is-success" role="status">{notice}<button aria-label="Dismiss notice" onClick={() => setNotice("")} type="button">✕</button></div>}
         {system.recovery_required && <div className="dashboard-alert is-error" role="alert"><strong>Recovery required:</strong> {system.recovery_reason || "Canonical reconciliation failed."}<button className="button primary classic-alert-recover" disabled={busy || readOnly} onClick={() => void triggerRecovery()} type="button">{busy ? "Recovering..." : "Reconcile now"}</button></div>}
         {pendingTx && <PendingChangeBanner key={pendingTx.id} transaction={pendingTx} config={config}
           disabled={busy || readOnly} recoveryRequired={!!system.recovery_required || (pendingTx.state === "RecoveryRequired" && system.recovery_required !== false)}
-          refresh={load} resolve={resolvePending} />}
+          refresh={refreshAfterDeadline} resolve={resolvePending} />}
 
-        {active === "overview" && <Overview config={config} system={system} runtime={runtime} gatewaySummary={gatewaySummary} gatewayTargetCount={gatewaySettings?.targets.length ?? 0} memoryPercent={memoryPercent} diskPercent={diskPercent} lastRefresh={lastRefresh} health={health} healthUnavailable={healthUnavailable} onOpenUpdates={() => setUpdateDialogOpen(true)} />}
-        {active !== "dns-activity" && (riskCount > 0 || active === "overview" || active === "security" || active === "dns-filter") && <DNSRiskCallout onOpen={() => showSection("dns-activity")} />}
-        {active === "security" && <SecuritySettings config={config} onError={setError} />}
-        {active !== "security" && !(active === "overview" && design === "studio") && (
-          <DashboardSections
-            key={active}
-            active={active}
-            health={healthUnavailable ? null : health}
-            applyConfig={applyConfig}
-            applyGatewayMonitoring={applyGatewayMonitoring}
-            busy={busy}
-            networkChangePending={!!pendingTx}
-            config={config}
-            gatewaySummary={gatewaySummary}
-            gatewaySettings={gatewaySettings}
-            leases={leases}
-            load={load}
-            setError={setError}
-            submitCloudflare={submitCloudflare}
-            submitSquid={submitSquid}
-            submitWiFi={submitWiFi}
-            submitWireGuardClient={submitWireGuardClient}
-            toggleWGClient={toggleWGClient}
-            toggleCloudflare={toggleCloudflare}
-            toggleSquid={toggleSquid}
-            toggleWiFi={toggleWiFi}
-            runtime={runtime}
-          />
-        )}
+        <DeviceNavigation.Provider value={deviceNavigation}>
+          {active !== "dns-activity" && (riskCount > 0 || active === "overview" || active === "security" || active === "dns-filter") && <DNSRiskCallout onOpen={() => showSection("dns-activity")} />}
+          {active === "overview" && <Overview config={config} system={system} runtime={runtime} gatewaySummary={gatewaySummary} gatewayTargetCount={gatewaySettings?.targets.length ?? 0} memoryPercent={memoryPercent} diskPercent={diskPercent} lastRefresh={lastRefresh} health={health} healthUnavailable={healthUnavailable} onOpenUpdates={() => setUpdateDialogOpen(true)} />}
+          {active === "security" && <SecuritySettings config={config} onError={setError} />}
+          {active !== "security" && !(active === "overview" && design === "studio") && (
+            <DashboardSections
+              key={active}
+              active={active}
+              health={healthUnavailable ? null : health}
+              applyConfig={applyConfig}
+              applyGatewayMonitoring={applyGatewayMonitoring}
+              busy={busy}
+              networkChangePending={!!pendingTx}
+              config={config}
+              gatewaySummary={gatewaySummary}
+              gatewaySettings={gatewaySettings}
+              leases={leases}
+              load={load}
+              setError={setError}
+              submitCloudflare={submitCloudflare}
+              submitSquid={submitSquid}
+              submitWiFi={submitWiFi}
+              submitWireGuardClient={submitWireGuardClient}
+              toggleWGClient={toggleWGClient}
+              toggleCloudflare={toggleCloudflare}
+              toggleSquid={toggleSquid}
+              toggleWiFi={toggleWiFi}
+              runtime={runtime}
+            />
+          )}
+        </DeviceNavigation.Provider>
       </main>
 
       {updateDialogOpen && <UpdateDialog controller={updates} readOnly={readOnly} onClose={() => setUpdateDialogOpen(false)} />}

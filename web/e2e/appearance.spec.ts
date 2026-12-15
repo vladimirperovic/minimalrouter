@@ -18,10 +18,23 @@ async function stub(page: Page, health: unknown = HEALTH) {
   return mutations;
 }
 async function picker(page: Page) {
-  const button = page.getByRole('button', { name: 'Choose theme', exact: true });
+  const button = page.getByRole('button', { name: /^Choose theme, (Noema|Studio)$/ });
   if (await button.getAttribute('aria-expanded') !== 'true') await button.click();
   return page.getByRole('region', { name: 'Appearance preferences' });
 }
+
+test('Studio keeps all router sections visible on laptop and desktop screens', async ({ page, isMobile }) => {
+  test.skip(isMobile, 'The phone uses a navigation drawer');
+  await stub(page);
+  await page.addInitScript(() => localStorage.setItem('minimalrouter:design', 'studio'));
+  await page.goto('/#overview');
+  const nav = page.getByRole('navigation', { name: 'Router sections' });
+  await expect(nav.getByRole('link')).toHaveCount(15);
+  for (const [width, height] of [[1366, 768], [1440, 900]]) {
+    await page.setViewportSize({ width, height });
+    await expect(nav.getByRole('link', { name: 'Logs' })).toBeInViewport({ ratio: 0.99 });
+  }
+});
 
 test('design and color are independent, persist after reload, and switching preserves form drafts', async ({ page }) => {
   const mutations = await stub(page);
@@ -35,7 +48,7 @@ test('design and color are independent, persist after reload, and switching pres
   await expect(page.locator('html')).toHaveAttribute('data-design', 'studio');
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'dark');
   await page.keyboard.press('Escape');
-  await expect(page.getByRole('button', { name: 'Choose theme', exact: true })).toBeFocused();
+  await expect(page.getByRole('button', { name: /^Choose theme, (Noema|Studio)$/ })).toBeFocused();
   await expect(draft).toHaveValue('a theme switch keeps this draft');
   await page.reload();
   await expect(page.locator('html')).toHaveAttribute('data-design', 'studio');
@@ -99,9 +112,9 @@ test('Studio samples actual byte counters and clears stale throughput after a fa
   await page.addInitScript(() => localStorage.setItem('minimalrouter:design', 'studio'));
   let failed = false;
   let counter = 0;
-  await page.route('**/api/v1/system', route => failed
+  await page.route('**/api/v1/system?view=bandwidth', route => failed
     ? route.fulfill({ status: 503, body: '{}' })
-    : route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...SYSTEM, runtime: { ...SYSTEM.runtime, rx_bytes: ++counter * 1e7, tx_bytes: counter * 1e6 } }) }));
+    : route.fulfill({ json: { runtime: { available: true, counter_interface: 'ppp0', rx_bytes: ++counter * 1e7, tx_bytes: counter * 1e6 } } }));
   await page.goto('/#overview');
   await expect(page.locator('.studio-chart-line').first()).toBeVisible({ timeout: 20000 });
   failed = true;
@@ -116,4 +129,24 @@ test('Studio retains critical storage warnings', async ({ page }) => {
   await page.route('**/api/v1/system', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...SYSTEM, runtime: { ...SYSTEM.runtime, storage: { ...SYSTEM.runtime.storage, level: 'critical', usage_percent: 94 } } }) }));
   await page.goto('/#overview');
   await expect(page.getByRole('alert').filter({ hasText: 'Storage critical (94% used)' })).toBeVisible();
+});
+test("operator guide search and color mode work when loaded directly", async ({ page, isMobile }) => {
+  await page.emulateMedia({ colorScheme: "dark" });
+  await page.goto("/help.html");
+  const search = page.getByRole("searchbox", { name: "Search help" });
+  await search.fill("unlikely-operator-query-1122");
+  await expect(page.locator(".chapter:visible")).toHaveCount(0);
+  await expect(page.locator("#helpCount")).toHaveText(/^0 \/ /);
+  await search.clear();
+  await expect(page.locator("#network")).toBeVisible();
+  if (isMobile) {
+    await page.getByRole("button", { name: "Table of contents" }).click();
+    await expect(page.getByRole("navigation", { name: "Guide chapters" })).toBeVisible();
+  }
+  const color = await page.locator("body").evaluate(node => getComputedStyle(node).backgroundColor);
+  await page.getByRole("button", { name: "Toggle theme" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+  await expect(page.locator("body")).not.toHaveCSS("background-color", color);
+  await page.reload();
+  await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
 });

@@ -15,6 +15,10 @@ export default function DNSExemptCard({ config, devices, canEdit, error, onChang
   // Reserved devices can be exempted; an exempt device whose reservation was
   // removed stays visible so the exemption can still be switched off.
   const rows = devices.filter((device) => device.reserved || exempt.has(device.ip));
+  const listed = new Set(rows.map(device => device.ip));
+  for (const { ip_address: ip, hostname } of exemptionsOf(config)) {
+    if (!listed.has(ip)) rows.push({ ip, name: hostname || ip, reserved: false });
+  }
   const needle = search.trim().toLowerCase();
   const visible = rows.filter((device) => `${device.name} ${device.ip}`.toLowerCase().includes(needle));
   return <article className="dns-protection-card dns-exempt-card" aria-label="Devices outside DNS protection">
@@ -36,10 +40,10 @@ export default function DNSExemptCard({ config, devices, canEdit, error, onChang
       const blocker = exemptionBlocker(config, device);
       return <li key={device.ip} className={`dns-exempt-row ${on ? "is-exempt" : ""}`}>
         <div><strong>{device.name || device.ip}</strong><code>{device.ip}</code>{blocker && <small>{blocker}</small>}</div>
-        <label className="dns-toggle"><span className="sr-only">{on ? "Apply" : "Skip"} DNS protection for {device.name || device.ip}</span><input type="checkbox" checked={on} disabled={!canEdit || Boolean(blocker)} onChange={() => onChange(device, !on)}/><span/></label>
+        <label className="dns-toggle"><span className="sr-only">Skip DNS protection for {device.name || device.ip}</span><input type="checkbox" checked={on} disabled={!canEdit || Boolean(blocker)} onChange={() => onChange(device, !on)}/><span/></label>
       </li>;
     })}</ul>
-    {!visible.length && <p className="dns-message">{rows.length ? "No device matches that search." : "No reserved devices yet. Give a device a DHCP reservation on the Network page first, so the exception cannot move to another device."}</p>}
+    {!visible.length && <p className="dns-message">{rows.length ? "No device matches that search." : <>Reserve an IP in <a href="#network">LAN &amp; DHCP</a> first so the exception stays with the right device.</>}</p>}
     <p className="dns-exempt-note">An exempt device also skips the DNS enforcement presets. Names that only the router knows (local DNS records and DHCP names) and DNS Activity do not cover it. Apply and confirm like any network change.</p>
   </article>;
 }

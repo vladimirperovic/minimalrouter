@@ -27,7 +27,7 @@
 :root:root .appearance-modes input:checked + span { background: var(--surface-raised); color: var(--text); box-shadow: 0 1px 4px #0001; font-weight: 600; }
 :root:root .appearance-modes input:focus-visible + span { outline: 2px solid var(--accent); }
 :root:root .appearance-footnote { color: var(--text-tertiary); font-size: 10px; }
-@media(max-width: 600px) {
+@media(max-width: 760px) {
   :root:root .appearance-trigger span { display: none; }
   :root:root .appearance-trigger { padding: 8px; width: 36px; }
   :root:root .appearance-options { position: fixed; top: 76px; right: 16px; }

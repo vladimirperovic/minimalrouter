@@ -4,7 +4,7 @@ import type { DNSFilterPolicy } from "../src/api-types";
 import type { DNSOperation } from "../src/lib/dnsProtection";
 import { acceptConfirms } from "./fixtures/confirm";
 
-async function fixture(page: Page) {
+async function fixture(page: Page, autoAccept = true) {
   const state = { policy: { revision:7,categories:{},exceptions:[] } as DNSFilterPolicy, operation: undefined as DNSOperation | undefined, failStatus:false, checks:[] as Route[], holdChecks:false, statusReads:0 };
   const profile = { id:"kids",name:"Kids tablet",enabled:true,ip_addresses:["192.168.1.50"],services:["youtube"],schedule:{day_windows:{monday:[{start:"19:30",end:"22:30"}],tuesday:[{start:"07:15",end:"08:45"}]}} };
   const reserved = [{id:"laptop",hostname:"Laptop",mac:"02:00:00:00:00:14",ip_address:"192.168.1.14"}];
@@ -34,9 +34,43 @@ async function fixture(page: Page) {
     const responses:Record<string,unknown> = {"/api/v1/auth/session":{authenticated:true,csrf_token:"test"},"/api/v1/system":SYSTEM,"/api/v1/health":HEALTH,"/api/v1/gateway/summary":GW_SUMMARY,"/api/v1/gateway/settings":GW_SETTINGS,"/api/v1/snapshots":[],"/api/v1/devices/pauses":{pauses:[]}};
     return json(responses[path] ?? {});
   });
-  await acceptConfirms(page);
-  return {state,writes};
+  if (autoAccept) await acceptConfirms(page);
+  return {state,writes,config};
 }
+
+test("a DNS profile preview owns keyboard focus and preserves an unrelated newer edit", async ({ page }) => {
+  const { config, writes } = await fixture(page, false);
+  await page.goto("/#dns-filter");
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByLabel("Profile name", { exact: true }).fill("Updated tablet");
+  config.revision++;
+  config.dhcp.lease_time = "6h";
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  await expect(page.locator("[data-mr-confirm-cancel]")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.locator("[data-mr-confirm-accept]")).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(page.getByLabel("Profile name", { exact: true })).toHaveValue("Updated tablet");
+  await page.getByRole("button", { name: "Save profile", exact: true }).click();
+  await expect(page.locator("[data-mr-confirm-cancel]")).toBeFocused();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("dialog")).toBeHidden();
+  expect(writes.filter(write => write.path === "/api/v1/config")).toMatchObject([
+    { body: { revision: config.revision, dhcp: { lease_time: "6h" }, adguard: { device_profiles: [{ name: "Updated tablet" }] } } },
+  ]);
+});
+
+test("a DNS exemption can be removed after its DHCP reservation disappears", async ({ page }) => {
+  const { config, writes } = await fixture(page);
+  Object.assign(config.adguard, { exempt_devices: [{ hostname: "old-box", ip_address: "192.168.1.99" }] });
+  await page.goto("/#dns-filter");
+  const checkbox = page.getByLabel("Skip DNS protection for old-box");
+  await expect(checkbox).toBeChecked();
+  await checkbox.click();
+  await expect.poll(() => writes.filter(write => write.path === "/api/v1/config")).toHaveLength(1);
+  expect(writes.find(write => write.path === "/api/v1/config")!.body).not.toHaveProperty("adguard.exempt_devices");
+});
 
 test("retains draft through navigation, failed status and failed asynchronous apply",async ({page}) => {
   const {state} = await fixture(page); await page.goto("/#dns-filter");

@@ -1872,7 +1872,19 @@ paths:
       operationId: getSystemStatus
       security:
         - sessionCookie: []
+      parameters:
+        - in: query
+          name: view
+          description: >
+            Omit for full system status. With bandwidth, the response contains
+            only runtime.available and, when both WAN counters are readable,
+            runtime.counter_interface, runtime.sampled_at_ms, runtime.rx_bytes and runtime.tx_bytes.
+          schema:
+            type: string
+            enum: [bandwidth]
       responses:
+        '400':
+          description: Unsupported system view
         '200':
           description: System status summary
           content:
@@ -1894,8 +1906,24 @@ paths:
                     type: boolean
                   runtime:
                     type: object
-                    description: Real Linux runtime telemetry; available=false in the macOS preview
+                    description: Linux runtime telemetry. Other platforms return available=false.
                     properties:
+                      available:
+                        type: boolean
+                      counter_interface:
+                        type: string
+                        description: Interface sampled in the bandwidth view. Reset rate calculations when this changes.
+                      sampled_at_ms:
+                        type: integer
+                        format: int64
+                        minimum: 0
+                        description: Monotonic milliseconds since the first sample in this server process. Only differences between samples are meaningful.
+                      rx_bytes:
+                        type: integer
+                        minimum: 0
+                      tx_bytes:
+                        type: integer
+                        minimum: 0
                       dhcp_leases:
                         type: array
                         description: Current bounded dnsmasq IPv4 lease table; empty when unavailable

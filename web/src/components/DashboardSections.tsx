@@ -3,6 +3,7 @@ import type { ApplyConfig } from "../lib/configuration";
 import { assertUnchanged } from "../lib/network";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import type { FormEvent } from "react";
+import { confirmDiscard, trackFormEdits } from "../lib/unsavedChanges";
 import { apiFetch, useReadOnlySession } from "../lib/api";
 // Keep base styles ahead of the theme overrides in main.tsx, independent
 // of which section the operator visits first.
@@ -181,6 +182,7 @@ function WGClientPanel({
       }
       if (!privateKeyInput.current) return;
       privateKeyInput.current.value = body.private_key;
+      if (privateKeyInput.current.form) privateKeyInput.current.form.dataset.unsaved = "true";
       setLocalPublicKey(body.public_key);
       setCopied(false);
       if (navigator.clipboard?.writeText) {
@@ -214,7 +216,7 @@ function WGClientPanel({
             <p>Reach a remote site — the office can only respond, never reach back into your home.</p>
           </div>
         </div>
-        <label className="checkbox-row wg-client-toggle"><input checked={cfg.enabled} disabled={busy || generating} type="checkbox" onChange={(e) => onToggle(e.target.checked)} /><span>{cfg.enabled ? "Enabled" : "Disabled"}</span></label>
+        <label className="checkbox-row wg-client-toggle"><input checked={cfg.enabled} disabled={busy || generating} type="checkbox" onChange={(e) => onToggle(e.target.checked)} />Enable outbound tunnel <span className={`demo-status-badge ${cfg.enabled ? "is-good" : "is-muted"}`} aria-hidden="true">{cfg.enabled ? "Enabled" : "Disabled"}</span></label>
       </div>
 
       {cfg.enabled && (
@@ -234,18 +236,18 @@ function WGClientPanel({
         </div>
       )}
 
-      <form className="settings-form" onSubmit={onSubmit}>
+      <form onChange={trackFormEdits} className="settings-form" onSubmit={onSubmit}>
         <div className="form-grid two">
-          <label className="field form-span"><span>Remote endpoint</span><input defaultValue={cfg.endpoint} name="client_endpoint" placeholder="office.example.com:51820" required /></label>
+          <label className="field form-span"><span>Remote endpoint</span><input disabled={busy} defaultValue={cfg.endpoint} name="client_endpoint" placeholder="office.example.com:51820" required /></label>
           <label className="field form-span">
             <span>Remote public key</span>
-            <input defaultValue={cfg.public_key} name="client_public_key" placeholder="Paste the remote peer's public key" required />
+            <input disabled={busy} defaultValue={cfg.public_key} name="client_public_key" placeholder="Paste the remote peer's public key" required />
           </label>
-          <label className="field"><span>Local tunnel address</span><input defaultValue={cfg.address} name="client_address" placeholder="10.7.0.2/32" required /></label>
-          <label className="field"><span>Remote networks, comma separated</span><input defaultValue={(cfg.allowed_ips || []).join(", ")} name="client_allowed_ips" placeholder="10.7.0.0/24" required /></label>
-          <label className="field"><span>Persistent keepalive (s)</span><input defaultValue={cfg.persistent_keepalive ?? 25} min="0" max="65535" name="client_keepalive" type="number" required /></label>
-          <label className="field"><span>Preshared key (optional)</span><input autoComplete="new-password" disabled={removePreshared} name="client_preshared_key" placeholder={cfg.preshared_key ? "Leave blank to keep saved key" : "Optional"} type="password" /></label>
-          <label className="field"><span>Local private key</span><input autoComplete="new-password" ref={privateKeyInput} disabled={generating} name="client_private_key" onChange={() => setLocalPublicKey("")} placeholder="Leave blank to keep saved key" type="password" /></label>
+          <label className="field"><span>Local tunnel address</span><input disabled={busy} defaultValue={cfg.address} name="client_address" placeholder="10.7.0.2/32" required /></label>
+          <label className="field"><span>Remote networks, comma separated</span><input disabled={busy} defaultValue={(cfg.allowed_ips || []).join(", ")} name="client_allowed_ips" placeholder="10.7.0.0/24" required /></label>
+          <label className="field"><span>Persistent keepalive (s)</span><input disabled={busy} defaultValue={cfg.persistent_keepalive ?? 25} min="0" max="65535" name="client_keepalive" type="number" required /></label>
+          <label className="field"><span>Preshared key (optional)</span><input autoComplete="new-password" disabled={busy || removePreshared} name="client_preshared_key" placeholder={cfg.preshared_key ? "Leave blank to keep saved key" : "Optional"} type="password" /></label>
+          <label className="field"><span>Local private key</span><input autoComplete="new-password" ref={privateKeyInput} disabled={busy || generating} name="client_private_key" onChange={() => setLocalPublicKey("")} placeholder="Leave blank to keep saved key" type="password" /></label>
           {cfg.preshared_key && <label className="checkbox-row"><input type="checkbox" name="remove_preshared_key" checked={removePreshared} disabled={busy} onChange={e => setRemovePreshared(e.target.checked)} /><span>Remove stored preshared key</span></label>}
         </div>
         <div className="wg-client-keygen">
@@ -278,7 +280,7 @@ const WIFI_CHANNELS: Record<string, number[]> = {
   "5ghz": [36, 40, 44, 48],
 };
 
-function WiFiRadioFields({ band, channel }: { band: string; channel: number }) {
+function WiFiRadioFields({ band, channel, disabled }: { band: string; channel: number; disabled: boolean }) {
   const initialBand = WIFI_CHANNELS[band] ? band : "2.4ghz";
   const [selectedBand, setSelectedBand] = useState(initialBand);
   const channels = WIFI_CHANNELS[selectedBand];
@@ -289,14 +291,14 @@ function WiFiRadioFields({ band, channel }: { band: string; channel: number }) {
     <>
       <label className="field">
         <span>Band</span>
-        <select name="band" onChange={(event) => setSelectedBand(event.target.value)} value={selectedBand}>
+        <select disabled={disabled} name="band" data-initial={initialBand} onChange={(event) => setSelectedBand(event.target.value)} value={selectedBand}>
           <option value="2.4ghz">2.4 GHz</option>
           <option value="5ghz">5 GHz</option>
         </select>
       </label>
       <label className="field">
         <span>Channel</span>
-        <select key={selectedBand} defaultValue={String(selectedChannel)} name="channel">
+        <select disabled={disabled} key={selectedBand} defaultValue={String(selectedChannel)} name="channel">
           {channels.map((item) => <option key={item} value={item}>{item}</option>)}
         </select>
       </label>
@@ -314,6 +316,11 @@ export default function DashboardSections({
   const [providerChoice, setDdnsTab] = useState<string | null>(null);
   const ddnsTab = providerChoice ?? configuredProvider;
   const configuredProviderLabel = configuredProvider === "noip" ? "No-IP" : "Cloudflare";
+  const switchProvider = async (provider: string) => {
+    if (provider === ddnsTab) return;
+    if (document.querySelector('.ddns-form[data-unsaved="true"]') && !await confirmDiscard()) return;
+    setDdnsTab(provider);
+  };
   const viewingOtherProvider = ddnsTab !== configuredProvider;
   const [issued, setWgConfig] = useState<WireGuardClientArtifact | null>(null);
   const [addingPeer, setAddingPeer] = useState(false);
@@ -367,7 +374,8 @@ export default function DashboardSections({
     setError("");
     setAddingPeer(true);
     try {
-      const data = new FormData(e.currentTarget);
+      const form = e.currentTarget;
+      const data = new FormData(form);
       const res = await apiFetch("/api/v1/wireguard/peers", {
         method: "POST",
         body: JSON.stringify({
@@ -377,6 +385,8 @@ export default function DashboardSections({
       if (!res.ok) throw new Error(await apiErrorMessage(res, "Failed to add peer"));
       try {
         const artifact = await readPeerArtifact(res, config.revision);
+        form.reset();
+        delete form.dataset.unsaved;
         setWgConfig(artifact);
         downloadWireGuardConfig(artifact);
       } finally {
@@ -443,7 +453,7 @@ export default function DashboardSections({
   };
 
   return <SectionBoundary><Suspense fallback={<p role="status">Loading section…</p>}>
-{active === "overview" && <section className="dashboard-section overview-devices" id="overview-devices"><DeviceLeasesTable view="active" leases={leases} config={config} /></section>}
+{active === "overview" && <section className="dashboard-section overview-devices" id="overview-devices"><DeviceLeasesTable key={String(config.accounting?.enabled)} leaseStatus={runtime.dhcp_lease_status} leases={leases} config={config} /></section>}
 
 {active === "gateway" && <GatewayQualityPanel busy={busy} onApply={applyGatewayMonitoring} settings={gatewaySettings} summary={gatewaySummary} />}
 
@@ -454,7 +464,7 @@ export default function DashboardSections({
 {active === "traffic" && <TrafficPanel key={String(config.accounting?.enabled)} applyConfig={applyConfig} busy={saving} config={config} />}
 {active === "dns-activity" && <DNSActivityPanel busy={busy} />}
 
-{active === "qos" && <QoSPanel config={config} runtime={runtime.qos} busy={busy} applyConfig={applyConfig} />}
+{active === "qos" && <QoSPanel connected={runtime.available === true && runtime.wan_connected === true} config={config} runtime={runtime.qos} busy={busy} applyConfig={applyConfig} />}
 
 {active === "wireguard" && <section className="dashboard-section wireguard-workspace" id="wireguard">
   <section className="wg-page-hero" aria-labelledby="wg-page-title">
@@ -477,10 +487,10 @@ export default function DashboardSections({
     {!wanOff && needsWireGuardSetup && <p className="form-note" id="wg-setup-note">Add your first remote device below to set up and enable WireGuard.</p>}
     {!wanOff && wireGuardSetupUnknown && <p className="form-note" id="wg-setup-unknown">Server setup status is unavailable. Enabling will check the saved configuration first; add a remote device below if setup is needed.</p>}
     <dl className="wg-hero-metrics">
-      <div><dt>Interface</dt><dd>{config.wireguard.interface}</dd><small>{config.wireguard.address}</small></div>
-      <div><dt>Listen port</dt><dd>{config.wireguard.listen_port}</dd><small>UDP</small></div>
-      <div><dt>Peers online</dt><dd>{runtime.wireguard_active_peers ?? 0}<span> / {(config.wireguard.peers || []).filter((peer: WireGuardPeer) => peer.enabled).length}</span></dd><small>enabled devices</small></div>
-      <div><dt>Traffic</dt><dd>{formatBytes(runtime.wireguard_peers?.reduce((sum, peer) => sum + (peer.rx_bytes || 0) + (peer.tx_bytes || 0), 0) || 0)}</dd><small>received and sent</small></div>
+      <div><dt>Interface</dt><dd>{config.wireguard.interface}<small>{config.wireguard.address}</small></dd></div>
+      <div><dt>Listen port</dt><dd>{config.wireguard.listen_port}<small>UDP</small></dd></div>
+      <div><dt>Peers online</dt><dd>{runtime.wireguard_active_peers ?? 0}<span> / {(config.wireguard.peers || []).filter((peer: WireGuardPeer) => peer.enabled).length}</span><small>enabled devices</small></dd></div>
+      <div><dt>Traffic</dt><dd>{formatBytes(runtime.wireguard_peers?.reduce((sum, peer) => sum + (peer.rx_bytes || 0) + (peer.tx_bytes || 0), 0) || 0)}<small>received and sent</small></dd></div>
     </dl>
   </section>
 
@@ -556,10 +566,10 @@ export default function DashboardSections({
       <div className="card-title-row">
         <div className="wg-provision-title"><span aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg></span><div><h3>Add a remote device</h3><p>Minimal Router assigns the next free tunnel IP and creates a ready-to-import configuration.</p></div></div>
       </div>
-      <form className="settings-form" onSubmit={handleAddPeer}>
+      <form onChange={trackFormEdits} className="settings-form" onSubmit={handleAddPeer}>
         <div className="wg-add-form">
           <div className="wg-add-input">
-            <label className="field"><span>Device name</span><input id="wg-device-name" name="name" placeholder="e.g. MacBook Air" required autoFocus /></label>
+            <label className="field"><span>Device name</span><input disabled={peerBusy} id="wg-device-name" name="name" placeholder="e.g. MacBook Air" required /></label>
           </div>
           <div className="wg-add-summary">
             <div className="wg-add-assign">
@@ -594,15 +604,15 @@ export default function DashboardSections({
 {active === "cloudflare" && <section className="dashboard-section" id="cloudflare">
   <div className="dashboard-section-heading ddns-heading has-facts">
     <div className="subpage-hero-head"><div><p className="eyebrow">Optional integration</p><h2>Dynamic DNS</h2><p className="ddns-lead">Keep a hostname pointing at your router, even when your public IP changes.</p></div><span className={`classic-status-chip ${ddnsHeroTone(ddnsState(config.cloudflare.ddns_enabled, runtime.ddns))}`}>{ddnsStateLabel[ddnsState(config.cloudflare.ddns_enabled, runtime.ddns)]}</span></div>
-    <dl className="subpage-hero-facts"><div><dt>Provider</dt><dd>{configuredProviderLabel}</dd><small>{config.cloudflare.ddns_enabled ? "updates enabled" : "updates disabled"}</small></div><div><dt>Hostname</dt><dd>{breakable(runtime.ddns?.hostname || config.cloudflare.domain || "Not set")}</dd><small>public update target</small></div><div><dt>Registered IP</dt><dd>{runtime.ddns?.last_ip || "—"}</dd><small>{ddnsPublicNote(runtime.ddns)}</small></div><div><dt>Last update</dt><dd>{runtime.ddns?.last_update_epoch ? new Date(runtime.ddns.last_update_epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Never"}</dd><small>refresh every 5 minutes</small></div></dl>
+    <dl className="subpage-hero-facts"><div><dt>Provider</dt><dd>{configuredProviderLabel}<small>{config.cloudflare.ddns_enabled ? "updates enabled" : "updates disabled"}</small></dd></div><div><dt>Hostname</dt><dd className="ddns-hostname">{breakable(runtime.ddns?.hostname || config.cloudflare.domain || "Not set")}<small>public update target</small></dd></div><div><dt>Registered IP</dt><dd>{runtime.ddns?.last_ip || "—"}<small>{ddnsPublicNote(runtime.ddns)}</small></dd></div><div><dt>Last update</dt><dd>{runtime.ddns?.last_update_epoch ? new Date(runtime.ddns.last_update_epoch * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "Never"}<small>refresh every 5 minutes</small></dd></div></dl>
   </div>
 
   <div className="ddns-provider" role="tablist" aria-label="Dynamic DNS provider">
-    <button type="button" className={ddnsTab === "noip" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "noip"} onClick={() => setDdnsTab("noip")}>No-IP</button>
-    <button type="button" className={ddnsTab === "cloudflare" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "cloudflare"} onClick={() => setDdnsTab("cloudflare")}>Cloudflare</button>
+    <button type="button" className={ddnsTab === "noip" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "noip"} onClick={() => void switchProvider("noip")}>No-IP</button>
+    <button type="button" className={ddnsTab === "cloudflare" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "cloudflare"} onClick={() => void switchProvider("cloudflare")}>Cloudflare</button>
   </div>
 
-  <form className="settings-form ddns-form" key={JSON.stringify([{ ...config.cloudflare, ddns_enabled: undefined }, ddnsTab])} onSubmit={submitCloudflare}>
+  <form onChange={trackFormEdits} className="settings-form ddns-form" key={JSON.stringify([{ ...config.cloudflare, ddns_enabled: undefined }, ddnsTab])} onSubmit={submitCloudflare}>
     <input type="hidden" name="provider" value={ddnsTab} />
     <label className="checkbox-row">
       <input
@@ -623,15 +633,15 @@ export default function DashboardSections({
 
     {ddnsTab === "noip" ? (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
-        <label className="field"><span>No-IP username / DDNS Key username</span><input autoComplete="username" defaultValue={config.cloudflare.ddns_username || ""} name="username" /></label>
-        <label className="field form-span"><span>Provider credential</span><input autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
+        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
+        <label className="field"><span>No-IP username / DDNS Key username</span><input disabled={busy} autoComplete="username" defaultValue={config.cloudflare.ddns_username || ""} name="username" /></label>
+        <label className="field form-span"><span>Provider credential</span><input disabled={busy} autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     ) : (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
-        <label className="field"><span>Cloudflare zone</span><input defaultValue={config.cloudflare.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
-        <label className="field form-span"><span>API token</span><input autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
+        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
+        <label className="field"><span>Cloudflare zone</span><input disabled={busy} defaultValue={config.cloudflare.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
+        <label className="field form-span"><span>API token</span><input disabled={busy} autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     )}
 
@@ -645,13 +655,13 @@ export default function DashboardSections({
 </section>}
 
 {active === "squid" && <section className="dashboard-section" id="squid">
-  <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Optional service</p><h2>Squid forward proxy</h2><p className="section-copy">Provide authenticated, non-caching HTTP proxy access to trusted local clients without exposing the service to WAN.</p></div><span className={`classic-status-chip ${config.squid_proxy.enabled ? "" : "is-off"}`}>Proxy {config.squid_proxy.enabled ? "Enabled" : "Off"}</span></div><dl className="subpage-hero-facts"><div><dt>Configuration</dt><dd>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}</dd><small>runtime status not measured here</small></div><div><dt>Listener</dt><dd>{config.squid_proxy.port}</dd><small>LAN only</small></div><div><dt>Identity</dt><dd>{config.squid_proxy.username}</dd><small>password protected</small></div><div><dt>Restricted clients</dt><dd>{config.squid_proxy.restricted_ips?.filter((item) => item.enabled).length || 0}</dd><small>trusted local devices</small></div></dl></div>
+  <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Optional service</p><h2>Squid forward proxy</h2><p className="section-copy">Provide authenticated, non-caching HTTP proxy access to trusted local clients without exposing the service to WAN.</p></div><span className={`classic-status-chip ${config.squid_proxy.enabled ? "" : "is-off"}`}>Proxy {config.squid_proxy.enabled ? "Enabled" : "Off"}</span></div><dl className="subpage-hero-facts"><div><dt>Configuration</dt><dd>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}<small>runtime status not measured here</small></dd></div><div><dt>Listener</dt><dd>{config.squid_proxy.port}<small>LAN only</small></dd></div><div><dt>Identity</dt><dd>{config.squid_proxy.username}<small>password protected</small></dd></div><div><dt>Restricted clients</dt><dd>{config.squid_proxy.restricted_ips?.filter((item) => item.enabled).length || 0}<small>trusted local devices</small></dd></div></dl></div>
   <article className="service-config-card">
     <header className="service-config-header">
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M6 7v10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M9 4h6M9 12h6" /></svg></span><div><p>Service controls</p><h3>Authenticated proxy listener</h3><span>One compact workspace for access, identity and the local listening port.</span></div></div>
       <label className="service-toggle"><input checked={config.squid_proxy.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleSquid(e.target.checked)} /><span><b>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}</b><small>Non-caching proxy</small></span></label>
     </header>
-    <form className="settings-form" key={JSON.stringify([config.squid_proxy.port, config.squid_proxy.username])} onSubmit={submitSquid}><div className="form-grid two"><label className="field"><span>Port</span><input defaultValue={config.squid_proxy.port} max={65535} min={1} name="port" required type="number" /></label><label className="field"><span>Username</span><input defaultValue={config.squid_proxy.username} maxLength={64} name="username" required pattern="^[A-Za-z0-9][A-Za-z0-9_.\-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form onChange={trackFormEdits} className="settings-form" key={JSON.stringify([config.squid_proxy.port, config.squid_proxy.username])} onSubmit={submitSquid}><div className="form-grid two"><label className="field"><span>Port</span><input disabled={busy} defaultValue={config.squid_proxy.port} max={65535} min={1} name="port" required type="number" /></label><label className="field"><span>Username</span><input disabled={busy} defaultValue={config.squid_proxy.username} maxLength={64} name="username" required pattern="^[A-Za-z0-9][A-Za-z0-9_.\-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input disabled={busy} autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
   </article>
   <SquidRestrictions config={config} leases={leases} busy={busy} applyConfig={applyConfig} />
 </section>}
@@ -659,18 +669,18 @@ export default function DashboardSections({
 {active === "dns-filter" && <DNSFilterPanel apiConnected onError={setError} leases={leases} />}
 
 {active === "wifi" && <section className="dashboard-section" id="wifi">
-  <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Optional hardware</p><h2>Wi-Fi access point</h2><p className="section-copy">Control the local radio, network identity and channel settings when compatible wireless hardware is installed.</p></div><span className={`classic-status-chip ${config.wifi.enabled ? "" : "is-off"}`}>Wi-Fi {config.wifi.enabled ? "Enabled" : "Off"}</span></div><dl className="subpage-hero-facts"><div><dt>Radio configuration</dt><dd>{config.wifi.enabled ? "Enabled" : "Off"}</dd><small>{config.wifi.interface || "no interface"}</small></div><div><dt>Network</dt><dd>{breakable(config.wifi.ssid || "Not set")}</dd><small>{config.wifi.hide_ssid ? "hidden SSID" : "visible SSID"}</small></div><div><dt>Band</dt><dd>{config.wifi.band}</dd><small>wireless spectrum</small></div><div><dt>Channel</dt><dd>{config.wifi.channel}</dd><small>manual selection</small></div></dl></div>
+  <div className="dashboard-section-heading has-facts"><div className="subpage-hero-head"><div><p className="eyebrow">Optional hardware</p><h2>Wi-Fi access point</h2><p className="section-copy">Control the local radio, network identity and channel settings when compatible wireless hardware is installed.</p></div><span className={`classic-status-chip ${config.wifi.enabled ? "" : "is-off"}`}>Wi-Fi {config.wifi.enabled ? "Enabled" : "Off"}</span></div><dl className="subpage-hero-facts"><div><dt>Radio configuration</dt><dd>{config.wifi.enabled ? "Enabled" : "Off"}<small>{config.wifi.interface || "no interface"}</small></dd></div><div><dt>Network</dt><dd>{breakable(config.wifi.ssid || "Not set")}<small>{config.wifi.hide_ssid ? "hidden SSID" : "visible SSID"}</small></dd></div><div><dt>Band</dt><dd>{config.wifi.band}<small>wireless spectrum</small></dd></div><div><dt>Channel</dt><dd>{config.wifi.channel}<small>manual selection</small></dd></div></dl></div>
   <article className="service-config-card">
     <header className="service-config-header">
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01M2 9a16 16 0 0 1 20 0" /></svg></span><div><p>Radio controls</p><h3>Local wireless network</h3><span>Identity, spectrum and access policy in a single card.</span></div></div>
       <label className="service-toggle"><input checked={config.wifi.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleWiFi(e.target.checked)} /><span><b>{config.wifi.enabled ? "Enabled" : "Disabled"}</b><small>Access point</small></span></label>
     </header>
-    <form className="settings-form" key={JSON.stringify({ ...config.wifi, enabled: undefined })} onSubmit={submitWiFi}><div className="form-grid two"><label className="field"><span>Radio interface</span><input defaultValue={config.wifi.interface} name="interface" /></label><label className="field"><span>SSID</span><input defaultValue={config.wifi.ssid} maxLength={32} name="ssid" required /></label><WiFiRadioFields band={config.wifi.band} channel={config.wifi.channel} /><label className="field form-span"><span>New passphrase</span><input autoComplete="new-password" maxLength={63} name="passphrase" placeholder="Leave blank to keep stored secret" title="12–63 UTF-8 bytes" type="password" /></label></div><label className="checkbox-row"><input defaultChecked={config.wifi.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form onChange={trackFormEdits} className="settings-form" key={JSON.stringify({ ...config.wifi, enabled: undefined })} onSubmit={submitWiFi}><div className="form-grid two"><label className="field"><span>Radio interface</span><input disabled={busy} defaultValue={config.wifi.interface} name="interface" /></label><label className="field"><span>SSID</span><input disabled={busy} defaultValue={config.wifi.ssid} maxLength={32} name="ssid" required /></label><WiFiRadioFields disabled={busy} band={config.wifi.band} channel={config.wifi.channel} /><label className="field form-span"><span>New passphrase</span><input disabled={busy} autoComplete="new-password" maxLength={63} name="passphrase" placeholder="Leave blank to keep stored secret" title="12–63 UTF-8 bytes" type="password" /></label></div><label className="checkbox-row"><input disabled={busy} defaultChecked={config.wifi.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
   </article>
 </section>}
 
 {active === "recovery" && <RecoveryPanel config={config} />}
 
-{active === "logs" && <AuditLogPanel />}
+{active === "logs" && <AuditLogPanel storage={runtime.storage} />}
   </Suspense></SectionBoundary>;
 }

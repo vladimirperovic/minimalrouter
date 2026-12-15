@@ -104,6 +104,26 @@ pnpm --dir web exec playwright install chromium
 pnpm --dir web test:e2e
 ```
 
+### Dashboard measurements
+
+Run after the production build on an otherwise idle machine. Use the same
+browser, fixtures and worker count on each revision. When checking an older
+revision, use the same device performance spec on both builds.
+
+```sh
+MEASURE_DEVICES=1 pnpm --dir web exec playwright test e2e/device-performance.spec.ts --project=chromium --workers=1 --repeat-each=3
+MEASURE_DEVICES=1 pnpm --dir web exec playwright test e2e/large-tables.spec.ts --project=chromium --workers=1 --repeat-each=3 -g 'searches the entire'
+pnpm --dir web exec vitest bench --run src/lib/bandwidth.bench.ts
+```
+
+The first command measures search across 512 IP-sorted leases in LAN & DHCP.
+The second uses 512 accounting records in Traffic and Overview. Each run
+reports the median time for ten input events and DOM updates. The measurement
+excludes painting and network time. The last command compares uncompressed JSON
+sizes and decoding rates for the same counters in the demo router's full status
+and bandwidth responses. These checks measure neither packet forwarding nor
+end-to-end page load time.
+
 ### Offline installer regression
 
 ```sh

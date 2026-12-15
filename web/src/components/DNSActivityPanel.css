@@ -10,8 +10,12 @@
 :root:root .dashboard-app .dns-activity-category li span small { display: block; color: var(--text-tertiary); font-size: 11px; }
 :root:root .dashboard-app .dns-activity-category li > small { color: var(--text-tertiary); font-size: 11px; white-space: nowrap; }
 :root:root .dashboard-app .dns-activity-category.is-sensitive li { border-left: 3px solid var(--danger); }
-:root:root .dashboard-app .dns-activity-recent li { display: grid; grid-template-columns: auto minmax(0, 0.8fr) minmax(0, 1.4fr) auto; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
-:root:root .dashboard-app .dns-activity-recent li > * { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+:root:root .dashboard-app .dns-activity-recent li { display: grid; grid-template-columns: 6rem minmax(0, 0.8fr) minmax(0, 1.4fr) 4rem; align-items: center; gap: 10px; font-size: 12px; color: var(--text-secondary); }
+:root:root .dashboard-app .dns-activity-recent li.insights-empty { display: block; }
+:root:root .dashboard-app .dns-activity-recent li > small { text-align: end; font-variant-numeric: tabular-nums; }
+:root:root .dashboard-app .dns-activity-recent li > * { min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+:root:root .dashboard-app .dns-activity-recent li { padding-block: 6px; border-bottom: 1px solid var(--separator); }
+:root:root .dashboard-app .dns-activity-recent li:last-child { border-bottom: 0; }
 :root:root .dashboard-app .dns-activity-recent time { color: var(--text-tertiary); font-variant-numeric: tabular-nums; }
 :root:root .dashboard-app .dns-activity-recent li.is-sensitive code,
 :root:root .dashboard-app tr.is-sensitive code { color: var(--danger); font-weight: 600; }

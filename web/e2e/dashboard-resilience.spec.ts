@@ -1,0 +1,210 @@
+import { expect, test, type Page, type Route } from "@playwright/test";
+import { CONFIG, GW_SETTINGS, GW_SUMMARY, HEALTH, SYSTEM } from "./fixtures/router";
+
+async function router(page: Page) {
+  const state = {
+    config: structuredClone(CONFIG),
+    writes: [] as (typeof CONFIG)[],
+    recovery: false, unavailable: false, target: "1.1.1.1",
+    reads: new Map<string, number>(),
+  };
+  await page.addInitScript(() => localStorage.setItem("minimalrouter:wan-speed-estimate-attempt", String(Date.now())));
+  await page.route("**/api/v1/**", route => {
+    const req = route.request();
+    const path = new URL(req.url()).pathname.slice("/api/v1/".length);
+    if (req.method() === "GET") state.reads.set(path, (state.reads.get(path) ?? 0) + 1);
+    if (state.unavailable && ["system", "gateway/settings"].includes(path)) {
+      return route.fulfill({ status: 503, json: {} });
+    }
+    if (path === "config" && req.method() === "PUT") {
+      const candidate = req.postDataJSON();
+      state.writes.push(candidate);
+      state.config = { ...candidate, revision: candidate.revision + 1 };
+      return route.fulfill({ json: { state: "Committed" } });
+    }
+    const responses: Record<string, unknown> = {
+      "auth/session": { authenticated: true, csrf_token: "test" },
+      config: state.config, "config/preview": { changes: ["Edit settings"], risk: "low" },
+      system: { ...SYSTEM, recovery_required: state.recovery }, health: HEALTH,
+      "gateway/settings": { ...GW_SETTINGS, targets: [state.target, "9.9.9.9"] },
+      "gateway/summary": GW_SUMMARY, "transactions/pending": { pending: false },
+      "devices/pauses": { pauses: [] }, snapshots: [], "startup/boots": { boots: [] },
+      "dns-activity/alerts/summary": { available: true, enabled: true, new_count: 2, total: 2,
+        sources: [], collection: { state: "active" } },
+      "recovery/status": { revision: 42, generated_at: new Date().toISOString(), retention: {} },
+    };
+    return route.fulfill({ json: responses[path] ?? {} });
+  });
+  return state;
+}
+
+test("a failed status poll keeps recovery visible and preserves the monitoring draft", async ({ page }) => {
+  await page.clock.install();
+  const server = await router(page);
+  server.recovery = true;
+  await page.goto("/#gateway");
+  const reconcile = page.getByRole("button", { name: "Reconcile now" });
+  await expect(reconcile).toBeVisible();
+  await page.locator(".gateway-settings-details > summary").click();
+  const target = page.getByLabel("Primary public IPv4");
+  await target.fill("8.8.8.8");
+  server.unavailable = true;
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText(/Live data unavailable: system status/)).toBeVisible();
+  await expect(reconcile).toBeVisible();
+  await expect(page.locator(".classic-live-sync")).toContainText("Out of date");
+  await expect(target).toBeDisabled();
+  await expect(target).toHaveValue("8.8.8.8");
+  server.unavailable = false;
+  await page.clock.fastForward(31_000);
+  await expect(target).toBeEnabled();
+  await expect(target).toHaveValue("8.8.8.8");
+  server.target = "8.8.4.4";
+  await page.clock.fastForward(31_000);
+  await expect(page.getByText(/Monitoring settings changed in another session/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Apply monitoring settings" })).toBeDisabled();
+  await page.getByRole("button", { name: "Load current settings" }).click();
+  await expect(target).toHaveValue(server.target);
+});
+
+test("search shortcuts and hash navigation protect unsaved network settings", async ({ page }) => {
+  await router(page);
+  await page.goto("/#network");
+  const lease = page.locator('[name="lease_time"]');
+  await lease.fill("6h");
+  await page.keyboard.press("Control+k");
+  const search = page.getByLabel("Search pages and settings");
+  await expect(search).toBeFocused();
+  await search.press("Enter");
+  await expect(search).toBeVisible();
+  const matches = page.locator(".dashboard-search-results button");
+  for (const [term, expected] of Object.entries({
+    lease: "Devices & reservations", static: "Devices & reservations", ddns: "Dynamic DNS",
+    noip: "Dynamic DNS", totp: "Security", logout: "Account", wifi: "Wireless network",
+  })) {
+    await search.fill(term);
+    await expect(matches.first()).toContainText(expected);
+    if (term === "lease") await expect(matches).toHaveCount(1);
+  }
+  await search.press("Enter");
+  const cancel = page.locator("[data-mr-confirm-cancel]");
+  await expect(cancel).toBeFocused();
+  await cancel.click();
+  await expect(lease).toHaveValue("6h");
+  await page.evaluate(() => { location.hash = "#wifi"; });
+  await cancel.click();
+  await expect(page).toHaveURL(/#network$/);
+  await expect(lease).toHaveValue("6h");
+  await page.evaluate(() => { location.hash = "#wifi"; });
+  await page.locator("[data-mr-confirm-accept]").click();
+  await expect(page.locator("#dashboard-title")).toBeFocused();
+  await expect(page).toHaveURL(/#wifi$/);
+});
+
+test("a trusted network addition includes another administrator's latest change", async ({ page }) => {
+  const server = await router(page);
+  server.config.system.management_access = "wireguard_only";
+  await page.goto("/#security");
+  await expect(page.getByText("WireGuard only", { exact: true }).first()).toBeVisible();
+  await page.getByLabel("Network (CIDR)").fill("172.16.0.0/24");
+  server.config.revision++;
+  server.config.trusted_networks.push("10.8.0.0/24");
+  await page.getByRole("button", { name: "Add network" }).click();
+  await page.locator("[data-mr-confirm-accept]").click();
+  await expect.poll(() => server.writes.length).toBe(1);
+  expect(server.writes[0].revision).toBe(43);
+  expect(server.writes[0].trusted_networks).toEqual(["192.168.1.0/24", "10.8.0.0/24", "172.16.0.0/24"]);
+});
+
+test("enabling QoS preserves unsaved limits without applying them", async ({ page }) => {
+  const server = await router(page);
+  await page.goto("/#qos");
+  const limit = page.getByLabel("Download limit (Mbps)");
+  await limit.fill("789");
+  const enable = page.getByLabel("Enable QoS traffic shaping");
+  await enable.click();
+  await page.locator("[data-mr-confirm-accept]").click();
+  await expect(enable).toBeChecked();
+  await expect(limit).toHaveValue("789");
+  expect(server.writes[0].qos).toEqual({ ...CONFIG.qos, enabled: true });
+});
+
+for (const [section, endpoint, delay] of [["logs", "startup/boots", 60], ["recovery", "recovery/status", 30]] as const) {
+  test(`${section} defers idle refreshes and resumes at the expected interval`, async ({ page }) => {
+    await page.clock.install();
+    const server = await router(page);
+    await page.goto("/#" + section);
+    await expect.poll(() => server.reads.get(endpoint)).toBe(1);
+    await expect(page.getByText(section === "logs" ? "No startup captures yet." : "No pending change", { exact: true })).toBeVisible();
+    await page.clock.fastForward((delay - 2) * 1000);
+    expect(server.reads.get(endpoint)).toBe(1);
+    await page.clock.fastForward(4_000);
+    await expect.poll(() => server.reads.get(endpoint)).toBe(2);
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    const updateReads = server.reads.get("firmware/status");
+    await page.clock.fastForward(65_000);
+    expect(server.reads.get(endpoint)).toBe(2);
+    expect(server.reads.get("firmware/status")).toBe(updateReads);
+    await page.evaluate(() => {
+      Reflect.deleteProperty(document, "hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await expect.poll(() => server.reads.get(endpoint)).toBe(3);
+  });
+}
+
+test("recovery takes priority over DNS alerts and Studio never reports all clear", async ({ page, isMobile }) => {
+  const server = await router(page);
+  server.recovery = true;
+  await page.addInitScript(() => localStorage.setItem("minimalrouter:design", "studio"));
+  await page.goto("/#overview");
+  await expect(page.getByRole("button", { name: "Reconcile now" })).toBeVisible();
+  await expect(page.locator(".studio-overview")).toBeVisible();
+  await expect(page.getByText("All clear.")).toHaveCount(0);
+  if (isMobile) await page.getByRole("button", { name: "Open navigation" }).click();
+  const bell = page.getByRole("button", { name: /Notifications:/ });
+  await expect(bell).toHaveAccessibleName(/Recovery required.*2 new DNS risk alerts/);
+  await bell.click();
+  await expect(page).toHaveURL(/#recovery$/);
+  await expect(page.locator(".dashboard-alert.is-warning")).toContainText("2 new DNS risk alerts");
+});
+
+test("a late firmware poll cannot revert a release channel or clear a check error", async ({ page, isMobile }) => {
+  await page.clock.install();
+  await router(page);
+  let late: Route | undefined;
+  let reads = 0;
+  const stable = { channel: "stable", current_version: "1.0" };
+  await page.route("**/api/v1/firmware/status", route => {
+    if (++reads === 2) { late = route; return; }
+    return route.fulfill({ json: stable });
+  });
+  await page.route("**/api/v1/firmware/channel", route => route.fulfill({ json: { channel: "beta" } }));
+  await page.route("**/api/v1/firmware/check", route => route.fulfill({ status: 429, json: { channel: "beta" } }));
+  await page.goto("/#network");
+  const opener = page.locator(".sidebar-update-link");
+  if (isMobile) {
+    await expect(page.locator("#dashboard-title")).toBeVisible();
+    await page.keyboard.press("Control+k");
+    const search = page.getByLabel("Search pages and settings");
+    await search.fill("firmware");
+    await search.press("Enter");
+  } else await opener.click();
+  await expect(page.getByLabel("Stable releases only")).toBeChecked();
+  await page.clock.fastForward(61_000);
+  await expect.poll(() => !!late).toBe(true);
+  const beta = page.getByLabel("Include Beta releases");
+  await beta.click();
+  const error = page.getByText(/A release check ran a moment ago/);
+  await expect(error).toBeVisible();
+  await late!.fulfill({ json: stable });
+  await page.clock.fastForward(500);
+  await expect(beta).toBeChecked();
+  await expect(error).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(beta).toBeHidden();
+  if (!isMobile) await expect(opener).toBeFocused();
+});

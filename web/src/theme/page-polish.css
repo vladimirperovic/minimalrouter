@@ -13,27 +13,6 @@
   align-self: stretch;
 }
 
-/* LAN & DHCP: the actions column was a fixed 260 px, so Wake / Reserve IP /
-   Pause Internet wrapped onto two lines while the middle of the row stayed
-   empty. On wide lists the actions take the width they need, on one line. */
-.dashboard-app .net-device-list {
-  container-type: inline-size;
-}
-@container (min-width: 960px) {
-  .dashboard-app .net-device-row {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) max-content;
-  }
-  .dashboard-app .net-device-actions {
-    max-width: none;
-    flex-wrap: nowrap;
-    justify-content: flex-end;
-  }
-  .dashboard-app .net-device-actions > .button {
-    flex-shrink: 0;
-    white-space: nowrap;
-  }
-}
-
 /* Firewall: ten suggested rules in two columns took half the page. Three
    columns fit comfortably once the panel is wide. */
 .dashboard-app .fw-panel {
@@ -144,7 +123,7 @@
    width plus side margins) and the fifth tile sat next to an empty cell. The
    events table squeezed "auth.login_succeeded" into three broken lines; it
    becomes one labelled card per event. */
-@media (max-width: 640px) {
+@media (max-width: 760px) {
   :root:root .dashboard-app .classic-security-command-facts {
     width: auto;
   }
@@ -211,7 +190,7 @@
 .dashboard-app .audit-table-scroll {
   container-type: inline-size;
 }
-@container (max-width: 560px) {
+@container (max-width: 900px) {
   /* Logs.css gives the audit table an 850px minimum width for its columns. */
   :root:root .dashboard-app #logs .audit-table-scroll .audit-events-table,
   :root:root .dashboard-app .audit-events-table tbody {

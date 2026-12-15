@@ -7,6 +7,19 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
+it("advances demo WAN counters only for graph samples and omits the full inventory", async () => {
+  const { demoApiFetch } = await import("./demoApi");
+  const read = async (path: string) => (await demoApiFetch(path)).json();
+  const first = await read("/api/v1/system?view=bandwidth");
+  expect(first).toEqual({ runtime: { available: true, counter_interface: "ppp0", sampled_at_ms: 5000, rx_bytes: expect.any(Number), tx_bytes: expect.any(Number) } });
+  expect((await demoApiFetch("/api/v1/system?view=invalid")).status).toBe(400);
+  await read("/api/v1/network/devices");
+  const full = await read("/api/v1/system");
+  expect(full.runtime.dhcp_leases.length).toBeGreaterThan(0);
+  expect(full.runtime.rx_bytes).toBe(first.runtime.rx_bytes);
+  expect((await read("/api/v1/system?view=bandwidth")).runtime.rx_bytes).toBeGreaterThan(first.runtime.rx_bytes);
+});
+
 it("shows the appliance candidate version with a demo suffix", async () => {
   const { demoApiFetch } = await import("./demoApi");
   const expected = readFileSync(new URL("../../../VERSION", import.meta.url), "utf8").trim();
@@ -55,6 +68,18 @@ it("keeps gateway monitoring changes across demo refreshes", async () => {
   await demoApiFetch(path, { method: "PUT", body: JSON.stringify(settings) });
   expect(await (await demoApiFetch(path)).json()).toEqual(settings);
   expect((await demoApiFetch("/api/v1/gateway/probe", { method: "POST" })).status).toBe(409);
+});
+
+it("uses consistent addresses and monthly totals across the demo", async () => {
+  const { demoApiFetch } = await import("./demoApi");
+  const inventory = await (await demoApiFetch("/api/v1/network/devices")).json();
+  const accounting = await (await demoApiFetch("/api/v1/accounting")).json();
+  const today = await (await demoApiFetch("/api/v1/accounting/insights?period=today")).json();
+  for (const device of accounting.months[0].devices) {
+    const seenBefore = accounting.months[1].devices.some((entry: { address: string }) => entry.address === device.address);
+    expect(inventory.activity.devices).toContainEqual(expect.objectContaining({ address: device.address, month_bytes: device.total_bytes, new_this_month: !seenBefore }));
+    expect(today.devices).toContainEqual(expect.objectContaining({ address: device.address, hostname: device.hostname }));
+  }
 });
 
 it("omits traffic history when accounting is disabled in the demo", async () => {

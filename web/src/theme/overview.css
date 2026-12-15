@@ -16,7 +16,7 @@
 
 /* ── The statement ──────────────────────────────────────────
    The biggest thing on the page, with room around it. */
-:root:root .dashboard-app .overview-masthead h1,
+:root:root .dashboard-app .overview-masthead h2,
 :root:root .dashboard-app .overview-masthead h2 {
   font-size: var(--text-2xl);
   line-height: 1.08;
@@ -145,12 +145,25 @@
 :root:root .dashboard-app .overview-group dd.is-warning { color: var(--classic-orange); -webkit-text-fill-color: var(--classic-orange); }
 
 /* A qualifying line under a reading spans the row. */
-:root:root .dashboard-app .overview-group dl > div > small {
+:root:root .dashboard-app #overview dd.overview-detail {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  order: 1;
+  margin: 0;
+  font: var(--weight-regular) var(--text-xs)/var(--leading-snug) var(--font-ui);
+  text-align: left;
+  letter-spacing: normal;
+  white-space: normal;
+  color: var(--text-secondary);
+}
+:root:root .dashboard-app .overview-group dl > div > .overview-detail {
   grid-column: 1 / -1;
   margin-top: calc(var(--space-1) * -1);
   font-size: var(--text-xs);
   color: var(--text-tertiary);
 }
+:root:root .dashboard-app #overview .overview-detail small { font-size: var(--text-2xs); }
 
 /* ── Identity footer ────────────────────────────────────────
    The MAC addresses and the guide link are reference material, not
@@ -185,6 +198,9 @@
 
 /* The guide is a link, so it reads as one. */
 :root:root .dashboard-app .overview-technical-facts .overview-help-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
   font-family: var(--font-ui);
   color: var(--accent-ink, var(--classic-text));
   text-decoration: underline;
@@ -411,7 +427,7 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
-  :root:root .dashboard-app .overview-masthead h1,
+  :root:root .dashboard-app .overview-masthead h2,
   :root:root .dashboard-app .overview-masthead h2 {
     font-size: var(--text-xl);
   }
@@ -536,7 +552,7 @@
   gap: 24px;
 }
 
-:root:root .dashboard-app #overview .overview-masthead h1 {
+:root:root .dashboard-app #overview .overview-masthead h2 {
   font-size: 30px;
   line-height: 1.15;
 }
@@ -672,6 +688,13 @@
   font-size: 20px;
 }
 
+@media (max-width: 760px) {
+  :root:root .dashboard-app .overview-panel > .overview-panel-header {
+    margin: -18px -16px 12px;
+    padding-inline: 16px;
+  }
+}
+
 :root:root .dashboard-app #overview .overview-bandwidth-now strong {
   font-size: 26px;
 }
@@ -712,7 +735,7 @@
     padding: 16px;
   }
 
-  :root:root .dashboard-app #overview .overview-masthead h1 {
+  :root:root .dashboard-app #overview .overview-masthead h2 {
     font-size: 26px;
   }
 

@@ -30,6 +30,16 @@ immediately hides this history from the API and deletes it on the next collector
 round. Overview activity means a positive byte delta recorded within ten minutes;
 it is not a live presence scan and may omit quiet or local-only devices.
 
+The dashboard keeps a device selected from Overview in memory and leaves the
+address out of the URL. Using the copy button writes the selected IP or MAC to
+the operating system clipboard, where clipboard history or sync may retain it.
+
+**Export CSV** on the Traffic page creates a local download in your browser.
+It includes the selected UTC month, device names, IP addresses and byte counts
+for all rows matching the search across all pages. The dashboard does not send
+the file to another service. Clearing history on the router leaves downloaded
+copies on your device.
+
 The firewall also retains aggregate allowed/blocked input and forwarded packet
 counts in minute buckets for at most 25 hours, independently of optional device
 accounting. These aggregates contain no per-device identifiers, browsing

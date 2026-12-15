@@ -26,6 +26,7 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
       const body = await response.json() as RecoveryStatus;
       if (!Number.isSafeInteger(body.revision) || !body.generated_at || !body.retention) throw new Error("Recovery status unavailable");
       if (!signal.aborted) { setStatus(body); setStatusError(""); }
+      return body.pending || operationActive(body.operation) ? 5_000 : 30_000;
     } catch (error) { if (!signal.aborted) setStatusError((error as Error).message); }
   }, []);
   const loadSnapshots = useCallback(async (signal: AbortSignal) => {
@@ -74,7 +75,7 @@ export default function RecoveryPanel({ config }: { config: RouterConfig }) {
     </header>
 
     <section className="recovery-overview" aria-label="Recovery overview">
-      <div><span className="recovery-metric-icon" aria-hidden="true">↗</span><span className="recovery-metric-label">Last backup export</span><strong>{status ? recoveryDate(status.last_backup_export_at) : statusError ? "Unavailable" : "Loading…"}</strong><small>{statusError ? "Status unavailable · last known value" : "Export recorded; keep the file off this appliance"}</small></div>
+      <div><span className="recovery-metric-icon" aria-hidden="true">↗</span><span className="recovery-metric-label">Last backup export</span><strong>{status ? recoveryDate(status.last_backup_export_at, "No export recorded") : statusError ? "Unavailable" : "Loading…"}</strong><small>{statusError ? "Status unavailable · last known value" : "Export recorded; keep the file off this appliance"}</small></div>
       <div><span className="recovery-metric-icon" aria-hidden="true">▤</span><span className="recovery-metric-label">Local snapshots</span><strong>{snapshotCount === undefined ? "Loading…" : `${snapshotCount} available`}</strong><small>{snapshotError ? "History unavailable · last known count" : "20 manual + 20 automatic retained"}</small></div>
       <div data-attention={!!pending}><span className="recovery-metric-icon" aria-hidden="true">⇄</span><span className="recovery-metric-label">Network confirmation</span><strong>{!status ? statusError ? "Unavailable" : "Loading…" : pending ? "Action required" : "No pending change"}</strong><small>{pending?.confirmation_deadline ? `Deadline ${recoveryDate(pending.confirmation_deadline)}` : "Critical changes roll back unless confirmed"}</small></div>
       <div data-attention={dnsRemaining}><span className="recovery-metric-icon" aria-hidden="true">◇</span><span className="recovery-metric-label">DNS restoration</span><strong>{!status ? statusError ? "Unavailable" : "Loading…" : dnsRemaining ? operationLabel(operation?.state) : "No unfinished restore"}</strong><small>{dnsRemaining ? "Progress is saved on the appliance" : "Encrypted backups can include the DNS policy"}</small></div>

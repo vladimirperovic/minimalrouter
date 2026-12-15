@@ -207,6 +207,7 @@ function FlowChecker({ revision }: { revision: number }) {
 }
 
 function FirewallHistory({ revision }: { revision: number }) {
+  const [open, setOpen] = useState(false);
   const [events, setEvents] = useState<AuditEvent[]>([]),
     [error, setError] = useState("");
   const load = useCallback(async (signal: AbortSignal) => {
@@ -228,9 +229,9 @@ function FirewallHistory({ revision }: { revision: number }) {
         setError(e instanceof Error ? e.message : "History unavailable.");
     }
   }, []);
-  useVisiblePolling(load, 30000, true, String(revision));
+  useVisiblePolling(load, 30000, open, String(revision));
   return (
-    <details className="fw-panel fw-history">
+    <details className="fw-panel fw-history" onToggle={event => setOpen(event.currentTarget.open)}>
       <summary>
         <div>
           <span className="fw-eyebrow">Recorded outcomes</span>
@@ -287,7 +288,6 @@ export default function FirewallPage(
   const { config, runtime } = props;
   const [status, setStatus] = useState<FirewallStatus | null>(null),
     [error, setError] = useState("");
-  const [actionError, setActionError] = useState("");
   const load = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await apiFetch("/api/v1/firewall/status", { signal });
@@ -309,13 +309,12 @@ export default function FirewallPage(
   useVisiblePolling(load, 30000, true, String(config.revision));
   const current = status?.revision === config.revision ? status : null;
   const observed = current?.runtime.available;
-  const blocked =
-    props.busy ||
-    Boolean(
+  const engineBlocked = Boolean(
       current?.pending_transaction ||
         current?.engine.recovery_required ||
         current?.engine.apply_in_progress,
     );
+  const blocked = props.busy || engineBlocked;
   const policy = current?.demo
     ? "Demo observation · default deny"
     : !observed
@@ -365,26 +364,32 @@ export default function FirewallPage(
         <dl className="fw-hero-facts">
           <div>
             <dt>Configured WAN policy</dt>
-            <dd>Default deny</dd>
-            <small>
-              WireGuard endpoint is the only permitted new WAN entry
-            </small>
+            <dd>
+              Default deny
+              <small>
+                WireGuard endpoint is the only permitted new WAN entry
+              </small>
+            </dd>
           </div>
           <div>
             <dt>Remote tunnel</dt>
-            <dd>{config.wireguard.enabled ? "Enabled" : "Disabled"}</dd>
-            <small>
-              Configured state · <a href="#wireguard">Manage WireGuard ↗</a>
-            </small>
+            <dd>
+              {config.wireguard.enabled ? "Enabled" : "Disabled"}
+              <small>
+                Configured state · <a href="#wireguard">Manage WireGuard ↗</a>
+              </small>
+            </dd>
           </div>
           <div>
             <dt>Configuration</dt>
-            <dd>Revision {config.revision}</dd>
-            <small>
-              {observed && current.runtime.revision_matches
-                ? "Matching revision marker observed"
-                : "Current revision not confirmed by observation"}
-            </small>
+            <dd>
+              Revision {config.revision}
+              <small>
+                {observed && current.runtime.revision_matches
+                  ? "Matching revision marker observed"
+                  : "Current revision not confirmed by observation"}
+              </small>
+            </dd>
           </div>
           <div>
             <dt>Custom rules</dt>
@@ -394,14 +399,14 @@ export default function FirewallPage(
                   .length
               }
               <span> active</span>
+              <small>
+                {
+                  (config.firewall.port_forwards || []).filter((r) => r.enabled)
+                    .length
+                }{" "}
+                enabled tunnel forwards
+              </small>
             </dd>
-            <small>
-              {
-                (config.firewall.port_forwards || []).filter((r) => r.enabled)
-                  .length
-              }{" "}
-              enabled tunnel forwards
-            </small>
           </div>
         </dl>
         <p className="fw-note">
@@ -414,12 +419,7 @@ export default function FirewallPage(
           {error} The configured rules remain visible.
         </p>
       )}
-      {actionError && (
-        <p role="alert" className="fw-error">
-          {actionError}
-        </p>
-      )}
-      {blocked && (
+      {engineBlocked && (
         <p role="status" className="fw-caution">
           Configuration changes are temporarily unavailable. Finish the pending
           operation or resolve recovery first.
@@ -488,7 +488,7 @@ export default function FirewallPage(
             {(config.firewall.port_forwards || []).length} configured
           </span>
         </summary>
-        <PortForwardsPanel onError={setActionError} blocked={blocked} />
+        <PortForwardsPanel blocked={blocked} />
       </details>
       <FirewallHistory revision={config.revision} />
     </section>

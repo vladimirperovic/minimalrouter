@@ -95,7 +95,7 @@
   background: color-mix(in srgb, #ff3b30 10%, transparent);
   border: 0;
   border-radius: 50%;
-  color: #ff3b30;
+  color: var(--danger-ink);
   cursor: pointer;
   display: inline-flex;
   font-size: 12px;
@@ -103,6 +103,9 @@
   height: 28px;
   justify-content: center;
   width: 28px;
+}
+@media (pointer: coarse) {
+  .icon-danger { width: 44px; height: 44px; }
 }
 
 .modal-panel.dns-profile-modal {

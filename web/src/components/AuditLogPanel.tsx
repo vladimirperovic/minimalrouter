@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { apiFetch } from "../lib/api";
+import { apiFetch, responseError } from "../lib/api";
+import type { StorageStatus } from "../api-types";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { collectAuditHistory } from "../lib/logsExport";
 import { AUDIT_CATEGORIES, EMPTY_AUDIT_FILTERS, auditDetails, auditQuery, downloadLogs, type AuditFilters, type AuditPage } from "../lib/logs";
@@ -22,7 +23,7 @@ function AuditTable({ page, loading, error }: { page: AuditPage | null; loading:
   </div>;
 }
 
-export default function AuditLogPanel() {
+export default function AuditLogPanel({ storage }: { storage?: StorageStatus }) {
   const [filters, setFilters] = useState<AuditFilters>(EMPTY_AUDIT_FILTERS);
   const [search, setSearch] = useState("");
   const [cursors, setCursors] = useState<string[]>([""]);
@@ -63,7 +64,7 @@ export default function AuditLogPanel() {
     setError("");
     try {
       const response = await apiFetch(`/api/v1/audit/events?${query}`, { signal, cache: "no-store" });
-      if (response.status === 400) throw new Error(`Invalid audit filters: ${(await response.text()).trim()}`);
+      if (response.status === 400) throw new Error(`Invalid audit filters: ${await responseError(response, "Check the search and date range.")}`);
       if (!response.ok) throw new Error(`Audit events unavailable (${response.status})`);
       const body = await response.json() as AuditPage;
       if (!Array.isArray(body.events)) throw new Error("Invalid audit response");
@@ -112,19 +113,19 @@ export default function AuditLogPanel() {
       <div className="subpage-hero-head"><div><p className="eyebrow">Troubleshooting</p><h2>Logs and startup diagnostics</h2>
         <p className="section-copy">Search retained audit history and compare the last five boots. Startup capture ends when expected services are ready or after 10 minutes.</p>
       </div><div className="toolbar">
-        <a className="button secondary" href="/help.html#logs" target="_blank" rel="noreferrer">Help</a>
+        <a className="button secondary" href={`${import.meta.env.BASE_URL}help.html#logs`} target="_blank" rel="noreferrer">Help</a>
         <button className="button secondary" disabled={loading} onClick={refreshAll} type="button">{loading ? "Refreshing…" : "Refresh"}</button>
         <button className="button secondary" disabled={!page || loading || searchPending || exporting || !!error} onClick={() => void exportAudit(false)} type="button">Export audit page</button>
         <button className="button secondary" disabled={!page || loading || searchPending || exporting || !!error} onClick={() => void exportAudit(true)} type="button">{exporting ? "Exporting…" : "Export diagnostics"}</button>
       </div></div>
       <dl className="subpage-hero-facts">
-        <div><dt>Matching events</dt><dd>{page ? page.matching_count ?? page.events.length : "—"}</dd><small>{page?.events.length ?? 0} on this page</small></div>
-        <div><dt>Retained history</dt><dd>{page?.retained_count ?? "—"}</dd><small>up to {page?.retention_limit ?? 5000} records</small></div>
-        <div><dt>Auto refresh</dt><dd>{paused ? "Paused" : cursor ? "History" : "30 sec"}</dd><small>only while this page is visible</small></div>
-        <div><dt>Last audit refresh</dt><dd>{page && result ? result.updated.toLocaleTimeString() : "Not loaded"}</dd><small>{error ? "Last known data — refresh failed" : "browser local time"}</small></div>
+        <div><dt>Matching events</dt><dd>{page ? page.matching_count ?? page.events.length : "—"}<small>{page?.events.length ?? 0} on this page</small></dd></div>
+        <div><dt>Retained history</dt><dd>{page?.retained_count ?? "—"}<small>up to {page?.retention_limit ?? 5000} records</small></dd></div>
+        <div><dt>Auto refresh</dt><dd>{paused ? "Paused" : cursor ? "History" : "30 sec"}<small>only while this page is visible</small></dd></div>
+        <div><dt>Last audit refresh</dt><dd>{page && result ? result.updated.toLocaleTimeString() : "Not loaded"}<small>{error ? "Last known data — refresh failed" : "browser local time"}</small></dd></div>
       </dl>
     </div>
-    <StartupTimelinePanel refreshKey={refresh} paused={paused} onSnapshot={setStartup} />
+    <StartupTimelinePanel storage={storage} refreshKey={refresh} paused={paused} onSnapshot={setStartup} />
     {error && <div className="dashboard-alert is-error" role="alert">{error}{page ? ". Showing previously loaded data." : ""}</div>}
     {exportError && <div className="dashboard-alert is-error" role="alert">{exportError}</div>}
     <article className="card table-card">

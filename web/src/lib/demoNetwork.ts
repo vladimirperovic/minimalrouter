@@ -9,6 +9,21 @@ import {
 } from "../components/deviceReservation";
 
 let pauses: Array<{ ip: string; until_unix: number }> = [];
+
+// The inventory, Overview and Traffic report the same synthetic addresses.
+export function demoMonthlyDevices(leases: Lease[]) {
+  const now = Math.floor(Date.now() / 1000);
+  const usage = [
+    { address: "192.168.1.20", rx_bytes: 61_420_000_000, tx_bytes: 8_310_000_000, last_seen_epoch: now - 42 },
+    { address: "192.168.1.42", rx_bytes: 43_170_000_000, tx_bytes: 1_870_000_000, last_seen_epoch: now - 110 },
+    { address: "192.168.1.64", rx_bytes: 24_650_000_000, tx_bytes: 3_120_000_000, last_seen_epoch: now - 360 },
+  ];
+  return usage.map(device => {
+    const lease = leases.find(item => item.ip_address === device.address);
+    return { ...device, hostname: lease?.hostname, mac: lease?.mac, total_bytes: device.rx_bytes + device.tx_bytes };
+  });
+}
+
 export function demoNetworkRequest(
   url: URL,
   init: RequestInit,
@@ -83,14 +98,12 @@ export function demoNetworkRequest(
       activity: {
         available: true,
         enabled: config.accounting?.enabled,
-        devices: !config.accounting?.enabled ? [] : leases
-          .slice(0, 3)
-          .map((lease, i) => ({
-            address: lease.ip_address,
-            last_seen_epoch: Math.floor(Date.now() / 1000) - 42 - i * 130,
-            month_bytes: 6900000000 - i * 10000000,
-            new_this_month: false,
-          })),
+        devices: !config.accounting?.enabled ? [] : demoMonthlyDevices(leases).map(item => ({
+          address: item.address,
+          last_seen_epoch: item.last_seen_epoch,
+          month_bytes: item.total_bytes,
+          new_this_month: item.address === "192.168.1.64",
+        })),
       },
     });
   if (path === "/api/v1/network/address-check") {

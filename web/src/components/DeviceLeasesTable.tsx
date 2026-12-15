@@ -1,47 +1,23 @@
+import DevicePause from "./DevicePause";
 import ReservationDialog from "./ReservationDialog";
+import DeviceLink from "./DeviceLink";
 import { useCallback, useMemo, useRef, useState } from "react";
-import type { AccountingSnapshot, DeviceUsage, RouterConfig } from "../api-types";
+import type { AccountingSnapshot, RouterConfig } from "../api-types";
+import type { Lease, LeaseStatus } from "../lib/network";
+import { addressInLAN } from "../lib/network";
+import type { Pause } from "../lib/deviceInventory";
+import { useDevicePauses } from "../lib/useDevicePauses";
+import TablePager, { useTablePage } from "./TablePager";
 import { useReadOnlySession, apiFetch } from "../lib/api";
-import { recentDeviceActivity } from "../lib/deviceActivity";
+import { newAddresses, recentDeviceActivity } from "../lib/deviceActivity";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import "./DeviceLeasesTable.css";
 
-type Lease = { expires_at: number; mac: string; ip_address: string; hostname?: string };
-type DevicePause = { ip: string; until_unix: number };
-type DeviceRow = {
-  key: string;
-  hostname?: string;
-  mac?: string;
-  ip_address: string;
-  expires_at?: number;
-  hasLease: boolean;
-  last_seen_epoch?: number;
-  is_new: boolean;
-  liveLease?: Lease;
-  monthBytes?: number;
-};
-
 type Props = {
-  view?: "known" | "active";
-  compact?: boolean;
   leases: Lease[];
+  leaseStatus?: LeaseStatus;
   config: RouterConfig;
-  // Kept for compatibility with the existing dashboard callers. The reserve
-  // action now stays in-place and opens the dialog instead of navigating away.
-  onAddStatic?: (lease: Lease) => void;
-  onReservationSaved?: () => Promise<void>;
 };
-
-function formatRelativeFuture(timestamp: number) {
-  const diff = timestamp * 1000 - Date.now();
-  if (diff <= 0) return "Expired";
-  const minutes = Math.floor(diff / 60000);
-  if (minutes < 60) return `in ${Math.max(1, minutes)} min`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `in ${hours} h`;
-  const days = Math.floor(hours / 24);
-  return `in ${days} d`;
-}
 
 function formatLastSeen(timestamp?: number, now = Date.now() / 1000) {
   if (!timestamp) return "Previously seen";
@@ -56,131 +32,61 @@ function formatLastSeen(timestamp?: number, now = Date.now() / 1000) {
   return new Date(timestamp * 1000).toLocaleDateString();
 }
 
-function pauseLabel(pause?: DevicePause) {
-  if (!pause) return "";
+function pauseLabel(pause: Pause, now: number) {
   if (!pause.until_unix) return "Paused until resumed";
-  const remaining = Math.max(0, pause.until_unix * 1000 - Date.now());
+  const remaining = Math.max(0, (pause.until_unix - now) * 1000);
   const minutes = Math.max(1, Math.ceil(remaining / 60000));
   return `Paused · ${minutes} min left`;
 }
 
-function formatBytes(bytes: number) {
-  if (!bytes) return "0 B";
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let value = bytes;
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return `${unit > 0 && value < 100 ? value.toFixed(1) : Math.round(value)} ${units[unit]}`;
-}
-
-function deviceIdentity(device: { mac?: string; address?: string }) {
-  const mac = device.mac?.trim().toLowerCase();
-  return mac || device.address || "";
-}
-
-export default function DeviceLeasesTable({ leases, config, onReservationSaved, view = "known", compact = false }: Props) {
+export default function DeviceLeasesTable({ leases, leaseStatus, config }: Props) {
   const readOnly = useReadOnlySession();
-  const activeOnly = view === "active";
+  const heading = useRef<HTMLHeadingElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [searchQuery, setSearchQuery] = useState("");
   const [accounting, setAccounting] = useState<AccountingSnapshot | null>(null);
   const [activityState, setActivityState] = useState<"loading" | "ready" | "unavailable">("loading");
-  const [clock, setClock] = useState(Date.now());
-  const [serverOffset, setServerOffset] = useState(0);
-  const activityNow = (clock + serverOffset) / 1000;
-  const [pauses, setPauses] = useState<DevicePause[]>([]);
-  const [pauseMenuIP, setPauseMenuIP] = useState<string | null>(null);
-  const [pauseBusyIP, setPauseBusyIP] = useState<string | null>(null);
+  const [activityNow, setActivityNow] = useState(0);
+  const [refresh, setRefresh] = useState(0);
+  const enabled = Boolean(config.accounting?.enabled);
+  const { pauses, available, busy, change } = useDevicePauses(`${config.revision}:${refresh}`, enabled);
   const [pauseError, setPauseError] = useState("");
   const [reservationTarget, setReservationTarget] = useState<Lease | null>(null);
   const [wakeBusyMac, setWakeBusyMac] = useState<string | null>(null);
   const [wakeNotice, setWakeNotice] = useState("");
-  const pauseEpoch = useRef(0);
 
-  const loadActivity = useCallback(async (signal?: AbortSignal) => {
-    if (!config.accounting?.enabled) {
-      setAccounting(null);
-      return;
-    }
+  const loadActivity = useCallback(async (signal: AbortSignal) => {
     try {
       const response = await apiFetch("/api/v1/accounting?months=2", { signal });
       if (!response.ok) throw new Error("Activity unavailable");
       const snapshot = (await response.json()) as AccountingSnapshot;
-      if (signal?.aborted) return;
+      if (signal.aborted) return;
       const serverTime = Date.parse(snapshot.updated_at);
-      if (!Number.isFinite(serverTime)) throw new Error("Activity timestamp unavailable");
-      setServerOffset(serverTime - Date.now());
-      setClock(Date.now());
+      if (!Number.isFinite(serverTime) || !Array.isArray(snapshot.months)
+        || snapshot.months.some(month => !Array.isArray(month.devices) || month.devices.some(device =>
+          typeof device.address !== "string" || (device.hostname != null && typeof device.hostname !== "string")
+          || (device.mac != null && typeof device.mac !== "string")))) throw new Error("Activity timestamp unavailable");
+      setActivityNow(serverTime / 1000);
       setAccounting(snapshot);
       setActivityState(snapshot.available && snapshot.enabled ? "ready" : "unavailable");
-    } catch (error) {
-      if ((error as Error).name !== "AbortError") {
+    } catch {
+      if (!signal.aborted) {
         setAccounting(null);
         setActivityState("unavailable");
       }
     }
-  }, [config.accounting?.enabled]);
-
-  const loadPauses = useCallback(async (signal?: AbortSignal) => {
-    const generation = pauseEpoch.current;
-    try {
-      const response = await apiFetch("/api/v1/devices/pauses", { signal });
-      if (!response.ok) throw new Error("Pause state unavailable");
-      const body = await response.json() as { pauses?: DevicePause[] };
-      if (!signal?.aborted && generation === pauseEpoch.current) setPauses(Array.isArray(body.pauses) ? body.pauses : []);
-    } catch (error) {
-      if (!signal?.aborted && generation === pauseEpoch.current && (error as Error).name !== "AbortError") setPauseError("Pause state unavailable");
-    }
   }, []);
+  useVisiblePolling(loadActivity, 30_000, enabled, String(refresh));
 
-  const poll = useCallback(async (signal: AbortSignal) => {
-    setClock(Date.now());
-    await Promise.allSettled([loadActivity(signal), loadPauses(signal)]);
-  }, [loadActivity, loadPauses]);
-  useVisiblePolling(poll, 30000);
-
-  const setDevicePause = async (ip: string, seconds: number) => {
-    pauseEpoch.current++;
-    setPauseBusyIP(ip);
+  async function updatePause(ip: string, kind: "pause" | "resume", seconds = 0) {
     setPauseError("");
+    setWakeNotice("");
     try {
-      const response = await apiFetch("/api/v1/devices/pause", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ip, seconds }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `Pause failed (${response.status})`);
-      setPauses(Array.isArray(body.pauses) ? body.pauses : []);
-      setPauseMenuIP(null);
+      await change(ip, kind, seconds);
     } catch (error) {
-      setPauseError(error instanceof Error ? error.message : "Pause failed");
-    } finally {
-      setPauseBusyIP(null);
+      setPauseError(error instanceof Error ? error.message : "Internet pause could not be changed");
     }
-  };
-
-  const resumeDevice = async (ip: string) => {
-    pauseEpoch.current++;
-    setPauseBusyIP(ip);
-    setPauseError("");
-    try {
-      const response = await apiFetch("/api/v1/devices/resume", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ ip, seconds: 0 }),
-      });
-      const body = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(body.error || `Resume failed (${response.status})`);
-      setPauses(Array.isArray(body.pauses) ? body.pauses : []);
-    } catch (error) {
-      setPauseError(error instanceof Error ? error.message : "Resume failed");
-    } finally {
-      setPauseBusyIP(null);
-    }
-  };
+  }
 
   const wakeDevice = async (mac: string) => {
     setWakeBusyMac(mac);
@@ -204,82 +110,41 @@ export default function DeviceLeasesTable({ leases, config, onReservationSaved, 
     }
   };
 
-  const pauseByIP = useMemo(() => new Map(pauses.map((pause) => [pause.ip, pause])), [pauses]);
-  const staticMacs = useMemo(() => new Set((config.dhcp.static_leases || []).map((sl) => sl.mac.toLowerCase())), [config.dhcp.static_leases]);
-  const staticNames = useMemo(() => new Map((config.dhcp.static_leases || []).map((sl) => [sl.mac.toLowerCase(), sl.hostname])), [config.dhcp.static_leases]);
-
-  const rows = useMemo<DeviceRow[]>(() => {
-    const currentDevices = activeOnly
-      ? recentDeviceActivity(config.accounting?.enabled ? accounting : null, activityNow)
-      : accounting?.months?.[0]?.devices || [];
-    const previousDevices = accounting?.months?.[1]?.devices || [];
-    const previousIdentities = new Set(previousDevices.map(deviceIdentity).filter(Boolean));
-    const usageByIdentity = new Map<string, DeviceUsage>();
-    const usageByAddress = new Map<string, DeviceUsage>();
-    currentDevices.forEach((device) => {
-      const identity = deviceIdentity(device);
-      if (identity) usageByIdentity.set(identity, device);
-      usageByAddress.set(device.address, device);
-    });
-
-    const leaseIdentities = new Set<string>();
-    const result: DeviceRow[] = leases.map((lease) => {
-      const identity = lease.mac.toLowerCase();
-      leaseIdentities.add(identity);
-      // Recent activity belongs to the measured address. A reused MAC must
-      // not transfer presence from another address to this lease.
-      const usage = activeOnly ? usageByAddress.get(lease.ip_address) : usageByIdentity.get(identity) || usageByAddress.get(lease.ip_address);
-      // A DHCP expiry is not a last-seen timestamp or proof of presence.
-      const lastSeen = usage?.last_seen_epoch;
-      const newEnough = Boolean(lastSeen && Math.floor(Date.now() / 1000) - lastSeen <= 24 * 60 * 60);
+  const pauseByIP = useMemo(() => new Map(pauses.map(pause => [pause.ip, pause])), [pauses]);
+  const rows = useMemo(() => {
+    if (!enabled) return [];
+    const added = newAddresses(accounting);
+    const leaseByIP = new Map(leases.map(lease => [lease.ip_address, lease]));
+    const reserved = config.dhcp.static_leases ?? [];
+    const byIP = new Map(reserved.map(item => [item.ip_address, item]));
+    const staticMacs = new Set(reserved.map(item => item.mac.toLowerCase()));
+    // Only current assignments allow a new pause. A MAC at another address
+    // must never transfer presence or a reservation to this IP.
+    return recentDeviceActivity(accounting, activityNow).map(device => {
+      const ip = device.address;
+      const lease = leaseByIP.get(ip);
+      const reservation = byIP.get(ip);
+      const conflict = Boolean(lease && reservation && lease.mac.toLowerCase() !== reservation.mac.toLowerCase());
+      const hostname = lease?.hostname || device.hostname;
+      const name = conflict ? hostname : reservation?.hostname || hostname;
+      const mac = lease?.mac || reservation?.mac || device.mac;
       return {
-        key: activeOnly ? lease.ip_address : identity || lease.ip_address,
-        hostname: staticNames.get(identity) || lease.hostname || usage?.hostname,
-        mac: lease.mac || usage?.mac,
-        ip_address: lease.ip_address,
-        expires_at: lease.expires_at,
-        hasLease: true,
-        last_seen_epoch: lastSeen,
-        is_new: Boolean(config.accounting?.enabled && usage && newEnough && !previousIdentities.has(deviceIdentity(usage))),
-        liveLease: lease,
-        monthBytes: usage?.total_bytes,
+        ip_address: ip, hostname: name, mac, conflict, isStatic: !!reservation && !conflict,
+        is_new: added.has(ip), last_seen_epoch: device.last_seen_epoch!,
+        lease, canReserve: lease && !conflict && !staticMacs.has(lease.mac.toLowerCase()),
+        assigned: !conflict && Boolean(lease || reservation),
+        searchText: [name || "Unknown device", ip, mac, reservation?.hostname, reservation?.mac].join(" ").toLowerCase(),
       };
     });
-
-    currentDevices.forEach((device) => {
-      const identity = deviceIdentity(device);
-      const alreadyListed = (!activeOnly && identity && leaseIdentities.has(identity)) || leases.some((lease) => lease.ip_address === device.address);
-      if (alreadyListed) return;
-      result.push({
-        key: activeOnly ? device.address : identity || device.address,
-        hostname: staticNames.get(identity) || device.hostname,
-        mac: device.mac,
-        ip_address: device.address,
-        hasLease: false,
-        last_seen_epoch: device.last_seen_epoch,
-        is_new: false,
-        monthBytes: device.total_bytes,
-      });
-    });
-
-    return result.filter(row => !activeOnly || Boolean(row.last_seen_epoch)).sort((a, b) => {
-      if (!activeOnly && a.hasLease !== b.hasLease) return a.hasLease ? -1 : 1;
-      return (b.last_seen_epoch || 0) - (a.last_seen_epoch || 0);
-    });
-  }, [accounting, config.accounting?.enabled, leases, staticNames, activeOnly, activityNow]);
-
-  const filteredRows = useMemo(() => {
-    if (!searchQuery) return rows;
-    const lower = searchQuery.toLowerCase();
-    return rows.filter((row) =>
-      (row.hostname && row.hostname.toLowerCase().includes(lower)) ||
-      row.ip_address.includes(lower) ||
-      (row.mac || "").toLowerCase().includes(lower)
-    );
-  }, [rows, searchQuery]);
-
-  const leaseCount = rows.filter((row) => row.hasLease).length;
-  const showData = !activeOnly && Boolean(accounting?.available);
+  }, [accounting, enabled, leases, config.dhcp.static_leases, activityNow]);
+  const term = searchQuery.trim().toLowerCase();
+  const filteredRows = useMemo(() => term ? rows.filter(row => row.searchText.includes(term)) : rows, [rows, term]);
+  const { visible, pager } = useTablePage(filteredRows);
+  function filter(value: string) {
+    setSearchQuery(value);
+    pager.setPage(0);
+  }
+  const incomplete = leaseStatus && (!leaseStatus.available || leaseStatus.truncated || leaseStatus.rejected_entries > 0);
   const activityUnavailable = !config.accounting?.enabled || activityState !== "ready";
   const emptyActivity = !config.accounting?.enabled
     ? "Device activity is unavailable while traffic accounting is off."
@@ -287,74 +152,65 @@ export default function DeviceLeasesTable({ leases, config, onReservationSaved, 
     : activityState === "unavailable" ? "Device activity is temporarily unavailable."
     : "No device traffic recorded in the last 10 minutes.";
 
-  const openReservationDialog = (lease: Lease) => { setReservationTarget(lease); setPauseMenuIP(null); };
-
-  if (compact && activeOnly) return (
-    <section className="studio-card studio-device-card" id="overview-devices">
-      <header className="studio-card-header"><div><p className="studio-eyebrow">ON YOUR NETWORK</p><h2>Active devices { !activityUnavailable && <span className="studio-count">{rows.length}</span>}</h2></div><a className="studio-link" href="#network">View all devices <span aria-hidden="true">→</span></a></header>
-      <p className="studio-table-note">Traffic recorded in the last 10 minutes, sampled every 5 minutes. Quiet or local-only devices may not appear.</p>
-      <div className="studio-device-list">
-        {rows.slice(0, 5).map(row => <a className="studio-device-row" href="#network" key={row.key}><span className="studio-device-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.6"><rect x="3" y="3" width="18" height="12" rx="2"/><path d="M8 21h8m-4-6v6"/></svg></span><span><strong className="device-hostname">{row.hostname || "Unknown device"}</strong><small>{row.ip_address}</small></span><span className="studio-device-kind" title={new Date(row.last_seen_epoch! * 1000).toLocaleString()}>Last seen <span className="device-last-seen">{formatLastSeen(row.last_seen_epoch, activityNow)}</span></span></a>)}
-        {rows.length === 0 && <p className="studio-empty">{emptyActivity}</p>}
-        {rows.length > 5 && <p className="studio-table-note">Showing the 5 most recently active of {rows.length} devices.</p>}
-      </div>
-    </section>
-  );
-
   return (
-    <section className={`modern-device-section${activeOnly ? " active-device-section" : ""}`}>
+    <section className="modern-device-section active-device-section">
       <div className="modern-section-heading">
         <div className="modern-heading-titles">
-          <h2>{activeOnly ? "Active devices" : "Known devices"}</h2>
-          <span className="modern-heading-sub">{activeOnly ? "Traffic recorded in the last 10 minutes" : <>{leaseCount} DHCP lease{leaseCount === 1 ? "" : "s"} · {staticMacs.size} static reservation{staticMacs.size === 1 ? "" : "s"}{config.accounting?.enabled ? " · recent devices retained" : ""}</>}</span>
+          <h2 ref={heading} tabIndex={-1}>Active devices</h2>
+          <span className="modern-heading-sub">Traffic recorded in the last 10 minutes</span>
         </div>
         <div className="modern-device-tools">
           <div className="modern-search-wrapper">
             <svg className="modern-search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true"><circle cx="11" cy="11" r="8" /><path d="M21 21l-4.35-4.35" /></svg>
-            <input type="text" aria-label="Search devices by name, IP or MAC" placeholder="Search name, IP or MAC" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} className="modern-search-input" />
-            {searchQuery && <button type="button" className="modern-search-clear" onClick={() => setSearchQuery("")} aria-label="Clear search">✕</button>}
+            <input type="text" ref={search} aria-label="Search devices by name, IP or MAC" placeholder="Search name, IP or MAC" value={searchQuery} onChange={e => filter(e.target.value)} className="modern-search-input" />
+            {searchQuery && <button type="button" className="modern-search-clear" onClick={() => { filter(""); search.current?.focus(); }} aria-label="Clear search">✕</button>}
           </div>
-          <span className="modern-device-count">{activeOnly && activityUnavailable ? config.accounting?.enabled && activityState === "loading" ? "Loading…" : "Activity unavailable" : searchQuery ? `${filteredRows.length} match${filteredRows.length === 1 ? "" : "es"}` : `${rows.length} ${activeOnly ? "active" : "known"}`}</span>
-          {activeOnly && <a className="device-view-all" href="#network">View all devices <span aria-hidden="true">→</span></a>}
+          <span role="status" className="modern-device-count">{activityUnavailable ? enabled && activityState === "loading" ? "Loading…" : "Activity unavailable" : term ? `${filteredRows.length} match${filteredRows.length === 1 ? "" : "es"}` : `${rows.length} active`}</span>
+          <DeviceLink className="device-view-all">View all devices <span aria-hidden="true">→</span></DeviceLink>
         </div>
       </div>
-      <p className="device-presence-note">{activeOnly ? "Based on routed traffic, sampled every 5 minutes. Last seen is the collection time; quiet or local-only devices may not appear." : "A DHCP lease reserves an address until it expires. It does not confirm that the device is online."}</p>
+      <p className="device-presence-note">Based on routed traffic, sampled every 5 minutes. Last seen is the collection time; quiet or local-only devices may not appear.</p>
+      {enabled && (available === false || activityState === "unavailable") && <div className="device-pause-error" role="status">
+        {available === false && "Internet pause state unavailable. "}
+        <button className="button secondary small" type="button" onClick={() => setRefresh(value => value + 1)}>Retry</button>
+      </div>}
       {wakeNotice && <p className="device-pause-error" role="status">{wakeNotice}</p>}
       {pauseError && <div className="device-pause-error" role="alert">{pauseError}</div>}
 
       <div className="elegant-table-container">
-        <table className={`elegant-device-table device-lan-table${activeOnly ? " active-device-table" : ""}`} aria-label={activeOnly ? "Active devices" : "Known devices"}>
-          <colgroup>{!activeOnly && <col className="elegant-col-num" />}<col className="elegant-col-name" /><col className="elegant-col-ip" />{!activeOnly && <col className="elegant-col-mac" />}<col className="elegant-col-expires" />{showData && <col className="elegant-col-data" />}<col className="elegant-col-actions" /></colgroup>
-          <thead><tr>{!activeOnly && <th className="elegant-th-num">#</th>}<th>{activeOnly ? "Device" : "Host name"}</th><th>{activeOnly ? "Network address" : "IP address"}</th>{!activeOnly && <th>MAC address</th>}<th>{activeOnly ? "Last seen" : "Lease / activity"}</th>{showData && <th>Data</th>}<th className="elegant-th-actions">Actions</th></tr></thead>
+        <table className="elegant-device-table device-lan-table active-device-table" aria-label="Active devices">
+          <colgroup><col className="elegant-col-name" /><col className="elegant-col-ip" /><col className="elegant-col-expires" /><col className="elegant-col-actions" /></colgroup>
+          <thead><tr><th>Device</th><th>Network address</th><th>Last seen</th><th className="elegant-th-actions">Actions</th></tr></thead>
           <tbody>
-            {filteredRows.length === 0 ? (
-              <tr><td colSpan={(activeOnly ? 4 : 6) + (showData ? 1 : 0)} className="elegant-empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round"><rect x="3" y="4" width="18" rx="2" /><path d="M3 9h18M8 4v14" /></svg><span>{activeOnly && activityUnavailable ? emptyActivity : searchQuery ? "No devices match your search." : activeOnly ? emptyActivity : "No DHCP leases or device history available."}</span></td></tr>
-            ) : filteredRows.map((row, index) => {
-              const isStatic = Boolean(row.mac && staticMacs.has(row.mac.toLowerCase()));
+            {visible.length === 0 ? (
+              <tr><td colSpan={4} className="elegant-empty"><span>{!activityUnavailable && term ? "No devices match your search." : emptyActivity}</span></td></tr>
+            ) : visible.map(row => {
               const pause = pauseByIP.get(row.ip_address);
-              const busy = pauseBusyIP === row.ip_address;
+              const canPause = row.assigned && !incomplete && !addressInLAN(row.ip_address, config);
               return (
-                <tr className={`${row.hasLease ? "has-lease" : "is-history"}${pause ? " is-paused" : ""}`} key={row.key}>
-                  {!activeOnly && <td className="elegant-cell-num">{String(index + 1).padStart(2, "0")}</td>}
-                  <td data-label="Device" className="elegant-cell-name"><span className="elegant-device-identity"><span className="device-hostname" title={row.hostname || "Unknown device"}>{row.hostname || "Unknown device"}</span>{isStatic && <span className="elegant-badge-static">Static</span>}{row.is_new && <span className="device-activity-badge is-new">New</span>}{pause && <span className="device-activity-badge is-paused">Paused</span>}</span></td>
-                  <td data-label={activeOnly ? "Network address" : "IP address"} className="elegant-cell-ip">{row.ip_address}{activeOnly && <small className="active-device-mac" aria-label="MAC address">{row.mac || "Unknown MAC"}</small>}</td>
-                  {!activeOnly && <td data-label="MAC address" className="elegant-cell-mac">{row.mac || "Unknown"}</td>}
-                    <td data-label={activeOnly ? "Last seen" : "Lease / activity"} className="elegant-cell-expires">
-                      {activeOnly ? <span className="device-activity-state" title={new Date(row.last_seen_epoch! * 1000).toLocaleString()}>{formatLastSeen(row.last_seen_epoch, activityNow)}{pause && <small>{pauseLabel(pause)}</small>}</span> : pause ? <span className="device-activity-state is-paused">{pauseLabel(pause)}</span> : row.hasLease ? <span className="device-activity-state is-lease">DHCP lease<small>{row.expires_at ? ` · expires ${formatRelativeFuture(row.expires_at)}` : " · no expiry"}</small></span> : <span className="device-activity-state is-history" title={row.last_seen_epoch ? new Date(row.last_seen_epoch * 1000).toLocaleString() : undefined}>{row.last_seen_epoch ? `Last seen ${formatLastSeen(row.last_seen_epoch)}` : "Previously seen"}</span>}
-                    </td>
-                    {showData && <td data-label="Data" className="elegant-cell-data" title="Traffic this month">{typeof row.monthBytes === "number" ? formatBytes(row.monthBytes) : "—"}</td>}
+                <tr className={`${row.lease ? "has-lease" : "is-history"}${pause ? " is-paused" : ""}`} key={row.ip_address}>
+                  <td data-label="Device" className="elegant-cell-name">
+                    <span className="elegant-device-identity">
+                      <DeviceLink className="device-hostname" address={row.ip_address}>{row.hostname || "Unknown device"}</DeviceLink>
+                      {row.isStatic && <span className="elegant-badge-static">Static</span>}
+                      {row.conflict && <span className="device-activity-badge is-paused">Address conflict</span>}
+                      {row.is_new && <span className="device-activity-badge is-new">New IP this month</span>}
+                      {pause && <span className="device-activity-badge is-paused">Paused</span>}
+                    </span>
+                  </td>
+                  <td data-label="Network address" className="elegant-cell-ip">{row.ip_address}<small className="active-device-mac" aria-label="MAC address">{row.mac || "Unknown MAC"}</small></td>
+                  <td data-label="Last seen" className="elegant-cell-expires">
+                    <span className="device-activity-state" title={new Date(row.last_seen_epoch * 1000).toLocaleString()}>
+                      {formatLastSeen(row.last_seen_epoch, activityNow)}{pause && <small>{pauseLabel(pause, activityNow)}</small>}
+                    </span>
+                  </td>
                   <td data-label="Actions" className="elegant-cell-actions">
-                    <div className="device-row-actions">
-                      {row.mac && <button type="button" disabled={readOnly || wakeBusyMac === row.mac} onClick={() => void wakeDevice(row.mac!)} className="device-reserve-button device-action-wake" title="Send a Wake-on-LAN magic packet" aria-label={`Wake ${row.hostname || row.mac}`}>{wakeBusyMac === row.mac ? "Waking…" : "Wake"}</button>}
-                      {pause ? (
-                        <button className="device-pause-button is-resume" disabled={readOnly || busy} onClick={() => void resumeDevice(row.ip_address)} type="button">{busy ? "Working…" : "Resume"}</button>
-                      ) : (
-                        <div className="device-pause-control">
-                          <button className="device-pause-button" disabled={readOnly || busy} onClick={() => setPauseMenuIP(pauseMenuIP === row.ip_address ? null : row.ip_address)} type="button">Pause Internet</button>
-                          {pauseMenuIP === row.ip_address && <div className="device-pause-menu" role="menu"><button onClick={() => void setDevicePause(row.ip_address, 900)} type="button">15 min</button><button onClick={() => void setDevicePause(row.ip_address, 3600)} type="button">1 hour</button><button onClick={() => void setDevicePause(row.ip_address, 0)} type="button">Until resumed</button></div>}
-                        </div>
-                      )}
-                      {row.liveLease && !isStatic && <button disabled={readOnly} type="button" onClick={e => { e.currentTarget.focus(); openReservationDialog({ ...row.liveLease!, hostname: row.hostname }); }} className="device-reserve-button device-action-reserve" title="Add static DHCP reservation" aria-label={`Reserve an IP address for ${row.hostname || row.mac}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg><span>Reserve IP</span></button>}
+                    <div className="device-row-actions" role="group" aria-label={`Actions for ${row.hostname || row.ip_address} at ${row.ip_address}`}>
+                      {row.mac && row.assigned && <button type="button" disabled={readOnly || !!wakeBusyMac || incomplete} onClick={() => void wakeDevice(row.mac!)} className="device-reserve-button device-action-wake" title="Send a Wake-on-LAN magic packet" aria-label={`Wake ${row.hostname || row.mac}`}>{wakeBusyMac === row.mac ? "Waking…" : "Wake"}</button>}
+                      <DevicePause paused={!!pause} disabled={readOnly || busy || available !== true || (!pause && !canPause)}
+                        onPause={seconds => updatePause(row.ip_address, "pause", seconds)}
+                        onResume={() => updatePause(row.ip_address, "resume")} />
+                      {row.canReserve && <button disabled={readOnly || incomplete} type="button" onClick={e => { e.currentTarget.focus(); setReservationTarget({ ...row.lease!, hostname: row.hostname }); }} className="device-reserve-button device-action-reserve" title="Add static DHCP reservation" aria-label={`Reserve IP for ${row.hostname || row.mac}`}><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M12 5v14M5 12h14" /></svg><span>Reserve IP</span></button>}
                     </div>
                   </td>
                 </tr>
@@ -363,8 +219,9 @@ export default function DeviceLeasesTable({ leases, config, onReservationSaved, 
           </tbody>
         </table>
       </div>
-
-      {reservationTarget && <ReservationDialog config={config} leases={leases} device={reservationTarget} onClose={() => setReservationTarget(null)} onSaved={() => { void onReservationSaved?.(); }}/>}
+      <TablePager label="Active device pages" pager={pager} heading={heading} />
+      {reservationTarget && <ReservationDialog config={config} leases={leases} device={reservationTarget}
+        onClose={() => setReservationTarget(null)} onSaved={() => setRefresh(value => value + 1)} />}
     </section>
   );
 }

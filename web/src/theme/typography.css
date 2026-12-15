@@ -129,6 +129,17 @@
    Figures in fact strips are display-face numerals, and every
    number on the page uses tabular figures so a column cannot
    shift as a value changes. */
+:root:root .dashboard-app :is(.subpage-hero-facts, .wg-hero-metrics, .classic-security-command-facts, .fw-hero-facts, .net-facts, .insights-stats) dd small {
+  display: block;
+  margin-top: var(--space-2);
+  font: var(--weight-regular) var(--text-xs)/var(--leading-snug) var(--font-ui);
+  text-transform: none;
+  letter-spacing: normal;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--text-secondary);
+  -webkit-text-fill-color: currentColor;
+}
 :root:root .dashboard-app .subpage-hero-facts dd,
 :root:root .dashboard-app .classic-security-command-facts dd {
   font-family: var(--font-display);

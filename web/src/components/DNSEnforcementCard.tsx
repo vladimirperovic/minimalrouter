@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { RouterConfig } from "../api-types";
-import { previewAndApplyConfig } from "../lib/configuration";
+import { previewAndApplyConfig, readConfiguration } from "../lib/configuration";
+import { assertUnchanged } from "../lib/network";
 import { dnsEnforcementState, setDNSEnforcement } from "../lib/firewall";
 import DNSUtilityIcon from "./DNSUtilityIcon";
 
@@ -17,10 +18,11 @@ export default function DNSEnforcementCard({ config, canEdit, rulesInUse }: Prop
   const exposed = rulesInUse && state !== null && !enforced;
 
   async function change(next: boolean) {
-    if (!config || busy) return;
+    if (!config || !canEdit || busy) return;
     setBusy(true); setError("");
     try {
-      const candidate = structuredClone(config);
+      const candidate = await readConfiguration({ cache: "reload" });
+      assertUnchanged(config.firewall.custom_rules ?? [], candidate.firewall.custom_rules ?? []);
       setDNSEnforcement(candidate, next);
       await previewAndApplyConfig(candidate);
     } catch (err) { setError((err as Error).message); }

@@ -1,22 +1,26 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import type { DashboardDesign } from "../theme/preferences";
 
-type Props = { design: DashboardDesign; onDesign: (value: DashboardDesign) => void; dark: boolean; onDark: (value: boolean) => void };
+type Props = {
+  open: boolean; setOpen: (value: boolean) => void;
+  design: DashboardDesign; onDesign: (value: DashboardDesign) => void;
+  dark: boolean; onDark: (value: boolean) => void;
+};
 
-export default function AppearancePicker({ design, onDesign, dark, onDark }: Props) {
-  const [open, setOpen] = useState(false);
+export default function AppearancePicker({ open, setOpen, design, onDesign, dark, onDark }: Props) {
   const host = useRef<HTMLDivElement>(null);
   const trigger = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     if (!open) return;
+    trigger.current?.focus({ preventScroll: true });
     const outside = (event: PointerEvent) => { if (!host.current?.contains(event.target as Node)) setOpen(false); };
     const escape = (event: KeyboardEvent) => { if (event.key === "Escape") { setOpen(false); trigger.current?.focus(); } };
     document.addEventListener("pointerdown", outside);
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", outside); document.removeEventListener("keydown", escape); };
-  }, [open]);
+  }, [open, setOpen]);
   return <div className="appearance-picker" ref={host}>
-    <button ref={trigger} type="button" className="classic-topbar-button appearance-trigger" aria-label="Choose theme" aria-expanded={open} aria-controls="appearance-options" onClick={() => setOpen(!open)}>
+    <button ref={trigger} type="button" className="classic-topbar-button appearance-trigger" aria-label={`Choose theme, ${design === "studio" ? "Studio" : "Noema"}`} aria-expanded={open} aria-controls="appearance-options" onClick={() => setOpen(!open)}>
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M9 3v18M9 9h12"/></svg><span>{design === "studio" ? "Studio" : "Noema"}</span>
     </button>
     {open && <section id="appearance-options" className="appearance-options" aria-label="Appearance preferences">

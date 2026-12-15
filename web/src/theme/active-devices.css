@@ -55,6 +55,8 @@
 }
 :root:root .dashboard-app .active-device-table .device-hostname {
   flex-basis: 100%;
+  min-height: 24px;
+  line-height: 24px;
   font-size: 13px;
   font-weight: var(--weight-semibold);
 }
@@ -86,6 +88,11 @@
   grid-column: 2;
   grid-row: 2;
 }
+@container (min-width: 850px) {
+  :root:root .dashboard-app .active-device-section .elegant-col-actions { width: 310px; }
+  :root:root .dashboard-app .active-device-section .device-row-actions { grid-template-columns: 48px 108px 96px; }
+  :root:root .dashboard-app .active-device-section .device-action-reserve { grid-column: 3; grid-row: 1; }
+}
 @container (max-width: 640px) {
   :root:root .dashboard-app .active-device-section .modern-section-heading {
     align-items: stretch;
@@ -94,6 +101,7 @@
   }
   :root:root .dashboard-app .active-device-section .modern-device-tools {
     display: flex;
+    justify-content: flex-start;
     flex: auto;
     width: 100%;
   }

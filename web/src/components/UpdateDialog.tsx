@@ -1,4 +1,4 @@
-import { useEffect, useRef } from "react";
+import { useModalFocus } from "../lib/useModalFocus";
 import type { FormEvent } from "react";
 import {
   isTerminal,
@@ -28,36 +28,7 @@ function formatWhen(value?: string) {
  */
 export default function UpdateDialog({ controller, onClose, readOnly = false }: Props) {
   const { status, active, busy, error, reconnecting, checkNow, install, setChannel, uploadSignedBuild } = controller;
-  const dialogRef = useRef<HTMLDivElement>(null);
-  const closeRef = useRef<HTMLButtonElement>(null);
-
-  useEffect(() => {
-    closeRef.current?.focus();
-  }, []);
-
-  useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      // Escape closes the dialog, but never cancels work the appliance has
-      // already accepted: closing is a view change, not an abort.
-      if (event.key === "Escape") onClose();
-      if (event.key !== "Tab" || !dialogRef.current) return;
-      const focusable = dialogRef.current.querySelectorAll<HTMLElement>(
-        'button:not([disabled]), input:not([disabled]), select:not([disabled]), a[href]',
-      );
-      if (focusable.length === 0) return;
-      const first = focusable[0];
-      const last = focusable[focusable.length - 1];
-      if (event.shiftKey && document.activeElement === first) {
-        event.preventDefault();
-        last.focus();
-      } else if (!event.shiftKey && document.activeElement === last) {
-        event.preventDefault();
-        first.focus();
-      }
-    };
-    document.addEventListener("keydown", onKeyDown);
-    return () => document.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const dialogRef = useModalFocus(true, onClose);
 
   const operation = status?.operation ?? null;
   const phase = operation ? UPDATE_PHASE_LABEL[operation.state] : "";
@@ -86,7 +57,7 @@ export default function UpdateDialog({ controller, onClose, readOnly = false }: 
       >
         <header className="update-dialog-header">
           <h2 id="update-dialog-title">Software update</h2>
-          <button aria-label="Close" className="update-dialog-close" onClick={onClose} ref={closeRef} type="button">×</button>
+          <button aria-label="Close" className="update-dialog-close" onClick={onClose} type="button">×</button>
         </header>
 
         <dl className="update-dialog-versions">
