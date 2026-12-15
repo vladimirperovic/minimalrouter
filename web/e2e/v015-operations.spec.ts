@@ -129,6 +129,10 @@ test("Gateway Health exposes measured availability, IP changes and fixed recover
 
   await page.locator(".gateway-service-controls > summary").click();
   await page.getByRole("button", { name: "Reconnect WAN" }).click();
+  await page.locator("[data-mr-confirm-cancel]").click();
+  expect(requestedAction).toBe("");
+  await page.getByRole("button", { name: "Reconnect WAN" }).click();
+  await page.locator("[data-mr-confirm-accept]").click();
   await expect.poll(() => requestedAction).toBe("wan-reconnect");
   await expect(page.getByText("Service recovery completed. Check now to verify current connectivity.")).toBeVisible();
 });
@@ -236,14 +240,14 @@ for (const name of [" office-tablet ", ""]) {
 
     await page.goto("/");
     await openSection(page, isMobile, "LAN & DHCP");
-    await page.getByRole("button", { name: "Reserve an IP address for Kids iPad" }).click();
+    await page.getByRole("button", { name: "Reserve IP for Kids iPad" }).click();
     const dialog = page.getByRole("dialog", { name: "Reserve an IP for Kids iPad" });
     const deviceName = dialog.getByLabel("Device name");
     await expect(deviceName).toHaveValue("Kids iPad");
     await expect(dialog.getByRole("button", { name: "Reserve IP", exact: true })).toBeDisabled();
     await deviceName.fill("temporary-name");
     await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
-    await page.getByRole("button", { name: "Reserve an IP address for Kids iPad" }).click();
+    await page.getByRole("button", { name: "Reserve IP for Kids iPad" }).click();
     await expect(deviceName).toHaveValue("Kids iPad");
     await deviceName.fill(name);
     await dialog.getByLabel("Reserved IPv4 address").fill("192.168.1.14");

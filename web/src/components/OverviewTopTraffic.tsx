@@ -3,6 +3,7 @@ import type { TrafficInsights } from "../api-types";
 import { apiFetch } from "../lib/api";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { usageBytes } from "./TrafficInsightsPanel";
+import DeviceLink from "./DeviceLink";
 
 export default function OverviewTopTraffic({ enabled }: { enabled: boolean }) {
   const [data, setData] = useState<TrafficInsights | null>(null);
@@ -34,7 +35,7 @@ export default function OverviewTopTraffic({ enabled }: { enabled: boolean }) {
   return <section className="overview-top-traffic" aria-label="Top traffic consumers">
     <header><h3>Top devices <small>Today · UTC</small></h3><a href="#traffic">{!enabled ? "Enable accounting" : "All traffic"} →</a></header>
     {top.length > 0 ? <ol>{top.map(device => <li key={device.address}>
-      <span title={`${device.hostname || device.address} · ${device.address}`}>{device.hostname || device.address}</span>
+      <span><DeviceLink address={device.address}>{device.hostname || device.address}</DeviceLink></span>
       <strong>{usageBytes(device.total_bytes)}</strong>
     </li>)}</ol> : <p>{message}</p>}
     {top.length > 0 && <p className="overview-traffic-note">{delayed ? "Collection delayed · last sample " + (Number.isFinite(collected) ? new Date(collected).toLocaleString() : "unavailable") : "Download + upload · sampled every 5 min"}</p>}

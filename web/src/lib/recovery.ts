@@ -57,8 +57,8 @@ export function operationLabel(state?: string) {
   return state ? labels[state] ?? "Unknown restore state" : "No restore in progress";
 }
 
-export function recoveryDate(value?: string | null) {
-  if (!value) return "No export recorded";
+export function recoveryDate(value?: string | null, missing = "Date unavailable") {
+  if (!value) return missing;
   const date = new Date(value);
   return Number.isFinite(date.getTime()) ? date.toLocaleString(undefined, { month: "short", day: "numeric", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "Date unavailable";
 }

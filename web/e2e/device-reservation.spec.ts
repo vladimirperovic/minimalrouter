@@ -30,7 +30,7 @@ test("a reservation saves the edited device name and cancels discard name change
   });
   await acceptConfirms(page);
   await page.goto("/#network");
-  const reserve = page.getByRole("button", { name: "Reserve an IP address for test-air" });
+  const reserve = page.getByRole("button", { name: "Reserve IP for test-air" });
   await reserve.click();
   const dialog = page.getByRole("dialog", { name: "Reserve an IP for test-air" });
   await expect(dialog.getByLabel("Device name")).toHaveValue("test-air");

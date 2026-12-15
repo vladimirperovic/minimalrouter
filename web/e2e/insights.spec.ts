@@ -26,6 +26,29 @@ async function fixture(page:Page){
  });
  return {mutations,fail:()=>{fail=true}};
 }
+test("monthly traffic search and ordering preserve shares and open the selected address", async ({ page }) => {
+  const state = await fixture(page);
+  await page.route("**/api/v1/accounting?months=6", route => route.fulfill({ json: {
+    available: true, enabled: true, months: [{ month: "2026-01", total_bytes: 4096, devices: [
+      { hostname: "Alpha", address: "192.0.2.1", rx_bytes: 0, tx_bytes: 1024, total_bytes: 1024 },
+      { hostname: "Beta", address: "192.0.2.10", rx_bytes: 3072, tx_bytes: 0, total_bytes: 3072 },
+    ] }],
+  } }));
+  await page.goto("/#traffic");
+  const table = page.locator(".traffic-device-table");
+  const rows = table.locator("tbody tr");
+  await expect(rows.first()).toContainText("Beta");
+  await page.getByLabel("Sort monthly traffic").selectOption("upload");
+  await expect(rows.first()).toContainText("Alpha");
+  await page.getByLabel("Search monthly traffic").fill("ALPH");
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText("25.0%");
+  await table.getByRole("link", { name: "192.0.2.1", exact: true }).click();
+  await expect(page.getByLabel("Search devices", { exact: true })).toHaveValue("192.0.2.1");
+  expect(page.url()).not.toContain("192.0.2");
+  expect(state.mutations).toHaveLength(0);
+});
+
 // Keep each test focused enough for mobile WebKit to exercise every control
 // within its own timeout, instead of sharing one timeout across five pages.
 for(const design of ['noema','studio'])for(const mode of ['light','dark'])for(const width of [390,1440])for(const routes of [['traffic','firewall','security'],['dns-filter','wireguard']]){

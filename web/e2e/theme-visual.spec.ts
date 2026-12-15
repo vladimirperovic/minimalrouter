@@ -79,7 +79,7 @@ const SYSTEM = {
     uptime_seconds: 691_200, memory_total_bytes: 1_073_741_824, memory_used_bytes: 186_646_528,
     disk_total_bytes: 8_589_934_592, disk_used_bytes: 2_576_980_377,
     rx_bytes: 91_000_000_000, tx_bytes: 12_000_000_000,
-    public_ip: "203.0.113.9", wan_connected: true, dhcp_leases: [],
+    available: true, public_ip: "203.0.113.9", wan_connected: true, dhcp_leases: [],
     load_average: [0.14, 0.11, 0.09], cpu_idle_percent: 93,
   },
 };
@@ -103,6 +103,14 @@ async function stub(page: Page) {
   await page.route("**/api/v1/network/**", r => {
     const body = networkFixture(new URL(r.request().url()).pathname, CONFIG as unknown as RouterConfig);
     if (body?.lease_status) body.lease_status.collected_at = NOW.toISOString();
+    if (body && "activity" in body) {
+      return json(r, { ...body, updated_at: NOW.toISOString(), activity: {
+        available: true, enabled: true, devices: [
+          { address: CONFIG.dhcp.static_leases[0].ip_address, last_seen_epoch: NOW.getTime() / 1000 - 90,
+            month_bytes: 5_368_709_120, new_this_month: true },
+        ],
+      } });
+    }
     return json(r, body ?? {});
   });
   await page.route("**/api/v1/devices/pauses", r => json(r, { pauses: [] }));
@@ -110,6 +118,7 @@ async function stub(page: Page) {
   await page.route("**/api/v1/setup/status", (r) => json(r, { is_configured: true }));
   await page.route("**/api/v1/config", (r) => json(r, CONFIG));
   await page.route("**/api/v1/system", (r) => json(r, SYSTEM));
+  await page.route("**/api/v1/system?view=bandwidth", (r) => json(r, SYSTEM));
   await page.route("**/api/v1/health", (r) => json(r, HEALTH));
   await page.route("**/api/v1/firewall/status", (r) => json(r, {
     revision: 42, runtime: { available: true, observed_at: NOW.toISOString(), default_deny: true,
@@ -148,7 +157,7 @@ async function stub(page: Page) {
 
 const SECTIONS = [
   "overview", "gateway", "network", "firewall", "security", "dns-filter",
-  "qos", "wireguard", "cloudflare", "wifi", "traffic", "squid", "recovery", "logs",
+  "qos", "wireguard", "cloudflare", "wifi", "traffic", "dns-activity", "squid", "recovery", "logs",
 ] as const;
 
 // A tall viewport with fullPage disabled: the sidebar and top bar are fixed, and
@@ -192,6 +201,7 @@ type CaptureOptions = {
 async function captureLook(page: Page, name: string, options: CaptureOptions) {
   // A missing stylesheet is a rendering failure, never an acceptable new baseline.
   await expect(page.locator("body")).toHaveCSS("box-sizing", "border-box");
+  await expect(page.locator("main dl > div > :not(dt, dd, script, template)")).toHaveCount(0);
   // A missing local font changes wrapping on every page, especially on phones.
   const fontLoaded = await page.evaluate(async () => {
     const faces = await document.fonts.load('400 14px "Inter Variable"', "Minimal Router");

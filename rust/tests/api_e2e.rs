@@ -86,6 +86,7 @@ fn setup_login_and_csrf_over_http() {
     assert!(status.headers.contains("Strict-Transport-Security: max-age=63072000"));
 
     assert_eq!(exchange(addr, "GET", "/api/v1/system", &[], "").status, 401);
+    assert_eq!(exchange(addr, "GET", "/api/v1/system?view=bandwidth", &[], "").status, 401);
     let short = exchange(addr, "POST", "/api/v1/setup/apply", &json, r#"{"admin_password":"short"}"#);
     assert_eq!(short.status, 422);
     let unknown = exchange(addr, "POST", "/api/v1/setup/apply", &json, r#"{"admin_password":"correct horse battery","surprise":1}"#);
@@ -133,6 +134,18 @@ fn setup_login_and_csrf_over_http() {
 
     let observer = exchange(addr, "POST", "/api/v1/auth/login", &json, r#"{"password":"correct horse battery","read_only":true}"#);
     let observer_cookie = cookie(&observer);
+    for path in ["/api/v1/system?view=invalid", "/api/v1/system?view="] {
+        assert_eq!(exchange(addr, "GET", path, &[("Cookie", &observer_cookie)], "").status, 400);
+    }
+    let sample = exchange(addr, "GET", "/api/v1/system?view=bandwidth", &[("Cookie", &observer_cookie)], "");
+    assert_eq!(sample.status, 200);
+    let body: serde_json::Value = serde_json::from_str(&sample.body).unwrap();
+    assert_eq!(body.as_object().unwrap().len(), 1);
+    assert!(body["runtime"]["available"].is_boolean());
+    assert!(body["runtime"].get("dhcp_leases").is_none());
+    let full = exchange(addr, "GET", "/api/v1/system", &[("Cookie", &observer_cookie)], "");
+    assert_eq!(full.status, 200);
+    assert!(full.body.contains("\"dhcp_leases\""));
     let observer_csrf: serde_json::Value = serde_json::from_str(observer.body.trim()).unwrap();
     let observer_csrf = observer_csrf["csrf_token"].as_str().unwrap().to_string();
     let refused = exchange(

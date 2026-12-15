@@ -1,3 +1,4 @@
+import DeviceLink from "./DeviceLink";
 import { useCallback, useState } from "react";
 import { apiFetch, responseError } from "../lib/api";
 import { useDNSRisk, riskCoverage } from "../lib/dnsRisk";
@@ -93,7 +94,7 @@ export default function DNSRiskPanel({ busy }: { busy: boolean }) {
         {(page?.alerts ?? []).map(alert => <li key={alert.id} className={alert.severity === "high" ? "is-high" : ""}>
           <div className="dns-risk-alert-heading"><code>{alert.domain}</code><span className="dns-risk-category">{label(alert.category)}{alert.severity === "high" ? " · High risk" : ""}</span></div>
           <p>{alert.lookups.toLocaleString()} DNS requests · First {when(alert.first_seen)} · Last {when(alert.last_seen)}</p>
-          <p>Last observed IP: <code>{alert.last_address}</code> · Source: Block List Project</p>
+          <p>Last observed IP: <DeviceLink address={alert.last_address}><code>{alert.last_address}</code></DeviceLink> · Source: Block List Project</p>
           <div className="dns-activity-actions">
             {alert.acknowledged_at > 0 ? <span>Reviewed</span> : <button className="button secondary small" disabled={disabled} onClick={() => void mutate(`${alert.id}/acknowledge`, "POST", "Alert marked as reviewed. A new day can create a new alert.")} type="button">Mark reviewed</button>}
             {alert.ignored ? <span>Ignored by exception</span> : <button className="button secondary small" disabled={disabled} onClick={() => { void confirmAction(`Ignore alerts for ${alert.domain} in ${label(alert.category)}? This affects this domain/category only and does not allow or block DNS traffic.`, { title: "Ignore alerts", confirmLabel: "Ignore domain/category" }).then(ok => { if (ok) void mutate(`${alert.id}/ignore`, "POST", "Exception saved. Manage it below to restore alerts."); }); }} type="button">Ignore domain/category</button>}

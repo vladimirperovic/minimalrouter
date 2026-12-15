@@ -11,6 +11,8 @@ type AuditEvent = {
 };
 
 type Props = {
+  open: boolean;
+  setOpen: (value: boolean) => void;
   changePassword: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   logout: () => Promise<void>;
   error: string;
@@ -20,21 +22,31 @@ type Props = {
   updateAvailable: boolean;
 };
 
-export default function ProfileMenu({ changePassword, logout, setError, openUpdates, updateAvailable }: Props) {
+export default function ProfileMenu({ open, setOpen, changePassword, logout, setError, openUpdates, updateAvailable }: Props) {
   const readOnly = useReadOnlySession();
-  const [open, setOpen] = useState(false);
+  const trigger = useRef<HTMLButtonElement>(null);
   const [panel, setPanel] = useState<"account" | "password">("account");
   const [lastLogin, setLastLogin] = useState<AuditEvent | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     if (!open) return;
+    trigger.current?.focus({ preventScroll: true });
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      setOpen(false);
+      trigger.current?.focus();
+    };
     const onPointerDown = (event: PointerEvent) => {
       if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
     };
     document.addEventListener("pointerdown", onPointerDown);
-    return () => document.removeEventListener("pointerdown", onPointerDown);
-  }, [open]);
+    document.addEventListener("keydown", escape);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("keydown", escape);
+    };
+  }, [open, setOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -57,10 +69,11 @@ export default function ProfileMenu({ changePassword, logout, setError, openUpda
   return (
     <div className="profile-menu" ref={rootRef}>
       <button
+        ref={trigger}
         className={`classic-account-button${open ? " is-open" : ""}`}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpen(!open)}
         type="button"
-        aria-haspopup="true"
+        aria-controls={open ? "account-options" : undefined}
         aria-expanded={open}
         title="Account"
       >
@@ -74,7 +87,7 @@ export default function ProfileMenu({ changePassword, logout, setError, openUpda
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 10 4 4 4-4" /></svg>
       </button>
       {open && (
-        <div className="profile-menu-pop" role="menu">
+        <div id="account-options" className="profile-menu-pop" role="group" aria-label="Account settings">
           {panel === "account" ? (
             <>
               <div className="profile-menu-header">

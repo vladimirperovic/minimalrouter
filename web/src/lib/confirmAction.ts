@@ -61,6 +61,11 @@ export function confirmAction(message: string, options: ConfirmOptions = {}): Pr
     };
     cancel.addEventListener("click", () => finish(false));
     accept.addEventListener("click", () => finish(true));
+    dialog.addEventListener("keydown", event => {
+      if (event.key !== "Tab") return;
+      event.preventDefault();
+      (document.activeElement === cancel ? accept : cancel).focus();
+    });
     // Escape fires "cancel"; treat it, and any other close, as a refusal.
     dialog.addEventListener("cancel", (event) => { event.preventDefault(); finish(false); });
     dialog.addEventListener("close", () => finish(false));

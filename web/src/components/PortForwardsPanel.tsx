@@ -2,9 +2,9 @@ import { type FormEvent, useState } from "react";
 import { previewAndApplyConfig, readConfiguration, useConfiguration } from "../lib/configuration";
 import type { PortForwardRule } from "../api-types";
 import { useReadOnlySession } from "../lib/api";
+import { assertUnchanged } from "../lib/network";
 
 interface Props {
-  onError: (message: string) => void;
   blocked?: boolean;
 }
 
@@ -22,7 +22,8 @@ const isValidIPv4 = (value: string): boolean => {
   });
 };
 
-export default function PortForwardsPanel({ onError, blocked: unavailable = false }: Props) {
+export default function PortForwardsPanel({ blocked: unavailable = false }: Props) {
+  const [error, onError] = useState("");
   const blocked = useReadOnlySession() || unavailable;
   const config = useConfiguration();
   const rules = config?.firewall.port_forwards || [];
@@ -58,6 +59,7 @@ export default function PortForwardsPanel({ onError, blocked: unavailable = fals
 
   const startEdit = (rule: PortForwardRule) => {
     setOriginal(structuredClone(rule));
+    onError("");
     setEditingId(rule.id);
     setName(rule.name);
     setProtocol(rule.protocol);
@@ -68,6 +70,7 @@ export default function PortForwardsPanel({ onError, blocked: unavailable = fals
 
   const cancelEdit = () => {
     setOriginal(null);
+    onError("");
     setEditingId(null);
     setName("");
     setProtocol("tcp");
@@ -128,11 +131,20 @@ export default function PortForwardsPanel({ onError, blocked: unavailable = fals
   };
 
   const toggle = async (id: string) => {
-    await persist(current => current.map((rule) => (rule.id === id ? { ...rule, enabled: !rule.enabled } : rule)));
+    const displayed = rules.find(rule => rule.id === id);
+    if (!displayed) return;
+    await persist(current => {
+      assertUnchanged(displayed, current.find(rule => rule.id === id));
+      return current.map(rule => rule.id === id ? { ...rule, enabled: !displayed.enabled } : rule);
+    });
   };
 
   const remove = async (id: string) => {
-    await persist(current => current.filter((rule) => rule.id !== id));
+    const saved = await persist(current => {
+      assertUnchanged(rules.find(rule => rule.id === id), current.find(rule => rule.id === id));
+      return current.filter(rule => rule.id !== id);
+    });
+    if (saved && editingId === id) cancelEdit();
   };
 
   return (
@@ -161,13 +173,14 @@ export default function PortForwardsPanel({ onError, blocked: unavailable = fals
         <>
           <form className="port-forward-composer" onSubmit={add}>
             <div className="port-forward-fields">
-              <label className="field port-forward-name"><span>Rule name</span><input onChange={(event) => setName(event.target.value)} placeholder="OpenCode" value={name} /></label>
-              <label className="field port-forward-protocol"><span>Protocol</span><select onChange={(event) => setProtocol(event.target.value)} value={protocol}><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP + UDP</option></select></label>
-              <label className="field"><span>Tunnel port</span><input inputMode="numeric" onChange={(event) => setExternalPort(event.target.value)} placeholder="4080" value={externalPort} /></label>
+              <label className="field port-forward-name"><span>Rule name</span><input disabled={saving || blocked} onChange={(event) => setName(event.target.value)} placeholder="OpenCode" value={name} /></label>
+              <label className="field port-forward-protocol"><span>Protocol</span><select disabled={saving || blocked} onChange={(event) => setProtocol(event.target.value)} value={protocol}><option value="tcp">TCP</option><option value="udp">UDP</option><option value="both">TCP + UDP</option></select></label>
+              <label className="field"><span>Tunnel port</span><input disabled={saving || blocked} inputMode="numeric" onChange={(event) => setExternalPort(event.target.value)} placeholder="4080" value={externalPort} /></label>
               <span className="port-forward-arrow" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12h14M14 7l5 5-5 5" /></svg></span>
-              <label className="field port-forward-address"><span>LAN destination</span><input onChange={(event) => setInternalIP(event.target.value)} placeholder="192.168.1.50" value={internalIP} /></label>
-              <label className="field"><span>Service port</span><input inputMode="numeric" onChange={(event) => setInternalPort(event.target.value)} placeholder="4080" value={internalPort} /></label>
+              <label className="field port-forward-address"><span>LAN destination</span><input disabled={saving || blocked} onChange={(event) => setInternalIP(event.target.value)} placeholder="192.168.1.50" value={internalIP} /></label>
+              <label className="field"><span>Service port</span><input disabled={saving || blocked} inputMode="numeric" onChange={(event) => setInternalPort(event.target.value)} placeholder="4080" value={internalPort} /></label>
             </div>
+            {error && <p className="fw-error" role="alert">{error}</p>}
             <div className="port-forward-submit"><p><strong>Route preview</strong><span>{tunnelAddress || "tunnel address"}:{externalPort || "port"} → {internalIP || "LAN device"}:{internalPort || "port"}</span></p>{editingId && <button className="modal-action-button" disabled={saving || blocked} onClick={cancelEdit} type="button">Cancel edit</button>}<button className="modal-action-button" disabled={saving || blocked} type="submit"><svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round"><path d="M12 5v14M5 12h14" /></svg>{saving ? "Applying…" : editingId ? "Save changes" : "Add tunnel rule"}</button></div>
           </form>
 

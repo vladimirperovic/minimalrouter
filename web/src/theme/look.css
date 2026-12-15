@@ -32,16 +32,16 @@
   --classic-soft: #f1ece2;
   --classic-border: rgba(26, 26, 31, 0.12);
   --classic-text: #1a1a1f;
-  --classic-muted: #6b6b73;
+  --classic-muted: #61616b;
 
   /* The shell paints accents with --classic-blue. Pointing it at the Noema
      bronze beacon lets every existing accent usage follow the look without
      touching the components that read it. Status hues below are the Noema
      signal/ember/azure set. */
-  --classic-blue: #b87333;
-  --classic-azure: #3a6ea5;
+  --classic-blue: #8b4a1b;
+  --classic-azure: #2b5b8f;
   --classic-purple: #8a6d9e;
-  --classic-green: #4a7a5e;
+  --classic-green: #346247;
   --classic-orange: #c0563b;
 
   --canvas: #f7f3ec;
@@ -51,9 +51,12 @@
   --surface-subtle: #f6f2ea;
   --text: #1a1a1f;
   --text-secondary: #3d3d44;
-  --text-tertiary: #6b6b73;
+  --text-tertiary: #61616b;
   --separator: rgba(26, 26, 31, 0.10);
-  --accent: #b87333;
+  --accent: #8b4a1b;
+  --action-fill: #87491e;
+  --action-ink: #fff;
+  --danger-ink: #a13727;
 
   /* Desktop frame. FinalPolish.css reads these two from :root and applies
      them with !important, so this is the supported way to change the rail. */
@@ -103,6 +106,9 @@
   --text-tertiary: #9b958a;
   --separator: rgba(244, 239, 230, 0.10);
   --accent: #e8b07d;
+  --action-fill: #e8b07d;
+  --action-ink: #231507;
+  --danger-ink: #ffad9c;
 
   --skin-hairline: 1px solid rgba(244, 239, 230, 0.10);
   --skin-shadow: 0 22px 48px -34px rgba(0, 0, 0, 0.7);
@@ -169,7 +175,7 @@
   font-weight: 600;
   letter-spacing: 0.22em;
   text-transform: uppercase;
-  color: var(--accent);
+  color: var(--ink-eyebrow);
 }
 
 :root:root .dashboard-nav-group > div { gap: 1px; }
@@ -222,11 +228,11 @@
 }
 
 :root:root .classic-page-heading h1 {
-  font-size: 10px;
+  font-size: var(--text-sm);
   font-weight: 600;
-  letter-spacing: 0.26em;
-  text-transform: uppercase;
-  color: var(--accent);
+  letter-spacing: 0;
+  text-transform: none;
+  color: var(--text);
 }
 
 :root:root .classic-live-sync { border-right: 0; padding-right: 10px; }
@@ -292,7 +298,7 @@
 :root:root .dashboard-section-heading::after,
 :root:root .dns-filter-heading::after { display: none; }
 
-:root:root .subpage-hero-head { align-items: flex-end; gap: 28px; }
+:root:root .subpage-hero-head { align-items: center; gap: var(--space-5); }
 
 :root:root .dashboard-section-heading .eyebrow,
 :root:root .dns-filter-heading .eyebrow {
@@ -340,9 +346,15 @@
 }
 
 :root:root .subpage-hero-facts > div {
+  min-width: 0;
   padding: 24px 20px 22px;
   border-right: var(--skin-hairline);
   background: transparent;
+}
+:root:root .subpage-hero-facts :is(dt, small) {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  line-height: var(--leading-snug);
 }
 
 :root:root .subpage-hero-facts > div:last-child { border-right: 0; }
@@ -374,6 +386,10 @@
   hyphens: auto;
 }
 
+:root:root .subpage-hero-facts dd.ddns-hostname {
+  font-size: clamp(1rem, 1.45vw, 1.375rem);
+  overflow-wrap: anywhere;
+}
 /* Six-across strips (gateway) give each cell ~180px: hold the numerals one
    step smaller so real values ("192h 0m") and placeholders ("Collecting")
    stay on one line instead of breaking mid-word. */
@@ -497,16 +513,6 @@
 :root:root .form-actions {
   border-top: var(--skin-hairline);
   padding-top: 22px;
-}
-
-:root:root .dashboard-section .button,
-:root:root .dns-filter .button {
-  min-height: 40px;
-  border-radius: 999px;
-  font-size: 10px;
-  font-weight: 500;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
 }
 
 :root:root .form-note {
@@ -636,14 +642,9 @@
    month tabs without touching their markup. */
 :root:root .ddns-provider button.is-active,
 :root:root .traffic-month-tabs button.is-active {
-  background: var(--accent);
-  color: #14120f;
+  background: var(--action-fill);
+  color: var(--action-ink);
   box-shadow: none;
-}
-
-:root:root[data-theme="dark"] .ddns-provider button.is-active,
-:root:root[data-theme="dark"] .traffic-month-tabs button.is-active {
-  color: #0a0a0c;
 }
 
 /* Time Machine stats: each headline reading carries its own hue — bronze
@@ -882,8 +883,12 @@
    never reaches it. */
 :root:root .dashboard-app .classic-page-heading h1 {
   background: none;
-  color: var(--accent);
-  -webkit-text-fill-color: var(--accent);
+  color: var(--text);
+  -webkit-text-fill-color: currentColor;
+  white-space: normal;
+  line-height: var(--leading-snug);
+  overflow-wrap: anywhere;
+  text-wrap: balance;
 }
 
 /* ---- desktop frame ------------------------------------------------ */

@@ -70,12 +70,18 @@ test("read-only sign-in survives reload, keeps inspection available and ends at 
   await expect(banner).toBeVisible();
   expect(readOnly).toBe(true);
   await expect(page.getByRole("button", { name: "Add restriction" })).toBeDisabled();
+  await expect(page.locator('#squid input[name="port"]')).toBeDisabled();
   await page.reload();
   await expect(banner).toBeVisible();
   await page.goto("/#network");
   await expect(page.getByRole("button", { name: "Add reservation", exact: true })).toBeDisabled();
+  await expect(page.locator('[name="lease_time"]')).toBeDisabled();
+  await page.goto("/#wifi");
+  await expect(page.locator('[name="ssid"]')).toBeDisabled();
+  await expect(page.locator('[name="band"]')).toBeDisabled();
   await page.goto("/#wireguard");
   await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeDisabled();
+  await expect(page.locator("#wg-device-name")).toBeDisabled();
   await page.getByRole("button", { name: "More info" }).click();
   await page.getByRole("button", { name: "Close device details" }).click();
   await page.getByTitle("Account", { exact: true }).click();

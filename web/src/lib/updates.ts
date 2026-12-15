@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "./api";
 import { isDemoMode } from "./demoApi";
+import { useVisiblePolling } from "./useVisiblePolling";
 
 export type UpdateOperationState =
   | "queued"
@@ -129,12 +130,18 @@ export function useUpdates(enabled: boolean) {
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
 
-  const refresh = useCallback(async () => {
-    if (!enabled || isDemoMode) return;
+  const epoch = useRef(0);
+  // Leave the timer in place during writes. Restarting it on every busy → idle
+  // transition would immediately clear check errors, including rate limits.
+  const writing = useRef(false);
+  const refresh = useCallback(async (signal?: AbortSignal) => {
+    if (!enabled || isDemoMode || writing.current) return;
+    const generation = ++epoch.current;
+    const current = () => mountedRef.current && !signal?.aborted && generation === epoch.current;
     try {
-      const response = await apiFetch("/api/v1/firmware/status");
+      const response = await apiFetch("/api/v1/firmware/status", { signal });
       const body = (await response.json().catch(() => ({}))) as FirmwareStatus;
-      if (!mountedRef.current) return;
+      if (!current()) return;
       if (!response.ok) {
         setState((previous) => ({ ...previous, reconnecting: false, error: "Update status unavailable." }));
         return;
@@ -143,19 +150,15 @@ export function useUpdates(enabled: boolean) {
     } catch {
       // routerd is unreachable. During activation both daemons restart, so
       // this is a reconnect, not a failure, and must never be shown as one.
-      if (mountedRef.current) setState((previous) => ({ ...previous, reconnecting: true }));
+      if (current()) setState((previous) => ({ ...previous, reconnecting: true }));
     }
   }, [enabled]);
 
   const operationState = state.status?.operation?.state;
   const active = Boolean(operationState && !isTerminal(operationState));
 
-  useEffect(() => {
-    if (!enabled || isDemoMode) return;
-    void refresh();
-    const interval = window.setInterval(() => void refresh(), active || state.reconnecting ? ACTIVE_POLL_MS : IDLE_POLL_MS);
-    return () => window.clearInterval(interval);
-  }, [enabled, refresh, active, state.reconnecting]);
+  useVisiblePolling(refresh, active || state.reconnecting ? ACTIVE_POLL_MS : IDLE_POLL_MS,
+    enabled && !isDemoMode);
 
   useEffect(() => {
     if (!enabled || isDemoMode || !state.status) return;
@@ -175,7 +178,9 @@ export function useUpdates(enabled: boolean) {
   }, [enabled, state.status]);
 
   const checkNow = useCallback(async () => {
-    if (!enabled || isDemoMode) return;
+    if (!enabled || isDemoMode || writing.current) return;
+    writing.current = true;
+    epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));
     try {
       const response = await apiFetch("/api/v1/firmware/check", { method: "POST" });
@@ -192,10 +197,13 @@ export function useUpdates(enabled: boolean) {
       setState((previous) => ({ ...previous, status: body, busy: false, error: "" }));
     } catch {
       if (mountedRef.current) setState((previous) => ({ ...previous, busy: false, error: "The appliance could not be reached." }));
-    }
+    } finally { writing.current = false; }
   }, [enabled]);
 
   const setChannel = useCallback(async (channel: "stable" | "beta") => {
+    if (!enabled || isDemoMode || writing.current) return;
+    writing.current = true;
+    epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));
     try {
       const response = await apiFetch("/api/v1/firmware/channel", {
@@ -209,12 +217,13 @@ export function useUpdates(enabled: boolean) {
         setState((previous) => ({ ...previous, busy: false, error: body.error || "The channel could not be changed." }));
         return;
       }
-      setState((previous) => ({ ...previous, status: body, busy: false }));
-      await checkNow();
+      setState((previous) => ({ ...previous, status: body }));
     } catch {
       if (mountedRef.current) setState((previous) => ({ ...previous, busy: false, error: "The appliance could not be reached." }));
-    }
-  }, [checkNow]);
+      return;
+    } finally { writing.current = false; }
+    await checkNow();
+  }, [checkNow, enabled]);
 
   /**
    * install confirms exactly the candidate the operator was shown. The
@@ -223,7 +232,9 @@ export function useUpdates(enabled: boolean) {
    */
   const install = useCallback(async () => {
     const status = state.status;
-    if (!status?.candidate_id || !status.target_version) return;
+    if (writing.current || !status?.candidate_id || !status.target_version) return;
+    writing.current = true;
+    epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));
     try {
       const response = await apiFetch("/api/v1/firmware/update", {
@@ -259,15 +270,17 @@ export function useUpdates(enabled: boolean) {
       }));
       // From here the appliance owns the work: closing this dialog, or the
       // tab, no longer changes whether the update completes.
-      void refresh();
     } catch {
       if (mountedRef.current) {
         setState((previous) => ({ ...previous, busy: false, reconnecting: true }));
       }
-    }
-  }, [refresh, state.status]);
+    } finally { writing.current = false; }
+  }, [state.status]);
 
   const uploadSignedBuild = useCallback(async (data: FormData) => {
+    if (writing.current) return;
+    writing.current = true;
+    epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));
     try {
       const response = await apiFetch("/api/v1/firmware/upload", { method: "POST", body: data });
@@ -278,11 +291,10 @@ export function useUpdates(enabled: boolean) {
         return;
       }
       setState((previous) => ({ ...previous, busy: false, status: body.operation ? { ...previous.status, operation: body.operation } : previous.status }));
-      void refresh();
     } catch {
       if (mountedRef.current) setState((previous) => ({ ...previous, busy: false, reconnecting: true }));
-    }
-  }, [refresh]);
+    } finally { writing.current = false; }
+  }, []);
 
   return { ...state, active, refresh, checkNow, setChannel, install, uploadSignedBuild };
 }

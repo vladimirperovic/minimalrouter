@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { apiFetch, responseError } from "../lib/api";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
 import { HistoryBars } from "./TrafficInsightsPanel";
+import DeviceLink from "./DeviceLink";
 import type { DNSActivity, DNSRecentLookups } from "../api-types";
 import DNSRiskPanel from "./DNSRiskPanel";
 import { useDNSRisk } from "../lib/dnsRisk";
@@ -258,10 +259,10 @@ export default function DNSActivityPanel({ busy }: Props) {
           <span className={`classic-status-chip ${enabled ? "" : "is-off"}`}>Recording {settingsError || settings?.available === false ? "Unavailable" : !settings ? "Checking" : enabled ? "On" : "Off"}</span>
         </div>
         <dl className="subpage-hero-facts">
-          <div><dt>Collection</dt><dd>{settingsError || activityError || settings?.available === false ? "Unavailable" : enabled ? current?.collection?.state || "Checking" : settings ? "Disabled" : "Checking"}</dd><small>dnsmasq query log in RAM</small></div>
-          <div><dt>Lookups</dt><dd>{current ? count(current.total_lookups) : "—"}</dd><small>{periods.find(([value]) => value === period)?.[1].toLowerCase()}</small></div>
-          <div><dt>Sites</dt><dd>{current ? count(current.site_count) : "—"}</dd><small>grouped domains</small></div>
-          <div><dt>Retention</dt><dd>{settings?.available ? `${retention} ${retention === 1 ? "day" : "days"}` : "—"}</dd><small>counts saved every 5 minutes</small></div>
+          <div><dt>Collection</dt><dd>{settingsError || activityError || settings?.available === false ? "Unavailable" : enabled ? current?.collection?.state || "Checking" : settings ? "Disabled" : "Checking"}<small>dnsmasq query log in RAM</small></dd></div>
+          <div><dt>Lookups</dt><dd>{current ? count(current.total_lookups) : "—"}<small>{periods.find(([value]) => value === period)?.[1].toLowerCase()}</small></dd></div>
+          <div><dt>Sites</dt><dd>{current ? count(current.site_count) : "—"}<small>grouped domains</small></dd></div>
+          <div><dt>Retention</dt><dd>{settings?.available ? `${retention} ${retention === 1 ? "day" : "days"}` : "—"}<small>counts saved every 5 minutes</small></dd></div>
         </dl>
       </div>
 
@@ -289,7 +290,7 @@ export default function DNSActivityPanel({ busy }: Props) {
           </div>
           <div className="dns-activity-actions">
             <RetentionControl days={retention} onSave={setRetention} disabled={locked} />
-            <button className="button secondary small" disabled={locked} onClick={() => void clearHistory()} type="button">{clearing ? "Deleting…" : "Delete history"}</button>
+            <button className="button secondary danger" disabled={locked} onClick={() => void clearHistory()} type="button">{clearing ? "Deleting…" : "Delete history"}</button>
           </div>
         </article>
       )}
@@ -350,7 +351,7 @@ export default function DNSActivityPanel({ busy }: Props) {
                 <div className="insights-ranking">
                   {topDevices.map((item, index) => (
                     <div key={item.address}>
-                      <div><span>{item.hostname || item.address}<small>{item.hostname ? item.address : ""} · {count(item.sites)} sites</small></span><strong>{count(item.lookups)}</strong></div>
+                      <div><span><DeviceLink address={item.address} className="insight-device-link">{item.hostname || item.address}</DeviceLink><small>{item.hostname ? item.address : ""} · {count(item.sites)} sites</small></span><strong>{count(item.lookups)}</strong></div>
                       <progress aria-label={`${item.hostname || item.address} lookups`} className={`insight-color-${index + 1}`} max={deviceTotal} value={item.lookups} />
                     </div>
                   ))}
@@ -382,7 +383,7 @@ export default function DNSActivityPanel({ busy }: Props) {
                 <div><h3>Sites</h3><p>{count(current.site_count)} sites{device ? ` for ${current.devices[0]?.hostname || device}` : ""}, busiest first (top {current.sites.length}).</p></div>
                 <input aria-label="Filter sites" className="dns-activity-search" maxLength={64} onChange={(event) => setSearch(event.target.value.toLowerCase().replace(/[^a-z0-9._-]/g, ""))} placeholder="Filter sites" type="search" value={search} />
               </div>
-              <div className="elegant-table-container traffic-table-scroll">
+              <div className="elegant-table-container traffic-table-scroll" role="region" aria-label="DNS site records" tabIndex={0}>
                 <table className="elegant-device-table dns-sites-table">
                   <thead><tr><th>Site</th><th>Category</th><th>Lookups</th><th>Devices</th><th>Last seen</th></tr></thead>
                   <tbody>

@@ -3,10 +3,18 @@ import type { DNSRiskAlert, DNSRiskException, Snapshot } from "../api-types";
 import type { Boot, AuditEvent } from "./logs";
 import { demoDNSRequest } from "./demoDNS";
 import { ruleScope } from "./firewall";
-import { demoNetworkRequest } from "./demoNetwork";
+import { demoMonthlyDevices, demoNetworkRequest } from "./demoNetwork";
 import type { RouterConfig } from "../api-types";
 
 export const isDemoMode = import.meta.env.VITE_DEMO_MODE === "true";
+
+// Synthetic, display-only QR for the public demo. Production uses the router response.
+const DEMO_QR = "data:image/png;base64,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";
+if (isDemoMode && typeof window !== "undefined") {
+  try {
+    window.localStorage.setItem("minimalrouter:wan-speed-estimate", JSON.stringify({ download_mbps: 600, upload_mbps: 400, measured_at: Date.now() }));
+  } catch { /* Storage is optional. */ }
+}
 
 const startedAt = Date.now();
 let dnsHistoryCleared = false;
@@ -151,12 +159,16 @@ let trafficTick = 0;
 let rxBytes = 91_000_000_000;
 let txBytes = 12_400_000_000;
 
-function liveSystem() {
+function sampleCounters() {
   const downloadMbps = [18.6, 24.3, 31.8, 27.1, 42.7, 36.4, 21.9, 29.6][trafficTick % 8];
   const uploadMbps = [3.8, 5.1, 4.4, 7.2, 6.3, 4.9, 8.1, 5.7][trafficTick % 8];
-  rxBytes += Math.round(downloadMbps * 1024 * 1024 * 2 / 8);
-  txBytes += Math.round(uploadMbps * 1024 * 1024 * 2 / 8);
+  rxBytes += Math.round(downloadMbps * 1_000_000 * 5 / 8);
+  txBytes += Math.round(uploadMbps * 1_000_000 * 5 / 8);
   trafficTick += 1;
+  return { available: true, counter_interface: "ppp0", sampled_at_ms: trafficTick * 5000, rx_bytes: rxBytes, tx_bytes: txBytes };
+}
+
+function liveSystem() {
   return {
     status: "Connected",
     version: `v${version}-demo`,
@@ -239,7 +251,7 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
   const url = new URL(raw, window.location.origin);
   const path = url.pathname;
   const method = (init.method ?? "GET").toUpperCase();
-  const networkResponse = demoNetworkRequest(url, init, config as RouterConfig, liveSystem().runtime.dhcp_leases);
+  const networkResponse = demoNetworkRequest(url, init, config as RouterConfig, leases);
   if (networkResponse) return networkResponse;
 
   if (path === "/api/v1/recovery/status") return json({ generated_at: new Date().toISOString(), revision: config.revision, last_backup_export_at: new Date(startedAt - 11 * 86400000).toISOString(), snapshot_count: snapshots.length, retention: { manual: 20, automatic: 20 }, pending: null, operation: null, demo: true });
@@ -273,14 +285,14 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
     config.wireguard.enabled = true;
     config.wireguard.peers = [...config.wireguard.peers, peer];
     config.revision += 1;
-    return json({ peer, client_config: `# Demo-only WireGuard configuration\n[Interface]\nAddress = ${ip}/32`, qr_code_data: "", tx: { state: "Committed" } });
+    return json({ peer, client_config: `# Demo-only WireGuard configuration\n[Interface]\nAddress = ${ip}/32`, qr_code_data: DEMO_QR, tx: { state: "Committed" } });
   }
   const peerConfigurationMatch = path.match(/^\/api\/v1\/wireguard\/peers\/([^/]+)\/configuration$/);
   if (peerConfigurationMatch && method === "POST") {
     const peer = config.wireguard.peers.find((item) => item.id === decodeURIComponent(peerConfigurationMatch[1]));
     if (!peer) return json({ error: "WireGuard peer not found" }, 404);
     peer.public_key = `DEMO_PUBLIC_${config.revision++}`;
-    return json({ peer, client_config: `# Demo-only regenerated WireGuard configuration\n[Interface]\nAddress = ${peer.allowed_ips[0]}`, qr_code_data: "", tx: { state: "Committed" } });
+    return json({ peer, client_config: `# Demo-only regenerated WireGuard configuration\n[Interface]\nAddress = ${peer.allowed_ips[0]}`, qr_code_data: DEMO_QR, tx: { state: "Committed" } });
   }
   const peerDeleteMatch = path.match(/^\/api\/v1\/wireguard\/peers\/([^/]+)$/);
   if (peerDeleteMatch && method === "DELETE") {
@@ -325,7 +337,11 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
   if (path === "/api/v1/auth/session") return json({ authenticated: true, csrf_token: "public-demo", read_only: false, totp_enabled: false });
   if (path === "/api/v1/setup/status") return json({ is_configured: true });
   if (path === "/api/v1/config") return json(config);
-  if (path === "/api/v1/system") return json(liveSystem());
+  if (path === "/api/v1/system") {
+    const view = url.searchParams.get("view");
+    if (view === null) return json(liveSystem());
+    return view === "bandwidth" ? json({ runtime: sampleCounters() }) : json({ error: "Unknown system view" }, 400);
+  }
   if (path === "/api/v1/health") return json(health);
   if (path === "/api/v1/gateway/summary") return json(gatewaySummary());
   if (path === "/api/v1/gateway/settings") return json(gatewaySettings);
@@ -345,7 +361,12 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
     const count=hourly?Math.max(1,Math.ceil((until.getTime()-from.getTime())/3600000)):days;
     const points=Array.from({length:count},(_,i)=>{const rx=Math.round((1.2+Math.sin(i*.55)*.4+i%5*.1)*1e9);const tx=Math.round(rx*.19);return {start:new Date(from.getTime()+i*(hourly?3600000:86400000)).toISOString(),rx_bytes:rx,tx_bytes:tx,total_bytes:rx+tx,samples:hourly?12:288,observed_seconds:hourly?3600:86400};});
     const rx=points.reduce((n,p)=>n+p.rx_bytes,0),tx=points.reduce((n,p)=>n+p.tx_bytes,0);const total=rx+tx;
-    const devices=[['Studio MacBook','192.168.1.101',.43],['Living room TV','192.168.1.102',.28],['Home server','192.168.1.103',.16],['Workstation','192.168.1.104',.09],['Other device','192.168.1.105',.04]].map(([hostname,address,share])=>({hostname,address,rx_bytes:Math.floor(rx*Number(share)),tx_bytes:Math.floor(tx*Number(share)),total_bytes:Math.floor(total*Number(share))}));
+    const shares = [0.48, 0.32, 0.20];
+    const devices = demoMonthlyDevices(leases).map(({ hostname, address }, index) => ({
+      hostname, address,
+      rx_bytes: Math.floor(rx * shares[index]), tx_bytes: Math.floor(tx * shares[index]),
+      total_bytes: Math.floor(total * shares[index]),
+    }));
     devices[devices.length-1].total_bytes=total-devices.slice(0,-1).reduce((n,d)=>n+d.total_bytes,0);
     return json({available:true,enabled:config.accounting.enabled,period,from:from.toISOString(),until:until.toISOString(),history_started_at:new Date(day.getTime()-31*86400000).toISOString(),collected_at:now.toISOString(),points,devices,rx_bytes:rx,tx_bytes:tx,total_bytes:total,peak_sample_mbps:412,observed_seconds:count*(hourly?3600:86400)});
   }
@@ -389,11 +410,22 @@ export async function demoApiFetch(input: RequestInfo | URL, init: RequestInit =
     return json({available:true,collected_at:now.toISOString(),points,allowed:points.reduce((n,p)=>n+p.allowed,0),blocked:points.reduce((n,p)=>n+p.blocked,0)});
   }
   if (path === "/api/v1/accounting" && !config.accounting.enabled) return json({ available: true, enabled: false, updated_at: new Date().toISOString(), months: [] });
-  if (path === "/api/v1/accounting") return json({ available: true, enabled: true, updated_at: new Date().toISOString(), months: [{ month: new Date().toISOString().slice(0, 7), total_bytes: 142540000000, devices: [
-    { address: "192.168.1.20", hostname: "studio-mac", mac: "02:4A:71:2C:90:11", rx_bytes: 61420000000, tx_bytes: 8310000000, total_bytes: 69730000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 42 },
-    { address: "192.168.1.42", hostname: "living-room-tv", mac: "02:91:3D:6A:C4:38", rx_bytes: 43170000000, tx_bytes: 1870000000, total_bytes: 45040000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 110 },
-    { address: "192.168.1.64", hostname: "gaming-console", mac: "02:E2:49:16:BD:72", rx_bytes: 24650000000, tx_bytes: 3120000000, total_bytes: 27770000000, last_seen_epoch: Math.floor(Date.now() / 1000) - 360 },
-  ] }] });
+  if (path === "/api/v1/accounting") {
+    const devices = demoMonthlyDevices(leases);
+    const updated_at = new Date().toISOString();
+    const previous = new Date(updated_at);
+    previous.setUTCDate(1);
+    previous.setUTCMonth(previous.getUTCMonth() - 1);
+    const older = devices.filter(device => device.address !== "192.168.1.64").map(device => ({
+      ...device, last_seen_epoch: Math.floor(previous.getTime() / 1000),
+      rx_bytes: device.rx_bytes / 2, tx_bytes: device.tx_bytes / 2, total_bytes: device.total_bytes / 2,
+    }));
+    return json({ available: true, enabled: true, updated_at, months: [{
+      month: updated_at.slice(0, 7), total_bytes: devices.reduce((sum, item) => sum + item.total_bytes, 0), devices,
+    }, {
+      month: previous.toISOString().slice(0, 7), total_bytes: older.reduce((sum, item) => sum + item.total_bytes, 0), devices: older,
+    }] });
+  }
   if (path === "/api/v1/wireguard/provisioning-preview") {
     const ip = nextDemoPeerIP();
     const port = config.wireguard.listen_port;

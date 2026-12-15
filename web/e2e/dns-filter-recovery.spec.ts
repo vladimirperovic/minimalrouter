@@ -46,14 +46,15 @@ test("profile rename preserves minute precision and disabled global filter", asy
   expect(put.adguard.device_profiles[0].name).toBe("Renamed tablet");
 });
 
-test("concurrent profile edit keeps its original revision and cannot drop a newer profile", async ({ page }) => {
+test("concurrent profile changes block preview and preserve the open draft", async ({ page }) => {
   const state = await fixture(page); await page.goto("/#dns-filter");
   await page.getByRole("button", { name: "Edit", exact: true }).click(); state.concurrentEdit();
   await page.getByLabel("Profile name", { exact: true }).fill("Old editor");
   await page.getByRole("button", { name: "Save profile", exact: true }).click();
-  await expect(page.getByText("Configuration changed in another session. Reload before saving.")).toBeVisible();
+  await expect(page.getByText(/These settings changed in another session/)).toBeVisible();
+  await expect(page.getByLabel("Profile name", { exact: true })).toHaveValue("Old editor");
   expect(state.writes.some(write => write.path === "/api/v1/config")).toBe(false);
-  expect((state.writes.find(write => write.path.endsWith("/preview"))!.body as { revision: number }).revision).toBe(42);
+  expect(state.writes.some(write => write.path.endsWith("/preview"))).toBe(false);
 });
 
 test("network category changes and exceptions require explicit apply; domain checker explains parents", async ({ page }) => {

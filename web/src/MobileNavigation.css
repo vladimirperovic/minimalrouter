@@ -21,13 +21,7 @@
     background: var(--classic-panel, var(--dashboard-panel, #fff));
   }
 
-  /* The existing topbar button remains the React state owner, but is hidden.
-     The visible control below sits outside the moving page sheet so it remains
-     in the same top-right position at every scroll depth. */
-  .dashboard-topbar .dashboard-menu {
-    display: none !important;
-  }
-
+  /* The toggle stays outside the moving page, fixed at every scroll depth. */
   .mobile-navigation-toggle {
     position: fixed;
     top: max(14px, env(safe-area-inset-top));
@@ -245,9 +239,6 @@
     pointer-events: auto;
   }
 
-  .dashboard-app:has(.dashboard-sidebar.is-open) .dashboard-topbar .dashboard-menu {
-    display: none !important;
-  }
 }
 
 @media (max-width: 430px) {
@@ -264,10 +255,11 @@
 }
 
 @media (prefers-reduced-motion: reduce) and (max-width: 900px) {
-  .dashboard-main,
-  .dashboard-sidebar,
-  .mobile-navigation-toggle {
-    transition-duration: 0.01ms !important;
+  /* The search button must be visible when the drawer moves focus to it. */
+  .dashboard-app .dashboard-main,
+  .dashboard-app .dashboard-sidebar,
+  .dashboard-app .mobile-navigation-toggle {
+    transition: none !important;
   }
 }
 

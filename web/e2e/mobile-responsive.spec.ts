@@ -251,6 +251,48 @@ for (const width of [390, 768, 1024, 1440]) {
 
 test.use({ viewport: { width: 390, height: 844 } });
 
+test("narrow navigation aligns notifications with search and supports reduced motion", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 780 });
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await stubApi(page);
+  await page.goto("/#network");
+  await page.getByRole("button", { name: "Open navigation" }).click();
+  const search = page.getByRole("button", { name: "Find settings" });
+  const bell = page.getByRole("button", { name: /Notifications:/ });
+  await expect(search).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(bell).toBeFocused();
+  const [first, second] = await Promise.all([search.boundingBox(), bell.boundingBox()]);
+  expect(first!.y).toBeCloseTo(second!.y, 0);
+  expect(first!.height).toBe(second!.height);
+  expect(first!.x + first!.width).toBeLessThan(second!.x);
+  expect(second!.x + second!.width).toBeLessThanOrEqual(320);
+});
+
+test("mobile navigation keeps focus out of the hidden page and restores it on dismissal", async ({ page }) => {
+  await stubApi(page);
+  await page.goto("/");
+  const toggle = page.locator(".mobile-navigation-toggle");
+  const main = page.locator(".dashboard-main");
+  await toggle.click();
+  await expect(main).toHaveAttribute("inert", "");
+  await expect(page.getByRole("button", { name: "Find settings" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  await expect(main).not.toHaveAttribute("inert");
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await page.mouse.click(15, 310);
+  await expect(toggle).toHaveAttribute("aria-expanded", "false");
+  await expect(toggle).toBeFocused();
+  await toggle.click();
+  await page.setViewportSize({ width: 665, height: 844 });
+  await expect(main).toHaveAttribute("inert", "");
+  await page.setViewportSize({ width: 1024, height: 844 });
+  await expect(main).not.toHaveAttribute("inert");
+  await expect(page.locator("body")).not.toHaveCSS("position", "fixed");
+});
+
 test("mobile menu pushes the page away and keeps the control fixed top-right", async ({ page, isMobile }) => {
   test.skip(!isMobile, "mobile-only responsive regression");
   await stubApi(page);

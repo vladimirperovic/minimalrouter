@@ -45,7 +45,7 @@
 .dashboard-app #adguard .dns-overview-metrics dd { margin:8px 0; font:var(--weight-medium) 30px/1.2 var(--font-ui); color:var(--text-primary); font-variant-numeric:tabular-nums; }
 .dashboard-app #adguard .dns-overview-metrics dd small { font:var(--weight-regular) var(--text-sm)/1.5 var(--font-ui); color:var(--text-tertiary); }
 .dashboard-app #adguard .dns-overview-metrics .dns-overview-date { font-size:var(--text-base); min-height:36px; display:flex; align-items:center; }
-.dashboard-app #adguard .dns-overview-metrics > div > span { font-size:var(--text-2xs); line-height:1.5; color:var(--text-tertiary); overflow-wrap:anywhere; }
+.dashboard-app #adguard .dns-overview-metrics .dns-overview-detail { margin:0; font:var(--text-xs)/1.5 var(--font-ui); color:var(--text-secondary); overflow-wrap:anywhere; }
 .dashboard-app #adguard .dns-category-list { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:16px; }
 .dashboard-app #adguard :is(.dns-category-list,.dns-list-grid) > :last-child:nth-child(odd) { grid-column:1 / -1; }
 .dashboard-app #adguard .dns-category-choice { display:flex; align-items:center; gap:16px; padding:20px; border:1px solid var(--separator); border-radius:var(--radius); background:var(--surface); cursor:pointer; transition:background 160ms,border-color 160ms; }
@@ -332,6 +332,9 @@
   .dashboard-app #adguard .scheduler-toolbar { flex-direction:column; }
 }
 @media(max-width:600px) {
+  .dashboard-app #adguard .dns-category-list { grid-template-columns:minmax(0,1fr); }
+  .dashboard-app #adguard .dns-category-choice { gap:12px; padding:14px; min-width:0; }
+  .dashboard-app #adguard .dns-category-copy { overflow-wrap:anywhere; }
   .dashboard-app #adguard .dns-disclosure-heading { gap:12px; }
   .dashboard-app #adguard .dns-disclosure-icon { width:36px; height:36px; border-radius:11px; }
   .dashboard-app #adguard .dns-disclosure-icon svg { width:18px; height:18px; }
@@ -354,6 +357,9 @@
   .dashboard-app #adguard .dns-operation-banner { padding:16px; flex-wrap:wrap; }
   .dashboard-app #adguard .dns-list-refresh { flex-wrap:wrap; }
   .dashboard-app #adguard .dns-operation-history li { flex-wrap:wrap; }
+}
+@media(max-width:380px) {
+  .dashboard-app #adguard .dns-category-symbol { display:none; }
 }
 @media(prefers-reduced-motion:reduce) {
   .dashboard-app #adguard .dns-disclosure-chevron svg { transition:none; }

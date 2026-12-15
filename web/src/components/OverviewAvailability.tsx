@@ -32,6 +32,6 @@ export default function OverviewAvailability() {
   return <div className="overview-availability-row">
     <dt>30-day uptime</dt>
     <dd className={measured ? undefined : "is-info"}>{measured ? `${measured.uptime_percent.toFixed(2)}%` : unavailable ? "Unavailable" : "Collecting"}</dd>
-    {measured && <small>{coverage} · {measured.outages} {measured.outages === 1 ? "outage" : "outages"}</small>}
+    {measured && <dd className="overview-detail"><small>{coverage} · {measured.outages} {measured.outages === 1 ? "outage" : "outages"}</small></dd>}
   </div>;
 }

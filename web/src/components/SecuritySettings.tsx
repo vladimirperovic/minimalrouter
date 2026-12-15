@@ -69,7 +69,7 @@ export default function SecuritySettings({ config, onError }: Props) {
               <span className="classic-security-hero-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" /><path d="m9 12 2 2 4-5" /></svg></span>
               <div>
                 <div className="classic-kicker">Security posture</div>
-                <h1 id="security-posture-title">{config.firewall.stateful_firewall ? "Default protection configured" : "Protection needs attention"}</h1>
+                <h2 id="security-posture-title">{config.firewall.stateful_firewall ? "Default protection configured" : "Protection needs attention"}</h2>
               </div>
             </div>
             <span className={`classic-state-pill ${posture}`}>
@@ -79,11 +79,11 @@ export default function SecuritySettings({ config, onError }: Props) {
           <p className="classic-security-intro">Stateful firewall policy, trusted administration paths and recent authentication activity in one local control surface.</p>
 
           <dl className="classic-security-command-facts">
-            <div><dt>Firewall</dt><dd>{config.firewall.stateful_firewall ? "Enabled" : "Disabled"}</dd><small>stateful inspection</small></div>
-            <div><dt>WAN policy</dt><dd>{config.firewall.default_wan_input_policy || "drop"}</dd><small>unsolicited input</small></div>
-            <div><dt>Failed logins</dt><dd className={failureCount > 0 ? "is-bad" : "is-good"}>{events === null ? "—" : failureCount}</dd><small>last 100 events</small></div>
-            <div><dt>Rejected requests</dt><dd className={csrfCount > 0 ? "is-warn" : "is-good"}>{events === null ? "—" : csrfCount}</dd><small>CSRF and origin</small></div>
-            <div><dt>Last sign-in</dt><dd>{lastLogin ? since(lastLogin.timestamp) : loading ? "…" : events === null ? "Unavailable" : "None"}</dd><small>{lastLogin ? lastLogin.actor : events === null ? "audit unavailable" : "no previous login in last 100 events"}</small></div>
+            <div><dt>Firewall</dt><dd>{config.firewall.stateful_firewall ? "Enabled" : "Disabled"}<small>stateful inspection</small></dd></div>
+            <div><dt>WAN policy</dt><dd>{config.firewall.default_wan_input_policy || "drop"}<small>unsolicited input</small></dd></div>
+            <div><dt>Failed logins</dt><dd className={failureCount > 0 ? "is-bad" : "is-good"}>{events === null ? "—" : failureCount}<small>last 100 events</small></dd></div>
+            <div><dt>Rejected requests</dt><dd className={csrfCount > 0 ? "is-warn" : "is-good"}>{events === null ? "—" : csrfCount}<small>CSRF and origin</small></dd></div>
+            <div><dt>Last sign-in</dt><dd>{lastLogin ? since(lastLogin.timestamp) : loading ? "…" : events === null ? "Unavailable" : "None"}<small>{lastLogin ? lastLogin.actor : events === null ? "audit unavailable" : "no previous login in last 100 events"}</small></dd></div>
           </dl>
         </section>
 
@@ -108,10 +108,10 @@ export default function SecuritySettings({ config, onError }: Props) {
         </div>
 
         <div className="security-settings-columns">
-          <section className="settings-column-card" aria-label="Security configuration"><header><h2>Configuration</h2><p>Control who can reach the router and your private network.</p></header><dl className="security-safeguards"><div><dt>Management access</dt><dd>{config.system.management_access === "lan_only" ? "LAN only" : "LAN + WireGuard"}</dd></div><div><dt>HTTPS port</dt><dd>{config.system.https_port}</dd></div></dl><TrustedNetworksPanel onError={onError} /></section>
+          <section className="settings-column-card" aria-label="Security configuration"><header><h2>Configuration</h2><p>Control who can reach the router and your private network.</p></header><dl className="security-safeguards"><div><dt>Management access</dt><dd>{config.system.management_access === "wireguard_only" ? "WireGuard only" : config.system.management_access === "lan_and_wireguard" ? "LAN + WireGuard" : "Unknown"}</dd></div><div><dt>HTTPS port</dt><dd>{config.system.https_port}</dd></div></dl><TrustedNetworksPanel onError={onError} /></section>
           <section className="settings-column-card" aria-label="Security preferences"><header><h2>Preferences</h2><p>Protect sign-ins and review the safeguards that stay in place.</p></header><TOTPSettingsPanel onError={onError} /><dl className="security-safeguards"><div><dt>Trusted-network restriction</dt><dd>Enforced</dd></div><div><dt>Security audit trail</dt><dd>Recorded locally</dd></div></dl><p className="settings-safety-note">Configuration changes are validated before they apply. Connectivity-sensitive changes retain automatic rollback.</p></section>
         </div>
-        <div className="security-full-width"><PortForwardsPanel onError={onError} /></div>
+        <div className="security-full-width"><PortForwardsPanel /></div>
       </article>
     </section>
   );

@@ -1,14 +1,15 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RouterConfig } from "../api-types";
 import { useReadOnlySession } from "../lib/api";
-import { previewAndApplyConfig, useConfiguration } from "../lib/configuration";
+import { previewAndApplyConfig, readConfiguration, useConfiguration } from "../lib/configuration";
+import { assertUnchanged } from "../lib/network";
 import type { DeviceProfile } from "../lib/deviceProfiles";
 import { dnsClockZone, type DNSDevice } from "../lib/dnsProtection";
 import { useDNSProtection } from "../lib/useDNSProtection";
 import NetworkDNSProtection from "./NetworkDNSProtection";
 import DNSEnforcementCard from "./DNSEnforcementCard";
 import DNSExemptCard from "./DNSExemptCard";
-import { withExemption } from "../lib/dnsExemptions";
+import { exemptionsOf, withExemption } from "../lib/dnsExemptions";
 import DNSProfileDialog from "./DNSProfileDialog";
 import DNSProfileCard from "./DNSProfileCard";
 import DNSDisclosureHeading from "./DNSDisclosureHeading";
@@ -45,7 +46,10 @@ export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
   function open(profile?: DeviceProfile) { if (config && canEdit) { setError(""); setEditor({base:structuredClone(config),profile}); } }
 
   async function persist(base: RouterConfig, nextEnabled: boolean, nextProfiles: DeviceProfile[]) {
-    const candidate = structuredClone(base);
+    const candidate = await readConfiguration({ cache: "reload" });
+    assertUnchanged(base.adguard.enabled, candidate.adguard.enabled);
+    assertUnchanged(base.adguard.device_profiles ?? [], candidate.adguard.device_profiles ?? []);
+    assertUnchanged(base.adguard.filter_devices ?? [], candidate.adguard.filter_devices ?? []);
     candidate.adguard = {...candidate.adguard,enabled:nextEnabled,filter_devices:[],device_profiles:nextProfiles};
     const result = await previewAndApplyConfig(candidate);
     return !result.cancelled;
@@ -69,7 +73,15 @@ export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
   async function changeExemption(device: DNSDevice, exempt: boolean) {
     if (!config || !canEdit) return;
     setSaving(true); setExemptError("");
-    try { await previewAndApplyConfig(withExemption(config,device,exempt)); }
+    try {
+      const latest = await readConfiguration({ cache: "reload" });
+      assertUnchanged(exemptionsOf(config), exemptionsOf(latest));
+      if (exempt) {
+        const reservation = (current: RouterConfig) => current.dhcp.static_leases?.find(item => item.ip_address === device.ip);
+        assertUnchanged(reservation(config), reservation(latest));
+      }
+      await previewAndApplyConfig(withExemption(latest,device,exempt));
+    }
     catch(error) { setExemptError((error as Error).message); }
     finally { setSaving(false); }
   }
@@ -77,7 +89,8 @@ export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
     event.preventDefault(); if (!config || !canEdit) return;
     setSaving(true); setResolverError("");
     try {
-      const candidate = structuredClone(resolverBase.current ?? config);
+      const candidate = await readConfiguration({ cache: "reload" });
+      assertUnchanged((resolverBase.current ?? config).dhcp.dns_servers, candidate.dhcp.dns_servers);
       candidate.dhcp.dns_servers = (resolvers ?? config.dhcp.dns_servers.join("\n")).split(/[\s,]+/).filter(Boolean);
       const result = await previewAndApplyConfig(candidate);
       if (!result.cancelled) { setResolvers(null); resolverBase.current = null; }
@@ -106,12 +119,12 @@ export default function DNSFilterPanel({ apiConnected, leases = [] }: Props) {
     </article>
 
     <details className="dns-optional-section"><summary className="dns-disclosure-heading"><DNSDisclosureHeading icon="settings" title="Advanced DNS & bundled protection" description="Upstream resolvers and the built-in protection layer" meta={enabled ? "Bundled protection on" : "Bundled protection off"}/></summary><div className="dns-settings-columns">
-      <section className="settings-column-card" aria-label="DNS configuration"><header className="dns-settings-heading"><span className="dns-disclosure-icon"><DNSUtilityIcon kind="globe"/></span><div><h3>Upstream resolvers</h3><p>Where the router looks up a domain.</p></div></header><form className="settings-form" onSubmit={saveResolvers}>
+      <section className="settings-column-card" aria-label="DNS configuration"><header className="dns-settings-heading"><span className="dns-disclosure-icon"><DNSUtilityIcon kind="globe"/></span><div><h3>Upstream resolvers</h3><p>Where the router looks up a domain.</p></div></header><form className="settings-form" data-unsaved={resolvers !== null} onSubmit={saveResolvers}>
         <label className="field"><span>Upstream DNS resolvers</span><textarea name="resolvers" rows={4} required value={resolvers ?? config?.dhcp.dns_servers.join("\n") ?? ""} onChange={event => { if (!resolverBase.current && config) resolverBase.current = structuredClone(config); setResolvers(event.target.value); }} placeholder={"1.1.1.1\n9.9.9.9"}/><small>One IP address per line. Concurrent changes require a fresh review.</small></label>
         <p className="dns-resolver-note"><DNSUtilityIcon kind="allow"/>Resolver changes use the same validation and connectivity safeguards as LAN settings.</p>
         {resolverError && <p className="dns-message is-error" role="alert">{resolverError}</p>}<div className="dns-form-actions">{resolvers !== null && <button className="button secondary" type="button" disabled={saving} onClick={() => { setResolvers(null); resolverBase.current = null; setResolverError(""); }}>Discard resolver changes</button>}<button className="button primary" disabled={!canEdit || resolvers === null} type="submit">{saving ? "Applying…" : "Save changes"}</button></div>
       </form></section>
-      <section className="settings-column-card" aria-label="DNS preferences"><header className="dns-settings-heading"><span className="dns-disclosure-icon"><DNSUtilityIcon kind="allow"/></span><div><h3>Bundled protection</h3><p>Built in and ready to use.</p></div></header><div className="dns-bundled-body"><div className="dns-bundled-status"><span className={`dns-device-state ${enabled ? "is-allowed" : ""}`}><span/>{enabled ? "Enabled" : "Disabled"}</span><small>Included with firmware</small></div><ul><li><DNSUtilityIcon kind="allow"/><span><strong>Built-in ad & tracker list</strong><small>A small list that ships with your router.</small></span></li><li><DNSUtilityIcon kind="clock"/><span><strong>Device schedules</strong><small>Activates the enabled profiles above.</small></span></li></ul><p>The four maintained network categories work independently. The bundled list updates with firmware.</p></div><div className="dns-bundled-footer"><button className="button secondary" disabled={!canEdit} type="button" onClick={() => void changeProfiles(!enabled,profiles)}>{enabled ? "Disable bundled protection" : "Enable bundled protection"}</button></div></section>
+      <section className="settings-column-card" aria-label="DNS preferences"><header className="dns-settings-heading"><span className="dns-disclosure-icon"><DNSUtilityIcon kind="allow"/></span><div><h3>Bundled protection</h3><p>Built in and ready to use.</p></div></header><div className="dns-bundled-body"><div className="dns-bundled-status"><span className={`dns-device-state ${enabled ? "is-allowed" : ""}`}><span/>{enabled ? "Enabled" : "Disabled"}</span><small>Included with firmware</small></div><ul><li><DNSUtilityIcon kind="allow"/><span><strong>Built-in ad & tracker list</strong><small>A small list that ships with your router.</small></span></li><li><DNSUtilityIcon kind="clock"/><span><strong>Device schedules</strong><small>Activates the enabled profiles above.</small></span></li></ul><p>The maintained network categories work independently. The bundled list updates with firmware.</p></div><div className="dns-bundled-footer"><button className="button secondary" disabled={!canEdit} type="button" onClick={() => void changeProfiles(!enabled,profiles)}>{enabled ? "Disable bundled protection" : "Enable bundled protection"}</button></div></section>
     </div></details>
     {editor && <DNSProfileDialog profile={editor.profile} devices={devices} routerTime={control.status?.router_time} timezone={control.status?.timezone} onClose={() => setEditor(null)} onSave={saveProfile}/>}
   </section>;

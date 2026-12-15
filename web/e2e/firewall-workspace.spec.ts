@@ -204,6 +204,12 @@ test("saved history survives delayed collection; hidden Firewall stops polling w
       .evaluate((e) => e.getBoundingClientRect().height),
   ).toBeGreaterThan(10);
   await expect(page.locator(".fw-chart .is-gap")).toHaveCount(1);
+  const bars = page.locator(".fw-chart .insights-bar-column");
+  await expect(bars.first()).toHaveRole("img");
+  await bars.first().press("ArrowRight");
+  await expect(bars.nth(1)).toBeFocused();
+  await bars.nth(1).press("Home");
+  await expect(bars.first()).toBeFocused();
   expect(state.systemReads).toBe(1);
   await page.getByRole("button", { name: /Allowed packets/ }).click();
   await expect(

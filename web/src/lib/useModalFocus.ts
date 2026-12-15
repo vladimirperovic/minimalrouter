@@ -11,7 +11,11 @@ export function useModalFocus(open: boolean, onClose: () => void) {
     const focusable = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'))
       .filter(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
     const focusFirst = () => (focusable()[0] || dialog).focus();
+    // A native confirmation may be above this editor. It owns focus, Tab
+    // and Escape until it closes, including on Safari.
+    const covered = () => !!document.querySelector("dialog[open]");
     const keydown = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || covered()) return;
       if (event.key === "Escape") { event.preventDefault(); close.current(); }
       if (event.key !== "Tab") return;
       const elements = focusable();
@@ -23,7 +27,7 @@ export function useModalFocus(open: boolean, onClose: () => void) {
         : (index + (event.shiftKey ? -1 : 1) + elements.length) % elements.length;
       (elements[next] || dialog).focus();
     };
-    const contain = (event: FocusEvent) => { if (!dialog.contains(event.target as Node)) focusFirst(); };
+    const contain = (event: FocusEvent) => { if (!dialog.contains(event.target as Node) && !covered()) focusFirst(); };
     focusFirst();
     document.addEventListener("keydown", keydown);
     document.addEventListener("focusin", contain);

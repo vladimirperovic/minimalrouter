@@ -96,6 +96,7 @@ async function stubApi(page: Page, options: {
   await page.route("**/api/v1/setup/status", (route) => json(route, { first_run: false }));
   await page.route("**/api/v1/config", (route) => json(route, CONFIG));
   await page.route("**/api/v1/system", (route) => json(route, options.system ?? systemStatus()));
+  await page.route("**/api/v1/system?view=bandwidth", (route) => json(route, options.system ?? systemStatus()));
   await page.route("**/api/v1/gateway/summary", (route) =>
     json(route, { available: true, enabled: true, state: "healthy", link: { connected: true, interface: "ppp0" }, packet_loss_percent: 0, pppoe_uptime_seconds: 3600, reconnects_1h: 0, reconnects_24h: 0 }));
   await page.route("**/api/v1/gateway/settings", (route) => json(route, { enabled: true, targets: ["1.1.1.1", "8.8.8.8"], interval_seconds: 30 }));
@@ -157,7 +158,7 @@ test("a degraded DNS check turns the DNS chip away from green", async ({ page })
   await expect(chip).not.toHaveClass(/is-good/);
   await expect(page.getByRole("region", { name: "Appliance health", exact: true })).toContainText("Degraded");
   await expect(page.locator(".overview-status-hero")).not.toHaveClass(/is-good/);
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Online with warnings");
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Online with warnings");
   await expect(page.locator(".overview-masthead")).not.toContainText("operating normally");
 });
 
@@ -177,7 +178,7 @@ test("an unreachable health endpoint reports unknown rather than healthy", async
   const banner = page.getByRole("region", { name: "Appliance health", exact: true });
   await expect(banner).toContainText("Appliance health unavailable");
   await expect(banner).not.toContainText("All systems normal");
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Online · checks unavailable");
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Online · checks unavailable");
 });
 
 // A 200 response is not proof of a readable body. A payload without `checks`
@@ -248,10 +249,10 @@ test("recovery state is shown and the notification bell reports real alerts", as
 test("healthy checks verify the hero and a disabled firewall does not imply a disconnected WAN", async ({ page }) => {
   await stubApi(page);
   await page.goto("/");
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Online and verified");
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Online and verified");
   await page.route("**/api/v1/config", route => route.fulfill({ json: { ...CONFIG, firewall: { ...CONFIG.firewall, stateful_firewall: false } } }));
   await page.reload();
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Online with warnings");
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Online with warnings");
 });
 
 test("availability shows measured coverage and clears stale results after a failed refresh", async ({ page }) => {
@@ -277,7 +278,7 @@ test("malformed availability cannot crash the overview", async ({ page }) => {
   await page.route("**/api/v1/gateway/insights", route => route.fulfill({ json: { available: true, sampled_hours: 24 } }));
   await page.goto("/");
   await expect(page.locator(".overview-availability-row")).toContainText("Unavailable");
-  await expect(page.locator(".overview-masthead h1")).toBeVisible();
+  await expect(page.locator(".overview-masthead h2")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -286,7 +287,7 @@ test("missing telemetry is unavailable rather than zero usage or zero loss", asy
   await page.route("**/api/v1/gateway/summary", route => route.fulfill({ status: 503, json: {} }));
   await page.route("**/api/v1/gateway/history**", route => route.fulfill({ status: 503, json: {} }));
   await page.goto("/");
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Checking connection");
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Checking connection");
   await expect(page.locator(".overview-bandwidth-panel")).toContainText("Bandwidth telemetry unavailable");
   await expect(page.locator(".overview-resources-panel")).not.toContainText("0.00%");
   await expect(page.locator(".overview-resources-panel progress")).toHaveCount(0);
@@ -295,22 +296,55 @@ test("missing telemetry is unavailable rather than zero usage or zero loss", asy
   await expect(page.locator(".overview-quality-panel")).toContainText("Gateway history unavailable");
 });
 
+async function openBandwidthPanel(page: Page) {
+  const initial = page.waitForEvent("requestfinished", request => request.url().endsWith("/system?view=bandwidth"));
+  await page.goto("/");
+  await initial;
+  const panel = page.locator(".overview-bandwidth-panel");
+  await expect(panel).toContainText("Collecting live samples");
+  return panel;
+}
+
+test("bandwidth uses router sample intervals even when response times vary", async ({ page }) => {
+  await page.clock.install();
+  await page.clock.pauseAt(new Date(Date.now() + 1000));
+  await stubApi(page);
+  let time = 0, bytes = 0;
+  await page.route("**/api/v1/system?view=bandwidth", route => route.fulfill({
+    json: { runtime: { available: true, counter_interface: "eth0", sampled_at_ms: time, rx_bytes: bytes, tx_bytes: 0 } },
+  }));
+  const panel = await openBandwidthPanel(page);
+  time = 4000;
+  bytes = 5_000_000;
+  await page.clock.runFor(5000);
+  await expect(panel).toContainText("10.0 Mbps ↓");
+  time = 0;
+  await page.clock.runFor(5000);
+  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
+  await expect(panel).toContainText("Collecting live samples");
+});
+
 test("bandwidth uses decimal Mbps, clears failed samples and resets after counter rollover", async ({ page }) => {
   await page.clock.install();
   await page.clock.pauseAt(new Date(Date.now() + 1000));
   await stubApi(page);
   let bytes = 10_000_000;
   let fail = false;
-  await page.route("**/api/v1/system", route => route.fulfill({ status: fail ? 503 : 200,
-    json: systemStatus({ runtime: { rx_bytes: bytes, tx_bytes: bytes / 2 } }) }));
-  await page.goto("/");
-  const panel = page.locator(".overview-bandwidth-panel");
-  await expect(panel).toContainText("Collecting live samples");
-  await expect(page.locator(".overview-masthead h1")).toHaveText("Online and verified");
+  let source = "ppp0";
+  let fullRequests = 0;
+  await page.route("**/api/v1/system", route => {
+    fullRequests++;
+    return route.fulfill({ json: systemStatus() });
+  });
+  await page.route("**/api/v1/system?view=bandwidth", route => route.fulfill({ status: fail ? 503 : 200,
+    json: { runtime: { available: true, counter_interface: source, rx_bytes: bytes, tx_bytes: bytes / 2 } } }));
+  const panel = await openBandwidthPanel(page);
+  await expect(page.locator(".overview-masthead h2")).toHaveText("Online and verified");
   bytes += 5_000_000;
   await page.clock.runFor(5_000);
   await expect(panel).toContainText("8.0 Mbps ↓");
   await expect(panel).toContainText("4.0 Mbps ↑");
+  expect(fullRequests).toBe(1);
   fail = true;
   await page.clock.runFor(5_000);
   await expect(panel).toContainText("Bandwidth telemetry unavailable");
@@ -322,8 +356,19 @@ test("bandwidth uses decimal Mbps, clears failed samples and resets after counte
   bytes += 5_000_000;
   await page.clock.runFor(5_000);
   await expect(panel).toContainText("8.0 Mbps ↓");
+  bytes = 500_000_000;
+  source = "eth0";
+  await page.clock.runFor(5_000);
+  // The graph still says "Collecting" with one valid rate. Wait for the
+  // numeric readout to reset before advancing the clock to the next sample.
+  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
+  await expect(panel).toContainText("Collecting live samples");
+  bytes += 5_000_000;
+  await page.clock.runFor(5_000);
+  await expect(panel).toContainText("8.0 Mbps ↓");
   bytes = 0;
   await page.clock.runFor(5_000);
+  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
   await expect(panel).toContainText("Collecting live samples");
   await expect(panel).not.toContainText("0.0 Mbps");
 });
@@ -350,14 +395,14 @@ test("Overview speed test is manual, prevents duplicate requests and keeps the p
   await expect(tile.getByRole("button", { name: "Testing" })).toBeDisabled();
   await expect.poll(() => calls).toBe(1);
   release();
-  await expect(tile.locator("dd")).toHaveText("221 / 47");
+  await expect(tile.locator("dd[aria-live]")).toHaveText("221 / 47");
   await tile.getByRole("button", { name: "Test again" }).click();
   await expect(tile.getByRole("alert")).toContainText("A speed test is already running.");
-  await expect(tile.locator("dd")).toHaveText("221 / 47");
+  await expect(tile.locator("dd[aria-live]")).toHaveText("221 / 47");
   await expect(tile.getByRole("button", { name: "Test again" })).toBeEnabled();
   expect(calls).toBe(2);
   await page.reload();
-  await expect(tile.locator("dd")).toHaveText("221 / 47");
+  await expect(tile.locator("dd[aria-live]")).toHaveText("221 / 47");
   expect(calls).toBe(2);
 });
 
@@ -368,7 +413,7 @@ test("invalid speed measurements are rejected and a disconnected WAN disables me
   const tile = page.locator(".overview-speed-test");
   await tile.getByRole("button", { name: "Measure speed" }).click();
   await expect(tile.getByRole("alert")).toContainText("No valid speed measurement");
-  await expect(tile.locator("dd")).toHaveText("Not measured");
+  await expect(tile.locator("dd[aria-live]")).toHaveText("Not measured");
   await page.route("**/api/v1/gateway/summary", route => route.fulfill({ json: { available: true, state: "offline", link: { connected: false } } }));
   await page.reload();
   await expect(tile.getByRole("button", { name: "Measure speed" })).toBeDisabled();

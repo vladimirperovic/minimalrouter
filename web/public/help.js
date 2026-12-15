@@ -1,40 +1,58 @@
 (function () {
   "use strict";
-  // Tema: pre paint (head, bez defer) + toggle dugme
+  // Set the palette before paint, then bind the controls once the guide exists.
+  const root = document.documentElement;
   try {
-    var saved = localStorage.getItem("mr-theme") || localStorage.getItem("noema-theme") || "";
-    if (saved === "dark" || saved === "light") document.documentElement.setAttribute("data-theme", saved);
-  } catch (e) {}
+    const saved = localStorage.getItem("minimalrouter:theme") || localStorage.getItem("mr-theme") || localStorage.getItem("noema-theme");
+    if (saved === "dark" || saved === "light") root.dataset.theme = saved;
+  } catch { /* Storage is optional. */ }
 
-  var themeBtn = document.getElementById("helpTheme");
-  if (themeBtn) {
-    themeBtn.addEventListener("click", function () {
-      var cur = document.documentElement.getAttribute("data-theme");
-      var next = cur === "dark" ? "light" : "dark";
-      document.documentElement.setAttribute("data-theme", next);
-      try { localStorage.setItem("mr-theme", next); } catch (e) {}
+  document.addEventListener("DOMContentLoaded", () => {
+    const theme = document.getElementById("helpTheme");
+    const isDark = () => root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    theme.setAttribute("aria-pressed", String(isDark()));
+    theme.addEventListener("click", () => {
+      root.dataset.theme = isDark() ? "light" : "dark";
+      theme.setAttribute("aria-pressed", String(isDark()));
+      try { localStorage.setItem("minimalrouter:theme", root.dataset.theme); } catch { /* Use this tab only. */ }
     });
-  }
+    window.addEventListener("storage", event => {
+      if (event.key !== "minimalrouter:theme" || !["dark", "light"].includes(event.newValue)) return;
+      root.dataset.theme = event.newValue;
+      theme.setAttribute("aria-pressed", String(isDark()));
+    });
 
-  // Search po sekcijama
-  var search = document.getElementById("helpSearch");
-  var count = document.getElementById("helpCount");
-  var cards = Array.prototype.slice.call(document.querySelectorAll(".chapter"));
-  var nav = Array.prototype.slice.call(document.querySelectorAll(".nav a"));
-  if (search) {
-    search.addEventListener("input", function () {
-      var q = search.value.trim().toLowerCase();
-      var shown = 0;
-      cards.forEach(function (card) {
-        var hit = !q || card.textContent.toLowerCase().indexOf(q) !== -1;
-        card.style.display = hit ? "" : "none";
-        if (hit) shown++;
-      });
-      nav.forEach(function (a) {
-        var target = document.querySelector(a.getAttribute("href"));
-        a.style.display = !q || (target && target.style.display !== "none") ? "" : "none";
-      });
-      if (count) count.textContent = q ? shown + " / " + cards.length + " sections match" : "";
+    const contents = document.querySelector(".help-contents");
+    contents.addEventListener("click", () => {
+      contents.setAttribute("aria-expanded", String(contents.getAttribute("aria-expanded") !== "true"));
     });
-  }
+    const search = document.getElementById("helpSearch");
+    const count = document.getElementById("helpCount");
+    const chapters = Array.from(document.querySelectorAll(".chapter"), element => ({
+      element, text: element.textContent.toLowerCase(),
+    }));
+    const links = Array.from(document.querySelectorAll(".nav a"), link => ({
+      link, target: document.getElementById(link.hash.slice(1)),
+    }));
+    for (const { link, target } of links) link.addEventListener("click", () => {
+      if (contents.getAttribute("aria-expanded") !== "true") return;
+      contents.setAttribute("aria-expanded", "false");
+      if (target) {
+        target.tabIndex = -1;
+        target.focus({ preventScroll: true });
+      }
+    });
+    function filter() {
+      const query = search.value.trim().toLowerCase();
+      let shown = 0;
+      for (const { element, text } of chapters) {
+        element.hidden = !text.includes(query);
+        if (!element.hidden) shown++;
+      }
+      for (const { link, target } of links) link.hidden = Boolean(target?.hidden);
+      count.textContent = query ? shown + " / " + chapters.length + " sections match" : "";
+    }
+    search.addEventListener("input", filter);
+    filter();
+  });
 })();

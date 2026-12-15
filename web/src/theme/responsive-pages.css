@@ -9,8 +9,16 @@
   container-type: inline-size;
 }
 
+@container (min-width: 861px) {
+  :root:root .dashboard-app .traffic-device-table :is(th:nth-child(n+3):nth-child(-n+5),td.elegant-cell-data) {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+  }
+  :root:root .dashboard-app .traffic-table-scroll { scrollbar-gutter: auto; }
+}
+
 /* Tables become one card per row when the card is narrow. */
-@container (max-width: 640px) {
+@container (max-width: 860px) {
   /* Shared table rules set a 640px minimum width and 52px rows; cards need
      neither. */
   :root:root .dashboard-app :is(.traffic-device-table, .dns-sites-table),
@@ -83,7 +91,7 @@
 
 /* The startup timeline reads top to bottom once seven steps no longer fit
    side by side; the wide sideways strip stays for desktop cards. */
-@container (max-width: 760px) {
+@container (max-width: 904px) {
   #logs .startup-timeline .tl-wrap .tl {
     grid-auto-flow: row;
     grid-auto-columns: auto;

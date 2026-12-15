@@ -158,7 +158,7 @@
   text-transform: none;
 }
 .fw-badge.is-good {
-  color: var(--success, #428168);
+  color: var(--classic-green);
   background: color-mix(in srgb, var(--success, #428168) 7%, var(--surface));
   border-color: color-mix(
     in srgb,
@@ -895,7 +895,9 @@
     padding: 12px 9px;
   }
   .fw-activity-stats strong {
-    font-size: 24px;
+    font-size: clamp(17px, 5.5vw, 24px);
+    max-width: 100%;
+    overflow-wrap: anywhere;
   }
   .fw-activity-stats small {
     display: none;

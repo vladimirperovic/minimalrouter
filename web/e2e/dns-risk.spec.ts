@@ -138,6 +138,25 @@ for (const design of ["noema", "studio"]) for (const dark of [false, true]) {
   });
 }
 
+test("risk alerts link IPv4 clients to the inventory without exposing addresses in history", async ({ page }) => {
+  const state = await fixture(page);
+  await page.route("**/api/v1/dns-activity/alerts?*", async route => {
+    const alert = { id: 1, domain: "example.org", category: "adult", severity: "warning", first_seen: 1791417600,
+      last_seen: 1791417660, lookups: 1, acknowledged_at: 0, ignored: false };
+    await route.fulfill({ json: { total: 2, offset: 0, limit: 25, alerts: [
+      { ...alert, last_address: "192.168.1.42" }, { ...alert, id: 2, last_address: "2001:db8::5" },
+    ] } });
+  });
+  await page.goto("/#dns-activity");
+  const alerts = page.locator(".dns-risk-alerts");
+  await expect(alerts).toContainText("2001:db8::5");
+  await expect(alerts.getByRole("link", { name: "2001:db8::5" })).toHaveCount(0);
+  await alerts.getByRole("link", { name: "192.168.1.42" }).click();
+  await expect(page.getByLabel("Search devices", { exact: true })).toHaveValue("192.168.1.42");
+  await expect(page).toHaveURL(/\/#network$/);
+  expect(state.mutations).toEqual([]);
+});
+
 test("DNS site search keeps working when recent lookups fail and does not fetch them again", async ({ page }) => {
   await fixture(page);
   let requests = 0;

@@ -41,6 +41,7 @@ const GW_SETTINGS = { enabled: true, targets: ["1.1.1.1"], interval_seconds: 30 
 const ENDPOINTS: Array<[string, unknown]> = [
   ["**/api/v1/config", CONFIG],
   ["**/api/v1/system", SYSTEM],
+  ["**/api/v1/system?view=bandwidth", { runtime: { available: true, counter_interface: "ppp0", rx_bytes: 1, tx_bytes: 1 } }],
   ["**/api/v1/health", HEALTH],
   ["**/api/v1/gateway/summary", GW_SUMMARY],
   ["**/api/v1/gateway/settings", GW_SETTINGS],

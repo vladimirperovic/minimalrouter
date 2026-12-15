@@ -25,10 +25,10 @@ function DNSOverview({ control }: { control: DNSProtectionControl }) {
   return <article className="dns-protection-card dns-overview" aria-label="Protection overview">
     <div className="dns-overview-lead"><span className={`dns-overview-symbol ${status?.healthy && !statusError ? "is-healthy" : ""}`}><DNSIcon /></span><div><p className="eyebrow">Protection at a glance</p><h3>{label}</h3><p>{statusError ? `Showing the last known policy${observedAt ? ` from ${new Date(observedAt).toLocaleTimeString()}` : " when available"}.` : "Your network rules, resolver and device schedules in one place."}</p></div><button className="button secondary small" type="button" onClick={control.refresh} disabled={control.saving}>Refresh status</button></div>
     <dl className="dns-overview-metrics">
-      <div><dt>Active categories</dt><dd>{active === null ? "—" : <>{active}<small> / {dnsCategories.length}</small></>}</dd><span>Applied network policy</span></div>
-      <div><dt>Scheduled devices</dt><dd>{devices ?? "—"}</dd><span>Configured · enforcement unverified</span></div>
-      <div><dt>Last successful apply</dt><dd className="dns-overview-date">{status ? dnsTime(status.applied_at) : "—"}</dd><span>{status ? `Policy revision ${status.policy.revision}` : "Waiting for router"}</span></div>
-      <div><dt>Router clock</dt><dd className="dns-overview-date">{status?.router_time ? status.router_time.slice(11,19) : "—"}</dd><span>{status?.router_time ? dnsClockZone(status.router_time, status.timezone) : "Timezone unavailable"}</span></div>
+      <div><dt>Active categories</dt><dd>{active === null ? "—" : <>{active}<small> / {dnsCategories.length}</small></>}</dd><dd className="dns-overview-detail">Applied network policy</dd></div>
+      <div><dt>Scheduled devices</dt><dd>{devices ?? "—"}</dd><dd className="dns-overview-detail">Configured · enforcement unverified</dd></div>
+      <div><dt>Last successful apply</dt><dd className="dns-overview-date">{status ? dnsTime(status.applied_at) : "—"}</dd><dd className="dns-overview-detail">{status ? `Policy revision ${status.policy.revision}` : "Waiting for router"}</dd></div>
+      <div><dt>Router clock</dt><dd className="dns-overview-date">{status?.router_time ? status.router_time.slice(11,19) : "—"}</dd><dd className="dns-overview-detail">{status?.router_time ? dnsClockZone(status.router_time, status.timezone) : "Timezone unavailable"}</dd></div>
     </dl>
     {statusError && <p role="alert" className="dns-message is-error">{statusError} Use Refresh status to check again. An unavailable status does not confirm a completed change.</p>}
   </article>;

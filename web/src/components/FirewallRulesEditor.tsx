@@ -1,4 +1,6 @@
-import { type FormEvent, useState } from "react";
+import { type FormEvent, useMemo, useRef, useState } from "react";
+import { assertUnchanged } from "../lib/network";
+import TablePager, { useTablePage } from "./TablePager";
 import type { FirewallCustomRule } from "../api-types";
 import {
   ruleScope,
@@ -127,7 +129,7 @@ function RuleRow({
           >
             <path d="m4 12 9-9 4 4-9 9-5 1 1-5ZM11 5l4 4" />
           </svg>
-          Edit rule
+          Edit
         </button>
         <button
           disabled={busy}
@@ -172,7 +174,14 @@ export default function FirewallRulesEditor({
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState("all");
   const rules = config.firewall.custom_rules || [];
-  const visible = rules.filter(
+  const heading = useRef<HTMLHeadingElement>(null);
+  const editor = useRef<HTMLFormElement>(null);
+  const focusEditor = () => requestAnimationFrame(() => {
+    editor.current?.focus({ preventScroll: true });
+    editor.current?.scrollIntoView({ block: "center", behavior: "instant" });
+  });
+  const counters = useMemo(() => new Map(status?.rules.map(rule => [rule.id, rule])), [status]);
+  const matches = rules.filter(
     (rule) =>
       (filter === "all" ||
         (filter === "paused"
@@ -182,6 +191,7 @@ export default function FirewallRulesEditor({
         .toLowerCase()
         .includes(query.toLowerCase()),
   );
+  const { visible, pager } = useTablePage(matches);
   const needsPort = draft.protocol === "tcp" || draft.protocol === "udp";
   const set = (value: Partial<FirewallCustomRule>) =>
     setDraft((current) => ({ ...current, ...value }));
@@ -196,6 +206,7 @@ export default function FirewallRulesEditor({
     setDraft({ ...rule, scope: ruleScope(rule) === "wan" ? "wan" : "all" });
     setOpen(true);
     setError("");
+    focusEditor();
   }
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -237,18 +248,22 @@ export default function FirewallRulesEditor({
     if (saved) close();
   }
   function toggle(id: string) {
+    const displayed = rules.find(rule => rule.id === id);
+    if (!displayed) return;
     void applyConfig((next) => {
-      next.firewall.custom_rules = (next.firewall.custom_rules || []).map(
-        (r) => (r.id === id ? { ...r, enabled: !r.enabled } : r),
-      );
+      const current = next.firewall.custom_rules || [];
+      assertUnchanged(displayed, current.find(rule => rule.id === id));
+      next.firewall.custom_rules = current.map(rule =>
+        rule.id === id ? { ...rule, enabled: !displayed.enabled } : rule);
     }, "Firewall rule updated.");
   }
-  function remove(id: string) {
-    void applyConfig((next) => {
-      next.firewall.custom_rules = (next.firewall.custom_rules || []).filter(
-        (r) => r.id !== id,
-      );
+  async function remove(id: string) {
+    const saved = await applyConfig((next) => {
+      const current = next.firewall.custom_rules || [];
+      assertUnchanged(rules.find(rule => rule.id === id), current.find(rule => rule.id === id));
+      next.firewall.custom_rules = current.filter(rule => rule.id !== id);
     }, "Firewall rule removed.");
+    if (saved && original?.id === id) close();
   }
 
   return (
@@ -256,7 +271,7 @@ export default function FirewallRulesEditor({
       <header className="fw-panel-head">
         <div>
           <p className="fw-eyebrow">Your policy</p>
-          <h3 id="fw-rules-title">Custom rules</h3>
+          <h3 ref={heading} tabIndex={-1} id="fw-rules-title">Custom rules</h3>
           <p>
             LAN rules with an explicit destination scope. Denies run before
             allows.
@@ -268,6 +283,7 @@ export default function FirewallRulesEditor({
           onClick={() => {
             close();
             setOpen(true);
+            focusEditor();
           }}
         >
           + Add rule
@@ -280,12 +296,12 @@ export default function FirewallRulesEditor({
             type="search"
             placeholder="Search name, source, protocol or port"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => { setQuery(e.target.value); pager.setPage(0); }}
           />
         </label>
         <label>
           <span className="sr-only">Filter firewall rules</span>
-          <select value={filter} onChange={(e) => setFilter(e.target.value)}>
+          <select value={filter} onChange={(e) => { setFilter(e.target.value); pager.setPage(0); }}>
             <option value="all">All rules</option>
             <option value="deny">Active denies</option>
             <option value="allow">Active allows</option>
@@ -293,7 +309,7 @@ export default function FirewallRulesEditor({
           </select>
         </label>
         <span className="fw-meta">
-          {visible.length} / {rules.length} rules
+          {matches.length} / {rules.length} rules
         </span>
       </div>
       <div className="fw-rule-list">
@@ -310,7 +326,7 @@ export default function FirewallRulesEditor({
               rule={rule}
               counter={
                 status?.revision === config.revision
-                  ? status.rules.find((r) => r.id === rule.id)
+                  ? counters.get(rule.id)
                   : undefined
               }
               busy={busy}
@@ -321,9 +337,10 @@ export default function FirewallRulesEditor({
           ))
         )}
       </div>
+      <TablePager label="Firewall rule pages" heading={heading} pager={pager} />
       {open && (
         <form
-          className="fw-editor"
+          className="fw-editor" ref={editor} tabIndex={-1}
           onSubmit={submit}
           aria-label={original ? "Edit firewall rule" : "New firewall rule"}
         >

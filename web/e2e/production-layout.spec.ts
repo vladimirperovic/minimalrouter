@@ -88,7 +88,7 @@ for (const design of ['noema', 'studio']) {
     await expect(heading).toHaveCount(1);
     await page.reload();
     await expect(heading).toHaveCount(1);
-    await page.getByRole('button', { name: 'Choose theme', exact: true }).click();
+    await page.getByRole('button', { name: /^Choose theme, (Noema|Studio)$/ }).click();
     await page.getByRole('radio', { name: design === 'noema' ? /Studio/ : /Noema/ }).check();
     await page.keyboard.press('Escape');
     await expect(heading).toHaveCount(1);

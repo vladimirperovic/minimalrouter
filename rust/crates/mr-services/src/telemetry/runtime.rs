@@ -322,8 +322,21 @@ pub fn go_arch() -> String {
     }
 }
 
+/// Both counters must come from the same interface. A missing counter is
+/// different from an idle interface reporting zero bytes.
+pub struct WanCounters<'a> {
+    pub interface: &'a str,
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wan_counters(_wan: &str) -> Option<WanCounters<'_>> {
+    None
+}
+
 #[cfg(target_os = "linux")]
-pub use linux::runtime_snapshot;
+pub use linux::{runtime_snapshot, wan_counters};
 
 #[cfg(target_os = "linux")]
 mod linux {
@@ -345,8 +358,8 @@ mod linux {
     const WIREGUARD_TELEMETRY_TTL: Duration = Duration::from_secs(30);
     static WG_CACHE: Mutex<Option<HashMap<String, (Vec<WireGuardPeerStatus>, Instant)>>> = Mutex::new(None);
 
-    fn read_uint(path: &str) -> u64 {
-        std::fs::read_to_string(path).ok().and_then(|s| s.trim().parse().ok()).unwrap_or(0)
+    fn read_uint(path: &str) -> Option<u64> {
+        std::fs::read_to_string(path).ok()?.trim().parse().ok()
     }
 
     fn read_cpu_load_percent() -> f64 {
@@ -412,6 +425,33 @@ mod linux {
         crate::sys::interface_ipv4_addresses().ok()?.into_iter().find(|(name, _)| name == "ppp0").map(|(_, ip)| ip.to_string())
     }
 
+    fn stats_interface(wan: &str, connected: bool) -> &str {
+        if connected { "ppp0" } else { wan }
+    }
+
+    fn interface_bytes(interface: &str) -> (Option<u64>, Option<u64>) {
+        let rx = read_uint(&format!("/sys/class/net/{interface}/statistics/rx_bytes"));
+        let tx = read_uint(&format!("/sys/class/net/{interface}/statistics/tx_bytes"));
+        (rx, tx)
+    }
+
+    /// The live graph only needs sysfs counters. Avoid collecting process,
+    /// storage, DHCP, WireGuard, DDNS and qdisc state on every graph tick.
+    pub fn wan_counters(wan: &str) -> Option<WanCounters<'_>> {
+        let interface = stats_interface(wan, ppp0_ipv4().is_some());
+        let (rx, tx) = interface_bytes(interface);
+        Some(WanCounters { interface, rx_bytes: rx?, tx_bytes: tx? })
+    }
+
+    #[test]
+    fn bandwidth_uses_the_active_interface_and_requires_both_counters() {
+        assert_eq!(stats_interface("eth0", true), "ppp0");
+        assert_eq!(stats_interface("eth0", false), "eth0");
+        assert_eq!(interface_bytes("missing-interface"), (None, None));
+        let (rx, tx) = interface_bytes("lo");
+        assert!(rx.is_some() && tx.is_some());
+    }
+
     pub fn runtime_snapshot(wan_interface: &str, lan_interface: &str, data_dir: &str) -> RuntimeStatus {
         let mut status = RuntimeStatus {
             available: true,
@@ -462,13 +502,13 @@ mod linux {
             status.wan_connected = true;
             status.public_ip = ip;
         }
-        let stats_interface = if status.wan_connected { "ppp0" } else { wan_interface };
+        let (rx, tx) = interface_bytes(stats_interface(wan_interface, status.wan_connected));
         status.wan_mac = interface_mac(wan_interface);
         status.lan_mac = interface_mac(lan_interface);
-        status.rx_bytes = read_uint(&format!("/sys/class/net/{}/statistics/rx_bytes", stats_interface));
-        status.tx_bytes = read_uint(&format!("/sys/class/net/{}/statistics/tx_bytes", stats_interface));
-        status.conntrack_count = read_uint("/proc/sys/net/netfilter/nf_conntrack_count");
-        status.conntrack_max = read_uint("/proc/sys/net/netfilter/nf_conntrack_max");
+        status.rx_bytes = rx.unwrap_or(0);
+        status.tx_bytes = tx.unwrap_or(0);
+        status.conntrack_count = read_uint("/proc/sys/net/netfilter/nf_conntrack_count").unwrap_or(0);
+        status.conntrack_max = read_uint("/proc/sys/net/netfilter/nf_conntrack_max").unwrap_or(0);
         if status.conntrack_max > 0 {
             status.conntrack_usage_percent = (status.conntrack_count as f64 / status.conntrack_max as f64 * 100.0).min(100.0);
         }

@@ -10,13 +10,14 @@
   margin-block: 0;
   min-width: 0;
 }
-/* Sections and cross-page alerts share the same external spacing, including
-   the risk summary between Overview charts and its device list. */
+/* Resolve external spacing on the parent. Overview uses a smaller gap
+   between its own cards, including when it follows a cross-page alert. */
+.dashboard-main { --section-gap: var(--card-gap); }
 :root:root .dashboard-app .dashboard-main > :is(.dashboard-section,.dns-filter,.classic-dashboard-overview,.studio-overview,.dns-risk-callout,.dashboard-alert) {
   margin-block: 0;
 }
 :root:root .dashboard-app .dashboard-main > :is(.dashboard-section,.dns-filter,.classic-dashboard-overview,.studio-overview,.dns-risk-callout,.dashboard-alert) + :is(.dashboard-section,.dns-filter,.classic-dashboard-overview,.studio-overview,.dns-risk-callout,.dashboard-alert) {
-  margin-top: var(--card-gap);
+  margin-top: var(--section-gap);
 }
 :root:root .dashboard-app :is(.overview-content-grid,.security-settings-columns,.dns-settings-columns,.settings-columns,.security-full-width,.classic-security-page > .classic-hero-card,.insights-two-columns,.studio-hero-grid,.studio-detail-grid,.studio-bottom-grid) {
   gap: var(--card-gap);

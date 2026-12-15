@@ -6,10 +6,15 @@ import { CONFIG, SYSTEM, HEALTH, GW_SUMMARY, GW_SETTINGS } from "./fixtures/rout
 // than keep a "0s" banner whose button confirms nothing.
 test("the confirmation banner clears itself after the router's automatic rollback", async ({ page }) => {
   let rolledBack = false;
+  let verifiedConfiguration = false;
   const deadline = new Date(Date.now() + 4_000).toISOString();
   await page.addInitScript(() => localStorage.setItem("minimalrouter:wan-speed-estimate-attempt", String(Date.now())));
   await page.route("**/api/v1/**", (route) => {
     const path = new URL(route.request().url()).pathname;
+    if (path === "/api/v1/config" && rolledBack) {
+      verifiedConfiguration = true;
+      return route.fulfill({ json: { ...CONFIG, revision: CONFIG.revision + 1 } });
+    }
     if (path === "/api/v1/transactions/pending") {
       return route.fulfill({ json: rolledBack ? { pending: false }
         : { pending: true, id: "tx-provisional", state: "AwaitingConfirmation", confirmation_deadline: deadline } });
@@ -27,6 +32,7 @@ test("the confirmation banner clears itself after the router's automatic rollbac
   await expect(banner).toBeVisible();
   rolledBack = true; // the router's deadline passes while the page stays open
   await expect(banner).toBeHidden({ timeout: 15_000 });
+  await expect.poll(() => verifiedConfiguration).toBe(true);
 });
 
 test("a failed confirmation refreshes pending state and keeps the failure visible", async ({ page }) => {

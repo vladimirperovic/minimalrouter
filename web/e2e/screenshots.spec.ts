@@ -182,11 +182,12 @@ async function stub(page: Page) {
   await page.route("**/api/v1/setup/status", (r) => json(r, { is_configured: true }));
   await page.route("**/api/v1/config", (r) => json(r, CONFIG));
   let tick = 0;
-  await page.route("**/api/v1/system", (r) => {
+  await page.route("**/api/v1/system", r => json(r, SYSTEM));
+  await page.route("**/api/v1/system?view=bandwidth", (r) => {
     tick += 1;
     const rx = SYSTEM.runtime.rx_bytes + tick * 5_600_000;
     const tx = SYSTEM.runtime.tx_bytes + tick * 940_000;
-    return json(r, { ...SYSTEM, runtime: { ...SYSTEM.runtime, rx_bytes: rx, tx_bytes: tx } });
+    return json(r, { runtime: { available: true, counter_interface: "ppp0", rx_bytes: rx, tx_bytes: tx } });
   });
   await page.route("**/api/v1/health", (r) => json(r, HEALTH));
   await page.route("**/api/v1/gateway/summary", (r) => json(r, {
