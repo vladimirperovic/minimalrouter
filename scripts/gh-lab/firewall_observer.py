@@ -1,7 +1,8 @@
 """Compare nft -s -j snapshots of the isolated lab without hiding policy changes.
 
-Only independent table listing order, kernel handles and packet/byte counter
-readings are normalized. Object/rule/expression order, set contents, revision counters,
+Only independent table listing order, kernel handles, packet/byte counter
+readings and the clients a rate meter is currently counting are normalized.
+Object/rule/expression order, every other set's contents, revision counters,
 chain hooks/priorities/policies and every other field remain significant.
 """
 import argparse
@@ -35,6 +36,25 @@ def without_counter_readings(value):
                     del item[reading]
         result[key] = without_counter_readings(item)
     return result
+
+
+def without_metered_clients(body):
+    """Drop the clients a rate meter is counting right now.
+
+    A meter such as https_lan_rate is a dynamic set that packets fill and a
+    timeout empties. Only entries holding rate state are dropped: the set, its
+    flags and size, the rule that uses it, and any other entry stay significant.
+    """
+    if "dynamic" not in body.get("flags", []) or not isinstance(body.get("elem"), list):
+        return body
+    def metered(entry):
+        inner = entry.get("elem") if isinstance(entry, dict) else None
+        return isinstance(inner, dict) and {"val", "limit", "timeout"} <= set(inner)
+    kept = [entry for entry in body["elem"] if not metered(entry)]
+    body = {key: item for key, item in body.items() if key not in ("elem", "count")}
+    if kept:
+        body.update(elem=kept, count=len(kept))
+    return body
 
 
 def canonical(document):
@@ -86,6 +106,8 @@ def canonical(document):
     for key, kind, body in objects:
         if kind == "rule" and (*key, body.get("chain")) not in chains:
             raise ValueError("rule references a missing chain")
+        if kind == "set":
+            body = without_metered_clients(body)
         tables[key].append(without_counter_readings({kind: body}))
     markers = [obj["counter"]["name"] for obj in tables[("inet", "minimalrouter")]
                if "counter" in obj and re.fullmatch(r"mr_revision_[0-9]+", obj["counter"].get("name", ""))]

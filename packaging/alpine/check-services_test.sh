@@ -7,6 +7,7 @@ trap 'rm -rf "$WORK"' EXIT HUP INT TERM
 export WORK
 mkdir -p "$WORK/bin" "$WORK/etc/apk"
 export PATH="$WORK/bin:$PATH"
+MIRROR=https://mirror.example/alpine
 
 for program in nft ip tc pppd dnsmasq hostapd iw squid inadyn wg chronyd sshd logrotate; do
     printf '#!/bin/sh\nexit 0\n' > "$WORK/bin/$program"
@@ -24,7 +25,7 @@ chmod 0755 "$WORK/bin/"*
 sed "s|\$ROOT/etc/apk|$WORK/etc/apk|g" "$SOURCE/check-services.sh" > "$WORK/check"
 
 repositories() {
-    printf '%s\n' https://mirror.example/alpine/v3.25/main https://mirror.example/alpine/v3.25/community > "$WORK/etc/apk/repositories"
+    printf '%s\n' "$MIRROR/v3.25/main" "$MIRROR/v3.25/community" > "$WORK/etc/apk/repositories"
     cp "$WORK/etc/apk/repositories" "$WORK/original"
     : > "$WORK/apk.log"
 }
@@ -47,7 +48,7 @@ cmp -s "$WORK/original" "$WORK/etc/apk/repositories"
 echo 'PASS a program killed by a signal is refused without changing anything'
 
 sh "$WORK/check" --repair > /dev/null
-grep -qx '@alpine-3.24 https://mirror.example/alpine/v3.24/community' "$WORK/etc/apk/repositories"
+grep -qx "@alpine-3.24 $MIRROR/v3.24/community" "$WORK/etc/apk/repositories"
 grep -qx -- '--no-cache add inadyn@alpine-3.24 inadyn-openrc@alpine-3.24' "$WORK/apk.log"
 [ "$(grep -vc '^@' "$WORK/etc/apk/repositories")" = 2 ]
 echo 'PASS repair adds one tagged repository on the same mirror, for inadyn only'
