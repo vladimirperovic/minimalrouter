@@ -101,18 +101,13 @@ impl Manager {
         store.recovery_save_config(&current, &restored, None, false)
     }
 
-    /// Returns (undo snapshot, restored snapshot ID).
+    /// Restores the newest configuration revision, whatever the clock said when
+    /// it was saved. Returns (undo snapshot, restored snapshot ID).
     pub fn restore_latest_snapshot(&self) -> Result<(Snapshot, String)> {
         let snapshots = self.list_snapshots()?;
-        let Some(first) = snapshots.first() else {
+        let Some(latest) = snapshots.first() else {
             return Err(errorf!("no recovery snapshots are available"));
         };
-        let mut latest = first;
-        for candidate in &snapshots[1..] {
-            if snapshot_newer(&candidate.created_at, &latest.created_at) {
-                latest = candidate;
-            }
-        }
         let id = latest.id.clone();
         let undo = self.restore_snapshot(&id)?;
         Ok((undo, id))
@@ -141,15 +136,6 @@ impl Manager {
 
     fn latest(&self) -> Result<SystemConfig> {
         self.store()?.get_latest_config().map_err(|e| wrapf("read canonical configuration", e))
-    }
-}
-
-/// Compares snapshot timestamps as instants: older releases wrote local-offset
-/// RFC3339 values while recovery wrote UTC.
-fn snapshot_newer(candidate: &str, current: &str) -> bool {
-    match (Time::parse_rfc3339(candidate), Time::parse_rfc3339(current)) {
-        (Some(c), Some(d)) => c.after(&d),
-        _ => candidate > current,
     }
 }
 
@@ -231,6 +217,34 @@ fn dhcp_range(network: &IPNet, gateway: &IP) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restore_latest_prefers_the_newer_revision_after_a_clock_correction() {
+        let dir = std::env::temp_dir().join(format!("mr-recovery-latest-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let store = Arc::new(SQLiteStore::new(dir.to_str().unwrap()).unwrap());
+        let manager = Manager { store: Some(store.clone()) };
+        let mut cfg = manager.latest().unwrap();
+        let stale = store.create_snapshot(&cfg).unwrap();
+        cfg.revision += 1;
+        cfg.system.hostname = "later-revision".into();
+        store.save_config(cfg.clone()).unwrap();
+        let latest = store.create_manual_snapshot(&cfg, "before maintenance").unwrap();
+        let earlier_local_offset = store.create_snapshot(&cfg).unwrap();
+        cfg.revision += 1;
+        cfg.system.hostname = "after-maintenance".into();
+        store.save_config(cfg).unwrap();
+        let db = rusqlite::Connection::open(dir.join("minimalrouter.db")).unwrap();
+        for (id, created_at) in
+            [(&stale.id, "2099-01-01T00:00:00Z"), (&latest.id, "2026-01-01T10:00:00Z"), (&earlier_local_offset.id, "2026-01-01T12:30:00+03:00")]
+        {
+            db.execute("UPDATE snapshots SET created_at=? WHERE id=?", [created_at, id]).unwrap();
+        }
+        drop(db);
+        assert_eq!(manager.restore_latest_snapshot().unwrap().1, latest.id);
+        assert_eq!(manager.latest().unwrap().system.hostname, "later-revision");
+        drop((manager, store));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn dhcp_range_avoids_gateway() {

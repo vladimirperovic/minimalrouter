@@ -1692,12 +1692,13 @@ paths:
   /dns-activity/clear:
     post:
       summary: Delete all DNS activity history and risk alerts
-      description: Deletes stored daily/hourly statistics and the in-memory recent list, and invalidates queued risk checks. Saved exceptions and downloaded public lists remain. Recorded in the audit log.
+      description: Deletes stored daily/hourly statistics, the in-memory recent list and lookups still waiting to be collected, and invalidates queued risk checks. Saved exceptions and downloaded public lists remain. Recorded in the audit log.
       security: [{sessionCookie: []}]
       responses:
         '200': {description: History deleted}
         '401': {description: Authentication required}
         '403': {description: "Untrusted management network, missing CSRF token or read-only session"}
+        '500': {description: Part of the history could not be deleted; the request can be repeated}
         '503': {description: DNS activity unavailable}
   /firewall/activity:
     get:
@@ -2259,6 +2260,8 @@ paths:
           csrfToken: []
       responses:
         '200': { description: Password changed }
+        '401': { description: Current password verification failed }
+        '429': { description: Too many incorrect passwords in this session; Retry-After is 60 seconds }
 
   /auth/totp/enroll:
     post:
@@ -2269,6 +2272,8 @@ paths:
           csrfToken: []
       responses:
         '200': { description: Enrollment secret created }
+        '401': { description: Current password verification failed }
+        '429': { description: Too many incorrect passwords in this session; Retry-After is 60 seconds }
 
   /auth/totp/enable:
     post:
@@ -2279,6 +2284,7 @@ paths:
           csrfToken: []
       responses:
         '200': { description: TOTP enabled }
+        '401': { description: The code is wrong, was already used or the enrollment expired }
 
   /auth/totp/disable:
     post:
@@ -2289,6 +2295,8 @@ paths:
           csrfToken: []
       responses:
         '200': { description: TOTP disabled }
+        '401': { description: Current password or code verification failed }
+        '429': { description: Too many incorrect passwords in this session or incorrect codes on this router; see Retry-After }
 
   /system/diagnostics:
     get:
@@ -2427,6 +2435,7 @@ paths:
       responses:
         '200': { description: Encrypted backup }
         '401': { description: Current password verification failed }
+        '429': { description: Too many incorrect passwords in this session; Retry-After is 60 seconds }
         '422': { description: Password rejected or stale client supplied a different backup password }
         '503': { description: DNS policy is updating or could not be read consistently }
 
@@ -2464,6 +2473,8 @@ paths:
                   assessment: {$ref: '#/components/schemas/RecoveryAssessment'}
                   candidate: {type: object, description: Redacted router configuration}
                   dns_filter: {$ref: '#/components/schemas/DNSFilterPolicy'}
+        '401': { description: Current password verification failed }
+        '429': { description: Too many incorrect passwords in this session; Retry-After is 60 seconds }
 
   /import/backup/{id}/apply:
     post:

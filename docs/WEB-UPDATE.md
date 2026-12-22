@@ -95,23 +95,34 @@ byte-identity check in `router-update`.
 
 ## Current checkout and installation boundary
 
-v0.5.0 includes the earlier v0.4.2 changes and updates shared storage,
-validation, recovery and setup code. These bootstrap programs live outside
-the A/B slot. The baseline metadata acknowledges the change for v0.5.0
-and requires the full signed distribution installer for v0.4.2 and earlier,
-including development installations of the unpublished candidates. Do not bypass
+v0.5.1 changes the bootstrap programs, so every existing appliance needs the full
+signed distribution installer once. `bootstrap-baseline.json` acknowledges the
+change for v0.5.1; `bootstrap_baseline_ref` stays v0.5.0, published on 2026-12-13.
+The changes that require it:
+
+- staging a version again after a power loss between storing its slot and saving
+  the pending state (`router-update`);
+- choosing the last good snapshot by configuration revision instead of clock time
+  (`router-recovery`);
+- the shared store records used TOTP codes and orders audit events by insertion;
+- the shared generators write new firewall rules for the dashboard port and a
+  larger dnsmasq cache.
+
+The dashboard refuses this release on an existing appliance and leaves the
+running version untouched.
+
+v0.5.0 included the earlier v0.4.2 changes and updated shared storage,
+validation, recovery and setup code. The baseline metadata acknowledges that
+change for v0.5.0. Appliances on v0.4.2 and earlier, including development
+installations of the unpublished v0.4.x candidates, need the full signed
+distribution installer once. Do not bypass
 the runtime byte-identity check. A new Golden installation on a blank replacement
 disk, followed by an encrypted configuration restore, is the complete OS path.
-
-The baseline remains v0.3.1 while the v0.5.0 candidate is unpublished.
-The v0.4.x candidates remained unpublished. After signed
-publication, move the baseline to v0.5.0 before preparing a later web-compatible
-release.
 
 Historical context: v0.4.0 introduced the Rust runtime and Alpine 3.24 Golden
 image; that already required a full installer transition from all Go releases.
 
-`bootstrap_baseline_ref` is v0.3.1, the bytes published appliances run since
+Until v0.5.0 the baseline was v0.3.1, the bytes published appliances ran from
 2026-10-14. v0.3.2 changed only `routerd`, `router-applyd`, the dashboard and
 the full installer script, and v0.3.3 changes only the DNS filter inside
 `routerd`: `scripts/ci/bootstrap-compatibility.sh` reports all six bootstrap
@@ -245,7 +256,7 @@ POST /api/v1/firmware/update {candidate_id, target_version, idempotency_key}
 - **A failed or stale check is never shown as "up to date".** Not knowing and knowing there is nothing new are different states, and only a check that actually succeeded may claim the latter.
 - **The confirmation is pinned.** A release published between rendering and confirming cannot take the confirmed one's place; the server answers `candidate_superseded` and asks for a fresh confirmation.
 - **The work outlives the browser.** After the 202 the appliance owns the update; closing the dialog or the tab changes nothing. The record is durable, so a `routerd` restart cannot lose it.
-- **Restart is the normal path, not a failure.** Activation restarts `routerd`; on the next start the slot state decides the outcome — running the target means succeeded, running the previous version means rolled back, anything else means recovery required.
+- **Restart is the normal path, not a failure.** Activation restarts `routerd`. Once the next start is ready to serve, the slot state and the running version decide the outcome — running the target means succeeded, running the previous version after a rollback means rolled back, anything else means recovery required. If the updater refuses before the restart, the running `routerd` records the failure.
 - **Success means the new version is serving.** A moved symlink is not success; the dashboard reloads only after the appliance reports the target version running.
 - **Only one update at a time**, and never while a configuration change is applying or awaiting confirmation.
 - **A retried request cannot install twice.** The idempotency key returns the existing operation or its outcome.

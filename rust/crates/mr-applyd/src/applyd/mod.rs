@@ -4,6 +4,8 @@
 //! and outcomes, verifies applied state and restores approved snapshots.
 
 mod actions;
+#[cfg(target_os = "linux")]
+mod confine;
 mod dnsactivity_helper;
 mod dnsfilter_helper;
 mod dnswire;

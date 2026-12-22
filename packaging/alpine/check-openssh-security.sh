@@ -1,9 +1,10 @@
 #!/bin/sh
 # The Golden appliance ships Alpine's openssh-server, built for musl without
-# PAM. Before 10.3_p1-r2 its sshd accepted any 257-1024 byte password for an
-# account whose shadow field is `*` once another account had a $5$/$6$ hash
-# (fixed upstream in OpenSSH 10.6p2). Fail closed on another upstream series
-# until its security floor has been reviewed explicitly.
+# PAM. Before OpenSSH 10.6p2 (backported to Alpine 3.24 as 10.3_p1-r2) its sshd
+# accepted any 257-1024 byte password for an account whose shadow field is `*`
+# once another account had a $5$/$6$ hash. Alpine 3.25 ships the fixed upstream
+# release. Fail closed on another upstream series until its security floor has
+# been reviewed explicitly.
 # https://alpinelinux.org/posts/2026-11-05-openssh-password-authentication-bypass/
 set -eu
 export LC_ALL=C
@@ -29,9 +30,10 @@ esac
 case "$version" in
     *[!0-9._pr-]*) fail "invalid characters in openssh-server version" ;;
 esac
-printf '%s\n' "$version" | grep -Eq '^10[.]3_p1-r(0|[1-9][0-9]*)$' ||
-    fail "unsupported or malformed openssh-server version '$version'; expected Alpine 10.3_p1-rN"
-release=${version##*-r}
-[ "$release" -ge 2 ] 2>/dev/null ||
-    fail "'$version' is below the musl password-bypass security floor 10.3_p1-r2"
+printf '%s\n' "$version" | grep -Eq '^10[.]6_p[1-9][0-9]*-r(0|[1-9][0-9]*)$' ||
+    fail "unsupported or malformed openssh-server version '$version'; expected Alpine 10.6_pN-rN"
+portable=${version#10.6_p}
+portable=${portable%%-*}
+[ "$portable" -ge 2 ] 2>/dev/null ||
+    fail "'$version' is below the musl password-bypass security floor 10.6_p2"
 printf '%s\n' "$version"

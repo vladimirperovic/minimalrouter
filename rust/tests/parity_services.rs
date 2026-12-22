@@ -106,12 +106,19 @@ fn flow_probes() -> Vec<FirewallFlow> {
 //    followed by an explicit `    iifname "<if>" tcp dport 22 drop` (with the
 //    comment line above it) so a later custom input allow cannot reopen SSH.
 //    Mirrors `write_ssh_accept` in `mr-services/src/services/nftables.rs`.
-// 2. The firewall explanation of router-destined tcp/22 from a source outside
-//    those networks is a deny instead of the management allow (probe 3 only).
+// 2. The dashboard port follows the same rule, and its limit on new
+//    connections is counted per source address instead of for the whole LAN.
+//    Mirrors `write_https_accept`.
+// 3. The firewall explanation of router-destined tcp/22 and dashboard traffic
+//    from a source outside those networks is a deny instead of the management
+//    allow (probes 3 and 4 only).
+// 4. dnsmasq caches 10,000 answers instead of 1,000.
 
 const GO_MANAGEMENT_ALLOW: &str = "Management port is allowed by packet policy; trusted networks and authentication still apply.";
 const SSH_UNTRUSTED_DENY: &str = "SSH is accepted only from trusted management networks.";
+const HTTPS_UNTRUSTED_DENY: &str = "The dashboard is accepted only from trusted management networks.";
 const SSH_PROBE: usize = 3;
+const HTTPS_PROBE: usize = 4;
 
 /// The interface of a Go `    iifname "<if>" tcp dport 22 accept` line.
 fn go_ssh_accept_interface(line: &str) -> Option<&str> {
@@ -149,6 +156,59 @@ fn with_ssh_deviation(cfg: &SystemConfig, go_text: &str) -> String {
     out
 }
 
+/// The interface of a Go `    iifname "<if>" tcp dport <port> accept` line.
+fn go_accept_interface(line: &str) -> Option<(&str, &str)> {
+    line.strip_prefix("    iifname \"")?.strip_suffix(" accept\n")?.split_once("\" tcp dport ")
+}
+
+/// Go's expected nftables text with each dashboard accept replaced by the
+/// trusted-only block. Go wrote it right after the shared LAN rate limit, and
+/// right after the anti-spoofing line of the tunnel services block.
+fn with_https_deviation(cfg: &SystemConfig, go_text: &str) -> String {
+    const SHARED_LIMIT: &str = " ct state new limit rate over 30/second burst 60 packets drop\n";
+    let sources = services::trusted_ipv4_sources(cfg).join(", ");
+    let mut out = String::with_capacity(go_text.len());
+    let lines: Vec<&str> = go_text.split_inclusive('\n').collect();
+    for (i, line) in lines.iter().copied().enumerate() {
+        if line.ends_with(SHARED_LIMIT) {
+            continue;
+        }
+        let meter = if i >= 1 && lines[i - 1].ends_with(SHARED_LIMIT) {
+            "https_lan_rate"
+        } else if i >= 2 && lines[i - 2] == "    # Authenticated tunnel services\n" {
+            "https_wg_rate"
+        } else {
+            out.push_str(line);
+            continue;
+        };
+        let (iface, port) = go_accept_interface(line).unwrap_or_else(|| panic!("not a dashboard accept: {line}"));
+        if sources.is_empty() {
+            out.push_str(&format!("    # The dashboard is closed on {iface}: trusted_networks lists no IPv4 network\n"));
+        } else {
+            let trusted = format!("    iifname \"{iface}\" ip saddr {{ {sources} }} tcp dport {port}");
+            out.push_str(&format!("{trusted} ct state new meter {meter} {{ ip saddr timeout 10s limit rate over 30/second burst 60 packets }} drop\n"));
+            out.push_str(&format!("{trusted} accept\n"));
+        }
+        out.push_str(&format!("    iifname \"{iface}\" tcp dport {port} drop\n"));
+    }
+    out
+}
+
+/// Go's expected dnsmasq configuration with the larger answer cache.
+fn with_dns_cache_deviation(go: &TextResult) -> TextResult {
+    assert!(go.text.matches("\ncache-size=1000\n").count() <= 1, "unexpected Go dnsmasq text: {}", go.text);
+    TextResult { text: go.text.replace("\ncache-size=1000\n", "\ncache-size=10000\n"), error: go.error.clone() }
+}
+
+/// Go's expected pppd files with the script that restores QoS on a reconnect.
+fn with_ppp_hook_deviation(go: &[String]) -> Vec<String> {
+    const BEFORE: &str = "\nholdoff 5\n";
+    assert_eq!(go[0].matches(BEFORE).count(), 1, "unexpected Go pppd text: {}", go[0]);
+    let mut want = go.to_vec();
+    want[0] = go[0].replace(BEFORE, "\nholdoff 5\nip-up-script /etc/ppp/ip-up.d/minimalrouter-qos\n");
+    want
+}
+
 /// Go's expected inadyn configuration with the 30-day forced update replaced
 /// by the weekly one. Each enabled configuration carries the line exactly once.
 fn with_ddns_deviation(go: &TextResult) -> TextResult {
@@ -165,9 +225,15 @@ fn with_ddns_deviation(go: &TextResult) -> TextResult {
     }
 }
 
-/// Go's expected explanation, with the SSH deviation applied to probe 3.
+/// Go's expected explanation, with the trusted-source deviation applied to the
+/// SSH and dashboard probes.
 fn with_explain_deviation(cfg: &SystemConfig, index: usize, want: ExplainResult) -> ExplainResult {
-    if index != SSH_PROBE || want.verdict != "allow" || want.reason != GO_MANAGEMENT_ALLOW {
+    let deny = match index {
+        SSH_PROBE => SSH_UNTRUSTED_DENY,
+        HTTPS_PROBE => HTTPS_UNTRUSTED_DENY,
+        _ => return want,
+    };
+    if want.verdict != "allow" || want.reason != GO_MANAGEMENT_ALLOW {
         return want;
     }
     let source = net::parse_ip(&flow_probes()[index].source_ip);
@@ -175,7 +241,7 @@ fn with_explain_deviation(cfg: &SystemConfig, index: usize, want: ExplainResult)
     if trusted {
         return want;
     }
-    ExplainResult { verdict: "deny".into(), reason: SSH_UNTRUSTED_DENY.into(), ..want }
+    ExplainResult { verdict: "deny".into(), reason: deny.into(), ..want }
 }
 
 fn check(failures: &mut Vec<String>, case: &str, what: &str, got: Result<String>, want: &TextResult) {
@@ -222,11 +288,11 @@ fn services_match_go() {
         }
         let base = bases[if case.name.starts_with("default") { "default" } else { "full" }].clone();
         let n = &case.name;
-        let want_nftables = TextResult { text: with_ssh_deviation(&cfg, &case.nftables.text), error: case.nftables.error.clone() };
+        let want_nftables = TextResult { text: with_ssh_deviation(&cfg, &with_https_deviation(&cfg, &case.nftables.text)), error: case.nftables.error.clone() };
         check(&mut failures, n, "nftables", services::generate_nftables(&cfg), &want_nftables);
-        check(&mut failures, n, "dnsmasq", services::generate_dnsmasq(&cfg), &case.dnsmasq);
+        check(&mut failures, n, "dnsmasq", services::generate_dnsmasq(&cfg), &with_dns_cache_deviation(&case.dnsmasq));
         let bundle = services::generate_pppoe(&cfg).unwrap();
-        if vec![bundle.peer_config, bundle.chap_secrets, bundle.pap_secrets] != case.pppoe {
+        if vec![bundle.peer_config, bundle.chap_secrets, bundle.pap_secrets] != with_ppp_hook_deviation(&case.pppoe) {
             failures.push(format!("{n}: pppoe differs"));
         }
         check(&mut failures, n, "hostapd", services::generate_hostapd(&cfg), &case.hostapd);

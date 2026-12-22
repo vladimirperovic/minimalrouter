@@ -4,7 +4,7 @@ Minimal Router OS is a network security boundary. Security defects can affect
 every device behind the router, so the project treats secure defaults, least
 privilege, recovery, and honest limitation reporting as core requirements.
 
-The current candidate is **Beta v0.5.0**, not yet published. It is intended for controlled
+The current candidate is **Beta v0.5.1**, not yet published. It is intended for controlled
 pilots with console access and a known-good rollback router. No version is
 supported as an unattended production firewall unless a future release
 explicitly states that it has reached that level and publishes the corresponding
@@ -16,7 +16,8 @@ There is no stable/LTS supported release yet.
 
 | Version | Security support |
 |---|---|
-| `v0.5.0` Beta candidate | Unpublished development line; best-effort security fixes; controlled pilots only; no SLA |
+| `v0.5.1` Beta candidate | Unpublished development line; best-effort security fixes; controlled pilots only; no SLA |
+| `v0.5.0` Beta | Latest published release; fixes arrive in the next version; controlled pilots only; no SLA |
 | `main` | Active development; may contain unreleased changes |
 | Unofficial forks or modified images | Not supported by this project |
 
@@ -97,7 +98,10 @@ The default and first-run configuration is intended to provide:
 
 - WAN input policy `drop`;
 - stateful firewalling and NAT only where generated policy permits it;
-- management HTTPS on the selected LAN address, not on WAN;
+- management HTTPS on the selected LAN address, not on WAN, and accepted by the
+  firewall only from the IPv4 members of `trusted_networks`, with a per-source
+  limit on new connections. New connections from any other source are dropped
+  before they reach `routerd`;
 - password-protected SSH recovery enabled only after firstboot and permitted by
   generated policy only from the IPv4 members of `trusted_networks` on the LAN
   (and WireGuard) interface, never by a WAN accept rule. The accept is followed by
@@ -119,7 +123,7 @@ The default and first-run configuration is intended to provide:
 
 ## Golden ISO installation boundary
 
-The v0.5.0 Golden ISO is part of the security boundary.
+The v0.5.1 Golden ISO is part of the security boundary.
 
 - The user VM is a flasher target, not a package/build host.
 - The live flasher verifies the embedded Golden image before writing it.
@@ -148,12 +152,17 @@ The management plane uses:
 - `Secure`, `HttpOnly`, and `SameSite=Strict` cookies in production;
 - idle and absolute session expiration;
 - per-source and global login rate limiting;
+- a limit on password checks inside a session: after 5 wrong passwords in a
+  minute, password changes, TOTP changes and backup export or preview answer 429,
+  so a stolen session cannot be used to guess the password;
 - CSRF tokens for state-changing browser requests;
 - same-origin checks, and a JSON content-type check on request bodies: a request
   whose `Content-Type` is present and not `application/json` is refused, while an
   absent `Content-Type` is accepted, so the content type is not a CSRF defence;
   the CSRF token stays mandatory for every state-changing request;
-- optional TOTP two-factor authentication;
+- optional TOTP two-factor authentication. Each code works once, also across a
+  restart, and 20 wrong codes in an hour block further codes until the hour ends
+  or the password changes. Reaching that limit takes the correct password;
 - session revocation after password or TOTP changes;
 - restrictive security headers and host/destination validation;
 - source-network gating: the administrative Web UI/API accepts requests only from
@@ -166,7 +175,7 @@ The management plane uses:
   `trusted_networks` list, and applying a change that would remove the caller's
   own source network is rejected to prevent operator lockout. WireGuard clients are
   trusted only when the tunnel network is listed explicitly; WireGuard-only
-  management is refused unless it is, because nobody could sign in afterwards.
+  management is refused unless it is, because nobody could reach it afterwards.
 
 Authentication errors should not reveal whether a password, session, or TOTP
 component was specifically correct.
@@ -209,10 +218,36 @@ helper can replay its idempotent result. A later explicit retry after a recorded
 final helper storage failure uses a fresh ID so the failure is not permanently
 cached.
 
-`router-applyd` currently runs as root because it configures interfaces,
-firewall rules, sysctls, and system services. Its authority is reduced at the
-application boundary, but a complete capability, namespace, or seccomp profile
-is not yet a finished release feature.
+`router-applyd` runs as root because it configures interfaces, firewall rules,
+sysctls and system services. Its authority is reduced at the application
+boundary, and before it accepts a request it gives up the rights it does not
+need. The services it starts (dnsmasq, pppd, hostapd, inadyn and Squid) inherit
+the same limits:
+
+- **Files (Landlock).** Only the paths listed in `applyd/confine.rs` can be
+  changed: helper state, generated service configuration, service caches and
+  logs, `/run`, `/tmp`, network sysctls, OpenRC's control groups and a few device
+  nodes. Programs, init scripts, cron, SSH keys, doas rules, the firmware trust
+  anchor, update slots, the canonical database and raw disks cannot. Outside those
+  paths only programs, libraries, `/etc`, `/proc` and `/sys` can be read, so the
+  database, update slots, raw disks, `/root` and `/boot` stay unreadable.
+- **System calls (seccomp).** No kernel modules, mounts, namespaces, BPF,
+  io_uring, kexec or debugging of other processes, no set-ID files, and only
+  UNIX, IPv4, IPv6, netlink, packet and PPP sockets.
+- **Capabilities.** Eleven remain; `CAP_SYS_ADMIN`, `CAP_SYS_MODULE`,
+  `CAP_SYS_PTRACE`, `CAP_SYS_RAWIO` and `CAP_MKNOD` are not among them.
+
+If a limit cannot be applied, the helper refuses to start. The one exception is a
+kernel without Landlock 3 (Linux 6.2): the helper logs a warning and keeps the
+other two.
+
+This contains a compromised service; it does not make root harmless. A process
+inside still controls the network configuration, can signal other processes, can
+change OpenRC's runtime state in `/run/openrc`, can change the owner or mode of
+existing files, which Landlock does not cover, and can read all of `/etc`,
+including the password hashes in `/etc/shadow` and the SSH host keys. `routerd` is unprivileged but
+not confined this way, because it starts its three allowlisted commands through
+`doas`.
 
 ## Privileged persistence rules
 
@@ -400,8 +435,8 @@ The current project does not claim complete protection against:
 - undiscovered implementation defects.
 
 Disk encryption, Secure Boot enforcement, owner-qualified recovery media,
-production update rollback qualification, stronger `router-applyd` confinement,
-full installed-disk UEFI qualification and independent penetration testing remain
+production update rollback qualification, system-call and file confinement of
+`routerd`, full installed-disk UEFI qualification and independent penetration testing remain
 release work.
 
 ## Public repository release gates

@@ -8,7 +8,7 @@
   <a href="#status"><img alt="Status: Beta" src="https://img.shields.io/badge/status-beta-blue" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml/badge.svg" /></a>
-  <a href="docs/releases/v0.5.0.md"><img alt="Beta candidate: v0.5.0" src="https://img.shields.io/badge/beta_candidate-v0.5.0-6b7280" /></a>
+  <a href="docs/releases/v0.5.1.md"><img alt="Beta candidate: v0.5.1" src="https://img.shields.io/badge/beta_candidate-v0.5.1-6b7280" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
 </p>
 
@@ -43,35 +43,35 @@ recoverable and fail-closed.
 
 <a id="status"></a>
 
-> **Beta — v0.5.0.** The preferred AMD64/Proxmox installation path is the
+> **Beta — v0.5.1.** The preferred AMD64/Proxmox installation path is the
 > **Golden Appliance ISO**. Alpine Linux, the matching `linux-lts` kernel and
 > modules, MinimalRouter, Dashboard and runtime packages are built in CI before
 > the user VM boots. The ISO verifies and flashes that prebuilt image, reboots,
 > then runs a short first-boot router configuration. Since v0.4.0, all router
-> executables build from Rust; Golden installations use Alpine 3.24 / Linux 6.18.
-> The image build rejects kernels older than the CVE-2026-98432 fix. Appliances
-> on v0.4.2 or earlier need the full signed distribution installer for the
-> updated bootstrap tools; this does not upgrade their existing OS kernel. See
-> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v050).
+> executables build from Rust; Golden installations use Alpine 3.25 / Linux 7.3.
+> The image build rejects kernels older than the CVE-2026-98432 fix. Existing
+> appliances, v0.5.0 included, need the full signed distribution installer once
+> for the updated bootstrap tools; this does not upgrade their OS kernel. See
+> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v051).
 > This remains a controlled-pilot Beta with console recovery available. See
 > [`docs/CURRENT_VALIDATION.md`](docs/CURRENT_VALIDATION.md).
 
-This checkout prepares v0.5.0; publication remains gated by the exact-commit
+This checkout prepares v0.5.1; publication remains gated by the exact-commit
 checks in [the validation record](docs/CURRENT_VALIDATION.md).
 
-## v0.5.0 quick start — Proxmox
+## v0.5.1 quick start — Proxmox
 
-After publication, download these assets from the **v0.5.0 GitHub release**:
+After publication, download these assets from the **v0.5.1 GitHub release**:
 
 ```text
-minimalrouter-0.5.0-amd64.iso
-minimalrouter-0.5.0-amd64.iso.sha256
+minimalrouter-0.5.1-amd64.iso
+minimalrouter-0.5.1-amd64.iso.sha256
 ```
 
 Verify before attaching the ISO:
 
 ```sh
-sha256sum -c minimalrouter-0.5.0-amd64.iso.sha256
+sha256sum -c minimalrouter-0.5.1-amd64.iso.sha256
 ```
 
 Create a QEMU/KVM VM with the currently proven target profile:
@@ -106,7 +106,7 @@ Serial:    ttyS0 @ 115200
 Full instructions, including the Proxmox VM profile:
 [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
 
-> The installer ISO contains BIOS and UEFI boot metadata, but the v0.5.0
+> The installer ISO contains BIOS and UEFI boot metadata, but the v0.5.1
 > **installed Golden target** required by end-to-end release qualification is the
 > SeaBIOS/MBR path. Do not claim UEFI installed-disk qualification yet.
 
@@ -130,13 +130,13 @@ docs/INSTALLATION.md.
 1. Build the x86-64 distribution archive from source with `make dist-amd64`.
 2. Walk me through creating the Proxmox VM: SeaBIOS, 1+ vCPU, 1+ GiB RAM, one
    VirtIO disk of 8 GiB or more, two VirtIO NICs (WAN and an isolated LAN).
-3. I will install Alpine Linux 3.24 with the linux-lts kernel on it.
+3. I will install Alpine Linux 3.25 with the linux-lts kernel on it.
 4. Copy build/minimalrouter-linux-amd64.tar.gz to the VM, extract it, and run
    `sudo sh install.sh`.
 5. Verify the result using the checks in docs/INSTALLATION.md.
 ```
 
-Building needs Rust 1.99.1 (with zig and cargo-zigbuild for the static musl targets) and Node 22.13+ with pnpm; the VM needs Alpine 3.24 with
+Building needs Rust 1.99.1 (with zig and cargo-zigbuild for the static musl targets) and Node 22.13+ with pnpm; the VM needs Alpine 3.25 with
 a kernel that has the PPPoE module. `make dist-amd64` writes
 `build/minimalrouter-linux-amd64.tar.gz`, the same archive layout the release
 publishes, including its `install.sh`.
@@ -176,7 +176,7 @@ HA failover or a general plugin system.
 ## Manual/archive installation
 
 The signed AMD64 and ARM64 distribution archives remain available for advanced
-operators who deliberately install onto an existing Alpine 3.22 or 3.24 system. That is
+operators who deliberately install onto an existing Alpine 3.22, 3.24 or 3.25 system. That is
 no longer the preferred Proxmox first-install path.
 
 See [`docs/INSTALLATION.md`](docs/INSTALLATION.md).

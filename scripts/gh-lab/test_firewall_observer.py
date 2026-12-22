@@ -84,6 +84,23 @@ class FirewallObserverTests(unittest.TestCase):
         self.assert_change_fails(lambda items: items[8]["set"].update(elem=["192.168.1.123"]))
         self.assert_change_fails(lambda items: items[8]["set"].update(flags=[]))
 
+    def test_only_the_clients_of_a_rate_meter_are_ignored(self):
+        meter = {"set": {"family": "inet", "table": "minimalrouter", "name": "https_lan_rate", "type": "ipv4_addr",
+                         "size": 65535, "flags": ["timeout", "dynamic"]}}
+        client = {"elem": {"val": "192.168.1.50", "timeout": 10, "expires": 9,
+                           "limit": {"rate": 30, "burst": 60, "per": "second", "inv": True}}}
+        self.before["nftables"].insert(2, meter)
+        busy = copy.deepcopy(self.before)
+        busy["nftables"][2]["set"].update(elem=[client], count=1)
+        self.assertEqual(observer.render(self.before), observer.render(busy))
+        # The meter itself, an entry without rate state and a set that packets
+        # cannot fill are still policy.
+        self.assert_change_fails(lambda items: items.pop(2))
+        self.assert_change_fails(lambda items: items[2]["set"].update(size=1))
+        self.assert_change_fails(lambda items: items[2]["set"].update(elem=[client, "192.168.1.51"], count=2))
+        self.assert_change_fails(lambda items: items[2]["set"].update(elem=[client], flags=["timeout"]))
+        self.assert_change_fails(lambda items: items[9]["set"].update(elem=[client]))
+
     def test_revision_marker_is_not_ignored(self):
         self.assert_change_fails(lambda items: items[1]["counter"].update(name="mr_revision_8"))
 

@@ -130,6 +130,14 @@ grep -Fq "root=UUID=$ROOT_UUID rootfstype=ext4" "$MNT/boot/extlinux/extlinux.con
     echo "ERROR: golden ExtLinux config does not contain the root filesystem UUID" >&2
     exit 1
 }
+# Alpine's syslinux trigger would answer a later kernel update by replacing this
+# boot loader with its own, which cannot start this image. The configuration
+# above needs no change for a new kernel.
+$SUDO sed -i 's/^disable_trigger=.*/disable_trigger=1/' "$MNT/etc/update-extlinux.conf"
+$SUDO grep -qx 'disable_trigger=1' "$MNT/etc/update-extlinux.conf" || {
+    echo "ERROR: the syslinux trigger is still enabled in the golden image" >&2
+    exit 1
+}
 $SUDO extlinux --install "$MNT/boot/extlinux" >/tmp/minimalrouter-golden-extlinux.log 2>&1 || {
     cat /tmp/minimalrouter-golden-extlinux.log >&2 || true
     echo "ERROR: could not install extlinux into golden image" >&2

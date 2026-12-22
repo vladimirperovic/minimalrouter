@@ -31,6 +31,7 @@ for required in \
     "bin/router-setup-${BIN_ARCH}" \
     "web/dist/index.html" \
     "slot-exec" \
+    "check-services" \
     "compatibility.json" \
     "firstboot-ready" \
     "firstboot" \
@@ -56,7 +57,7 @@ done
 # appliance to another release is an OS upgrade done by the full Golden
 # installer, never a side effect of installing the router: pointing a 3.22
 # system at 3.24 repositories would mix two releases' packages.
-SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24"
+SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24 v3.25"
 ALPINE_RELEASE="$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null || true)"
 ALPINE_VERSION="v$ALPINE_RELEASE"
 IMAGE_BUILD="${MINIMALROUTER_IMAGE_BUILD:-0}"
@@ -108,7 +109,8 @@ restrict_appliance_ssh_to_root() {
         echo "WARNING: sshd rejects $config; SSH login policy left unchanged" >&2
         return 0
     fi
-    if printf '%s\n' "$effective" | grep -Eq '^(allowusers|allowgroups) '; then
+    # OpenSSH 10.6 prints `AllowUsers`; earlier releases print `allowusers`.
+    if printf '%s\n' "$effective" | grep -Eiq '^(allowusers|allowgroups) '; then
         echo "SSH login policy already set by AllowUsers/AllowGroups; left unchanged"
         return 0
     fi
@@ -127,18 +129,49 @@ restrict_appliance_ssh_to_root() {
     fi
 }
 
+# A router installed from the ISO boots through /boot/extlinux/extlinux.conf,
+# which names the kernel by a path that every linux-lts package keeps. On a
+# kernel update Alpine's syslinux trigger replaces that boot loader with its own,
+# which cannot start this image ("Failed to load ldlinux.c32"). Turn the trigger
+# off with Alpine's own setting.
+protect_appliance_boot_loader() {
+    config=/etc/update-extlinux.conf
+    candidate="$config.minimalrouter-new"
+    grep -qx 'DEFAULT minimalrouter' /boot/extlinux/extlinux.conf 2>/dev/null || return 0
+    if grep -q '^disable_trigger=1' "$config" 2>/dev/null; then return 0; fi
+    if { { [ ! -f "$config" ] || sed '/^disable_trigger=/d' "$config"; } && echo 'disable_trigger=1'; } > "$candidate" &&
+        chmod 0644 "$candidate" && sync && mv -f "$candidate" "$config"; then
+        echo "Kernel updates no longer replace this router's boot loader"
+    else
+        rm -f "$candidate"
+        echo "WARNING: could not change $config; do not install a kernel update before this is fixed" >&2
+    fi
+}
+
+# Only that trigger writes /boot/extlinux.conf. If this system was still started
+# by the image's own configuration (rootfstype=), the replacement is untested and
+# fails, and this installation would end by asking for a restart. Alpine's
+# extlinux cannot put the original back.
+refuse_replaced_boot_loader() {
+    [ -f /boot/extlinux.conf ] || return 0
+    grep -qx 'DEFAULT minimalrouter' /boot/extlinux/extlinux.conf 2>/dev/null || return 0
+    grep -q 'rootfstype=ext4' /proc/cmdline || return 0
+    echo "ERROR: a kernel update has replaced this router's boot loader. It works now but will not start again." >&2
+    echo "       Nothing was installed or changed. Do not restart it. Export an encrypted backup in the" >&2
+    echo "       dashboard, then install from the ISO and restore the backup (docs/TROUBLESHOOTING.md)." >&2
+    exit 1
+}
+refuse_replaced_boot_loader
+
+missing_packages() {
+    for pkg in $REQUIRED_PACKAGES; do
+        apk info -e "$pkg" >/dev/null 2>&1 || printf ' %s' "$pkg"
+    done
+}
+
 if [ "$OFFLINE_MODE" -eq 1 ]; then
     echo "[1/7] Checking dependencies (offline mode)..."
-    MISSING_PKGS=""
-    for pkg in $REQUIRED_PACKAGES; do
-        if apk info -e "$pkg" >/dev/null 2>&1; then
-            echo "  ✓ $pkg"
-        else
-            echo "  ✗ $pkg (MISSING)"
-            MISSING_PKGS="$MISSING_PKGS $pkg"
-        fi
-    done
-
+    MISSING_PKGS="$(missing_packages)"
     if [ -n "$MISSING_PKGS" ]; then
         echo "ERROR: The following required packages are missing for offline installation:" >&2
         echo "$MISSING_PKGS" >&2
@@ -147,6 +180,28 @@ if [ "$OFFLINE_MODE" -eq 1 ]; then
     echo "All required dependencies already installed."
     echo "Continuing offline installation..."
     require_dnsmasq_nftset
+    sh ./check-services
+else
+    # A provisioned appliance already has every package, and its own firewall
+    # keeps root off the Internet. So download only when something is missing or
+    # cannot start, and reach the repository before the install intent below: a
+    # failure after it would leave a working router in local recovery.
+    echo "[1/7] Checking dependencies..."
+    if [ -z "$(missing_packages)" ] && require_dnsmasq_nftset 2>/dev/null && sh ./check-services >/dev/null 2>&1; then
+        echo "All required dependencies already installed; nothing to download."
+        OFFLINE_MODE=1
+    else
+        if ! grep -q "/$ALPINE_VERSION/" /etc/apk/repositories 2>/dev/null; then
+            echo "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_VERSION/main" > /etc/apk/repositories
+            echo "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_VERSION/community" >> /etc/apk/repositories
+        fi
+        if ! timeout 120 apk update; then
+            echo "ERROR: packages are missing or cannot start, and the Alpine repository is unreachable." >&2
+            echo "       Nothing was installed or changed. The firewall of a running router blocks package" >&2
+            echo "       downloads; docs/INSTALLATION.md, \"Alpine packages on a running router\", shows how to allow them." >&2
+            exit 1
+        fi
+    fi
 fi
 
 "bin/router-update-${BIN_ARCH}" install-begin --dir "$SCRIPT_DIR"
@@ -173,22 +228,16 @@ fi
 # changes; a generic Alpine host keeps whatever SSH logins its owner set up.
 if [ -f /etc/minimalrouter/installed ] && [ -f /etc/minimalrouter/firstboot-complete ]; then
     restrict_appliance_ssh_to_root
+    protect_appliance_boot_loader
 fi
 sync
 
-# The all-in-one ISO supplies a caller-managed local Alpine repository. Never
-# replace it with CDN URLs in offline mode: setup-disk runs later in the same
-# live environment and must remain installable with zero WAN connectivity.
-if [ "$OFFLINE_MODE" -eq 0 ] && ! grep -q "/$ALPINE_VERSION/" /etc/apk/repositories 2>/dev/null; then
-    echo "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_VERSION/main" > /etc/apk/repositories
-    echo "https://dl-cdn.alpinelinux.org/alpine/$ALPINE_VERSION/community" >> /etc/apk/repositories
-fi
-
+# Packages change only from here on, and never in offline mode: an image build
+# supplies its own local repository and must not depend on the network.
 if [ "$OFFLINE_MODE" -eq 0 ]; then
-    echo "[1/7] Installing dependencies..."
-    apk update
     apk add --no-cache $REQUIRED_PACKAGES
     require_dnsmasq_nftset
+    sh ./check-services --repair
 fi
 
 # Log rotation is driven by BusyBox crond (enabled in step 7). Without its

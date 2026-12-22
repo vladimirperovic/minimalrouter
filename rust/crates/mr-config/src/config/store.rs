@@ -36,15 +36,19 @@ const HIGH_VOLUME_AUDIT_RETENTION: usize = 1000;
 
 /// Recorded for requests rejected before authentication or before any
 /// privileged work, so their rate is chosen by whoever sends the requests.
-pub const HIGH_VOLUME_AUDIT_EVENT_TYPES: [&str; 7] = [
+pub const HIGH_VOLUME_AUDIT_EVENT_TYPES: [&str; 8] = [
     "access.trusted_network_rejected",
     "auth.unauthorized",
     "auth.login_rate_limited",
+    "auth.reauthentication_rate_limited",
     "auth.cross_site_rejected",
     "auth.origin_rejected",
     "auth.csrf_rejected",
     "auth.read_only_rejected",
 ];
+
+/// Well over the number of codes that can be valid while one is remembered.
+const USED_TOTP_CODES_KEPT: i64 = 64;
 
 pub fn is_high_volume_audit_event(event_type: &str) -> bool {
     HIGH_VOLUME_AUDIT_EVENT_TYPES.contains(&event_type)
@@ -58,28 +62,31 @@ fn quoted_sql_list(values: &[&str]) -> String {
 
 // Snapshots are ordered by the revision they captured, which only grows, and
 // only then by wall-clock time: after NTP steps a wrong RTC back, created_at
-// alone would put stale snapshots ahead of the real newest ones.
+// alone would put stale snapshots ahead of the real newest ones. Older releases
+// stored local offsets, so equal revisions compare instants, not text.
+const SNAPSHOT_ORDER: &str = "revision DESC, julianday(created_at) DESC, id DESC";
 pub(crate) static PRUNE_AUTOMATIC_SNAPSHOTS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "\n\t\tDELETE FROM snapshots\n\t\tWHERE kind <> '{0}' AND id NOT IN (\n\t\t\tSELECT id FROM snapshots WHERE kind <> '{0}' ORDER BY revision DESC, created_at DESC, id DESC LIMIT {1}\n\t\t)",
+        "\n\t\tDELETE FROM snapshots\n\t\tWHERE kind <> '{0}' AND id NOT IN (\n\t\t\tSELECT id FROM snapshots WHERE kind <> '{0}' ORDER BY {SNAPSHOT_ORDER} LIMIT {1}\n\t\t)",
         SNAPSHOT_KIND_MANUAL, SNAPSHOT_RETENTION_PER_KIND
     )
 });
 pub(crate) static PRUNE_MANUAL_SNAPSHOTS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "\n\t\tDELETE FROM snapshots\n\t\tWHERE kind = '{0}' AND id NOT IN (\n\t\t\tSELECT id FROM snapshots WHERE kind = '{0}' ORDER BY revision DESC, created_at DESC, id DESC LIMIT {1}\n\t\t)",
+        "\n\t\tDELETE FROM snapshots\n\t\tWHERE kind = '{0}' AND id NOT IN (\n\t\t\tSELECT id FROM snapshots WHERE kind = '{0}' ORDER BY {SNAPSHOT_ORDER} LIMIT {1}\n\t\t)",
         SNAPSHOT_KIND_MANUAL, SNAPSHOT_RETENTION_PER_KIND
     )
 });
-// Select only the excess IDs. In steady state there is at most one, and
-// the (timestamp, id) index can skip the retained prefix without sorting it.
-pub(crate) static PRUNE_AUDIT_SQL: LazyLock<String> = LazyLock::new(|| {
-    format!("DELETE FROM audit_events WHERE id IN (SELECT id FROM audit_events ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET {AUDIT_RETENTION})")
-});
+// The log is ordered by insertion (rowid), never by the wall clock: after a
+// wrong clock is corrected backwards, new events carry older timestamps and
+// would otherwise be hidden behind, or pruned before, the stale ones.
+// Select only the excess rows. In steady state there is at most one.
+pub(crate) static PRUNE_AUDIT_SQL: LazyLock<String> =
+    LazyLock::new(|| format!("DELETE FROM audit_events WHERE rowid IN (SELECT rowid FROM audit_events ORDER BY rowid DESC LIMIT -1 OFFSET {AUDIT_RETENTION})"));
 pub(crate) static PRUNE_HIGH_VOLUME_AUDIT_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
-        "DELETE FROM audit_events WHERE id IN (
-            SELECT id FROM audit_events WHERE event_type IN ({}) ORDER BY timestamp DESC, id DESC LIMIT -1 OFFSET {HIGH_VOLUME_AUDIT_RETENTION}
+        "DELETE FROM audit_events WHERE rowid IN (
+            SELECT rowid FROM audit_events WHERE event_type IN ({}) ORDER BY rowid DESC LIMIT -1 OFFSET {HIGH_VOLUME_AUDIT_RETENTION}
         )",
         quoted_sql_list(&HIGH_VOLUME_AUDIT_EVENT_TYPES)
     )
@@ -261,7 +268,7 @@ impl SQLiteStore {
     pub fn list_snapshots(&self) -> Result<Vec<Snapshot>> {
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT id, revision, created_at, checksum, kind, label FROM snapshots ORDER BY revision DESC, created_at DESC, id DESC")
+            .prepare(&format!("SELECT id, revision, created_at, checksum, kind, label FROM snapshots ORDER BY {SNAPSHOT_ORDER}"))
             .map_err(|e| wrapf("failed to query snapshots", e))?;
         let rows = stmt
             .query_map([], |r| {
@@ -364,7 +371,7 @@ impl SQLiteStore {
         let limit = if limit <= 0 { 100 } else { limit.min(500) };
         let conn = self.lock();
         let mut stmt = conn
-            .prepare("SELECT id, event_type, actor, timestamp, details_json\n\t\t FROM audit_events ORDER BY timestamp DESC, id DESC LIMIT ?")
+            .prepare("SELECT id, event_type, actor, timestamp, details_json\n\t\t FROM audit_events ORDER BY rowid DESC LIMIT ?")
             .map_err(|e| wrapf("list audit events", e))?;
         let rows = stmt
             .query_map(params![limit], |r| {
@@ -447,6 +454,20 @@ impl SQLiteStore {
             }
             Ok(())
         })
+    }
+
+    /// Records a verified TOTP code as used; false means it was used before.
+    /// The newest codes are kept by count, not by time: at most three codes are
+    /// valid at once, and a clock step must neither reopen one nor lock out the
+    /// administrator.
+    pub fn consume_totp_code(&self, code_digest: &[u8; 32]) -> Result<bool> {
+        let mut conn = self.lock();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate).map_err(sql_err)?;
+        let fresh = tx.execute("INSERT OR IGNORE INTO used_totp_codes (code_digest) VALUES (?)", params![hex::encode(code_digest)]).map_err(sql_err)? == 1;
+        tx.execute("DELETE FROM used_totp_codes WHERE id NOT IN (SELECT id FROM used_totp_codes ORDER BY id DESC LIMIT ?)", params![USED_TOTP_CODES_KEPT])
+            .map_err(sql_err)?;
+        tx.commit().map_err(sql_err)?;
+        Ok(fresh)
     }
 
     fn update_authentication(&self, update: impl FnOnce(&Transaction<'_>, u64, &str) -> rusqlite::Result<()>) -> Result<()> {
@@ -664,13 +685,15 @@ fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
 		timestamp DATETIME NOT NULL,
 		details_json TEXT NOT NULL
 	);
+	CREATE TABLE IF NOT EXISTS used_totp_codes (id INTEGER PRIMARY KEY AUTOINCREMENT, code_digest TEXT NOT NULL UNIQUE);
 	CREATE TABLE IF NOT EXISTS recovery_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 	CREATE TABLE IF NOT EXISTS backup_export_status (id INTEGER PRIMARY KEY CHECK(id=1), exported_at DATETIME NOT NULL);
 
-	-- Every audit append prunes by recency; without these indexes each write
-	-- sorted the whole retained log.
+	-- The time index serves the date filters. The type index carries the rowid,
+	-- so pruning the rejection pool on every append reads only that pool.
 	CREATE INDEX IF NOT EXISTS idx_audit_events_time ON audit_events(timestamp, id);
-	CREATE INDEX IF NOT EXISTS idx_audit_events_type_time ON audit_events(event_type, timestamp, id);
+	CREATE INDEX IF NOT EXISTS idx_audit_events_type ON audit_events(event_type);
+	DROP INDEX IF EXISTS idx_audit_events_type_time;
 	",
     )?;
 
@@ -698,7 +721,7 @@ fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
 		SELECT 1, timestamp FROM audit_events WHERE event_type='api.mutation'
 		AND json_extract(details_json,'$.path')='/api/v1/backup/export'
 		AND json_extract(details_json,'$.status') LIKE '2%'
-		ORDER BY timestamp DESC, id DESC LIMIT 1",
+		ORDER BY rowid DESC LIMIT 1",
     )
 }
 
@@ -914,5 +937,35 @@ mod retention_tests {
         assert_eq!((all, rejected), (AUDIT_RETENTION, HIGH_VOLUME_AUDIT_RETENTION));
         assert_eq!(oldest, format!("a-{:05}", HIGH_VOLUME_AUDIT_RETENTION + 2));
         assert_eq!(oldest_rejected, "b-00002");
+    }
+
+    #[test]
+    fn audit_pages_follow_insertion_order_after_a_clock_correction() {
+        let conn = Connection::open_in_memory().unwrap();
+        run_migrations(&conn).unwrap();
+        // Two events were logged while the clock was years ahead, two after it was corrected.
+        for (id, year) in [("audit-3", 2031), ("audit-4", 2031), ("audit-2", 2026), ("audit-1", 2026)] {
+            conn.execute(
+                "INSERT INTO audit_events(id,event_type,actor,timestamp,details_json) VALUES (?1,'api.mutation','test',?2 || '-02-02 10:00:00 +0000 UTC','{}')",
+                params![id, year.to_string()],
+            )
+            .unwrap();
+        }
+        let store = SQLiteStore { conn: Mutex::new(conn) };
+        let expected = ["audit-1", "audit-2", "audit-4", "audit-3"];
+        let listed: Vec<String> = store.list_audit_events(10).unwrap().into_iter().map(|e| e.id).collect();
+        assert_eq!(listed, expected);
+
+        let mut query = crate::config::AuditQuery { limit: 1, ..Default::default() };
+        let mut paged = Vec::new();
+        loop {
+            let page = store.query_audit_events(&query).unwrap();
+            paged.extend(page.events.into_iter().map(|e| e.id));
+            if !page.has_more {
+                break;
+            }
+            query.cursor = page.next_cursor;
+        }
+        assert_eq!(paged, expected);
     }
 }

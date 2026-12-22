@@ -31,9 +31,11 @@ c["qos"].update({"enabled":True,"algorithm":"cake","download_limit_mbps":80,"upl
 print(json.dumps(c))')"
 require "CAKE configuration saved" api PUT /api/v1/config "$enabled"
 require "CAKE change confirmed" confirm_pending
-require "QoS plan contains exact limits" retry 45 mr "grep -q 'ppp0 root cake bandwidth 16000kbit' /etc/minimalrouter/qos.plan && grep -q 'ifb0 root cake bandwidth 80000kbit' /etc/minimalrouter/qos.plan"
+require "QoS plan contains exact limits" retry 45 mr "grep -q 'ppp0 root cake bandwidth 16000kbit' /var/lib/minimalrouter-applyd/qos.plan && grep -q 'ifb0 root cake bandwidth 80000kbit' /var/lib/minimalrouter-applyd/qos.plan"
 check "CAKE attached to PPPoE egress" mr "tc qdisc show dev ppp0 | grep -q cake"
 check "CAKE attached to IFB download path" mr "tc qdisc show dev ifb0 | grep -q cake"
+require "PPPoE session dropped" mr 'kill -HUP "$(pidof pppd)"'
+check "CAKE returns after a PPPoE reconnect" retry 60 mr "tc qdisc show dev ppp0 | grep -q cake"
 
 phase "4.5-cleanup"
 restore_qos

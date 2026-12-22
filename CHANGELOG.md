@@ -1,7 +1,52 @@
 # Changelog
 
-## Unreleased
+## [0.5.1] — candidate
 
+- Record a dashboard update as complete only after the new version is running
+  and ready to serve. An update that failed later in startup and was rolled back
+  could stay recorded as complete. Record a failure when the updater stops
+  before the restart, which used to leave the update open and block the next one.
+- Delete lookups still waiting at the privileged helper with **Delete history**.
+  They could reappear within a minute. A partly failed deletion is reported.
+- Keep DNS history when the DNS Activity setting cannot be read after a start.
+  A failed first read was treated as "recording off" and deleted the history.
+- Every existing appliance needs the full signed installer once: the update,
+  recovery and setup tools changed. The bootstrap baseline is the published v0.5.0.
+- Confine `router-applyd` and the services it starts (dnsmasq, pppd, hostapd,
+  inadyn, Squid) before it accepts a request: Landlock limits which files can be
+  changed or read, seccomp refuses kernel modules, mounts, namespaces, BPF, debugging and
+  set-ID files, and 11 capabilities remain. A limit that cannot be applied stops
+  the helper; only a kernel without Landlock 3 is accepted with a warning.
+- Accept the dashboard port only from `trusted_networks`, with the limit on new
+  connections per source address. Any device on the LAN or in the WireGuard tunnel
+  could open connections before.
+- Limit wrong passwords to 5 a minute in a session and wrong TOTP codes to 20 an
+  hour, and answer 429 with `Retry-After`. Remember used TOTP codes across restarts.
+- Build new installations from Alpine 3.25.1 with `linux-lts` 7.3. The kernel floor
+  for CVE-2026-98432 is 7.3.9 and the OpenSSH floor is 10.6p2. Existing appliances
+  keep their Alpine release and kernel; the installer accepts 3.22, 3.24 and 3.25.
+- Install `inadyn` from the Alpine 3.24 repository when the release's own build
+  cannot start. The one in Alpine 3.25 crashes at once, so Dynamic DNS would not
+  work. The image build and the installer now fail if any program the router
+  depends on cannot start.
+- Keep a router bootable after a kernel update. On every router installed from an
+  earlier ISO, `apk upgrade` replaced the boot loader with one that cannot start
+  it. New images and the full installer turn that off. The installer refuses a
+  router where it has already happened, because it must not be restarted.
+- Install over a running router without Internet access. The router's firewall
+  blocks package downloads, so the full installer stopped halfway and left local
+  recovery for the next start. It now downloads only missing packages and checks the
+  repository before it changes anything.
+- Recognize an existing `AllowUsers` or `AllowGroups` policy with OpenSSH 10.6,
+  which prints these names with capitals. The installer would have added
+  `AllowUsers root` to an operator's own policy, which can lock that operator out.
+- Stage a version again after a power loss between storing its slot and saving the
+  pending state. Choose the last good snapshot by revision, and order audit events
+  by insertion, so that a clock correction cannot reorder them.
+- Restore QoS after a PPPoE reconnect. The hook was installed where Alpine never
+  runs it, so shaping stayed off until the next configuration change.
+- Raise the dnsmasq cache from 1,000 to 10,000 names.
+- Use documentation address ranges in the Dynamic DNS and gateway tests.
 - Find dashboard pages, appearance, account settings, updates or devices from the navigation
   menu with **Find settings**, **Ctrl+K** or **Command+K**.
 - Align controls and device actions across both dashboard designs. Keep
@@ -21,7 +66,7 @@
   the device list by conflicts, recent traffic or newly observed IPs. Sort
   addresses by monthly usage and search locally without another API request.
 
-## [0.5.0] — candidate
+## [v0.5.0] — 2026-12-13
 
 - Add a persistent confirmation banner for pending network changes, including
   explicit rollback. Dashboard controls honor read-only sessions. QoS and Squid

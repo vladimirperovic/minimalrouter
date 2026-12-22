@@ -171,16 +171,20 @@ fn explain_verdict(cfg: &SystemConfig, flow: &FirewallFlow, result: &mut Firewal
             && (flow.port == 22 || flow.port == cfg.system.https_port)
             && (src == "wireguard" || cfg.system.management_access != "wireguard_only")
         {
-            // sshd cannot apply trusted networks itself, so the packet policy does.
+            // The packet policy admits only trusted networks to both ports.
             // This runs before the custom-allow lookup below on purpose: the
-            // generated input chain drops new tcp/22 from other sources before
-            // any custom input allow (tcp/22 or any protocol) is evaluated.
+            // generated input chain drops new connections from other sources
+            // before any custom input allow is evaluated.
             let trusted = || {
                 let source = net::parse_ip(&flow.source_ip);
                 super::nftables::trusted_ipv4_sources(cfg).iter().filter_map(|n| net::parse_cidr(n)).any(|(_, n)| n.contains_opt(source.as_ref()))
             };
-            if flow.port == 22 && !trusted() {
-                return ("deny", "SSH is accepted only from trusted management networks.");
+            if !trusted() {
+                return if flow.port == 22 {
+                    ("deny", "SSH is accepted only from trusted management networks.")
+                } else {
+                    ("deny", "The dashboard is accepted only from trusted management networks.")
+                };
             }
             return ("allow", "Management port is allowed by packet policy; trusted networks and authentication still apply.");
         }

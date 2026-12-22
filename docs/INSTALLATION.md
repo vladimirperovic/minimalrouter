@@ -4,7 +4,7 @@ The preferred AMD64/x86-64 path is the Golden Appliance ISO described first. Adv
 
 This is the preferred AMD64/x86-64 first-install path for Proxmox/KVM.
 
-The v0.5.0 ISO is **not a traditional Alpine installer**. It contains a complete,
+The v0.5.1 ISO is **not a traditional Alpine installer**. It contains a complete,
 CI-built bootable MinimalRouter disk image plus a tiny live flasher. The user VM
 does not install packages, build an initramfs, partition a target filesystem or
 rerun the MinimalRouter installer.
@@ -12,28 +12,34 @@ rerun the MinimalRouter installer.
 For the architecture and rebuild rules, read
 [`GOLDEN-IMAGE.md`](GOLDEN-IMAGE.md).
 
-## Upgrading to v0.5.0
+## Upgrading to v0.5.1
 
-The shared validation, storage and firmware-read fixes change code used by the
-installed updater and recovery/setup tools. Every v0.4.2-or-earlier installation
-requires the **full signed distribution installer once**; its
-bootstrap tools cannot be replaced by the dashboard A/B updater. Keep signature,
-architecture, version-floor and runtime-layout checks enabled.
+**From v0.5.0 or earlier:** run the **full signed distribution installer once**.
+v0.5.1 changes code used by the installed updater and recovery/setup tools, and
+the dashboard A/B updater refuses a release that replaces those. Keep signature,
+architecture, version-floor and runtime-layout checks enabled. Later releases
+install from the dashboard again unless their notes say otherwise. On a router that
+already runs, the installer needs no Internet access: every package it checks for
+is part of the appliance.
 
 There are two separate changes: the application and the operating-system kernel.
 
-- **New Golden installation:** the v0.5.0 AMD64 ISO supplies Alpine 3.24 and
-  Linux 6.18 with the CVE-2026-98432 fix. Install on a blank replacement disk/VM,
+- **New Golden installation:** the v0.5.1 AMD64 ISO supplies Alpine 3.25 and
+  Linux 7.3 with the CVE-2026-98432 fix. Install on a blank replacement disk/VM,
   complete firstboot, then restore an encrypted configuration backup and verify
   networking before switching the production links. The flasher deliberately
   refuses an existing MinimalRouter disk.
 - **Existing Alpine installation:** the signed distribution installer updates
   MinimalRouter and its OS integration. It preserves the Alpine branch and
   does not install a new kernel. Obtain the kernel security update from that
-  branch's official Alpine repository and reboot into it with local recovery
+  branch's official Alpine repository, as described in
+  [Alpine packages on a running router](#alpine-packages-on-a-running-router)
+  and **only after this installer**, and reboot into it with local recovery
   available. In the existing Alpine 3.22 / Linux 6.12 line, the fix starts at
-  6.12.113; in Linux 6.18 it starts at 6.18.56. An installed package alone is
-  insufficient if the machine still runs its old kernel.
+  6.12.113; in Linux 6.18 it starts at 6.18.56 and in Linux 7.3 at 7.3.9. An installed package alone is
+  insufficient if the machine still runs its old kernel. If you also move the
+  machine to Alpine 3.25, check
+  [Dynamic DNS](TROUBLESHOOTING.md#dynamic-dns-stopped-after-moving-to-alpine-325).
 
 Verify the running kernel and installed package independently:
 
@@ -52,21 +58,22 @@ future kernel vulnerabilities cannot affect the release.
 
 References: [Linux CVE record](https://www.cve.org/CVERecord?id=CVE-2026-98432),
 [Alpine 3.22 kernel](https://pkgs.alpinelinux.org/package/v3.22/main/x86_64/linux-lts),
-[Alpine 3.24 kernel](https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/linux-lts).
+[Alpine 3.24 kernel](https://pkgs.alpinelinux.org/package/v3.24/main/x86_64/linux-lts),
+[Alpine 3.25 kernel](https://pkgs.alpinelinux.org/package/v3.25/main/x86_64/linux-lts).
 
 ## Release assets
 
-After publication, download from the v0.5.0 GitHub release:
+After publication, download from the v0.5.1 GitHub release:
 
 ```text
-minimalrouter-0.5.0-amd64.iso
-minimalrouter-0.5.0-amd64.iso.sha256
+minimalrouter-0.5.1-amd64.iso
+minimalrouter-0.5.1-amd64.iso.sha256
 ```
 
 Verify before use:
 
 ```sh
-sha256sum -c minimalrouter-0.5.0-amd64.iso.sha256
+sha256sum -c minimalrouter-0.5.1-amd64.iso.sha256
 ```
 
 The release also publishes `SHA256SUMS`, signed AMD64/ARM64 manifests, SPDX SBOMs
@@ -76,7 +83,7 @@ and GitHub attestations for the tested artifacts.
 
 Use a QEMU/KVM VM, not LXC:
 
-- **Firmware:** SeaBIOS for the required v0.5.0 installed-disk CI qualification
+- **Firmware:** SeaBIOS for the required v0.5.1 installed-disk CI qualification
 - **CPU:** 1 vCPU or more
 - **RAM:** 1 GiB or more
 - **Disk:** one virtual disk, 8 GiB or larger; VirtIO Block is the exact CI target
@@ -90,14 +97,14 @@ The installed appliance loads network drivers for whatever hardware it finds at
 boot (`mdev` + `hwdrivers`), so other NIC models are detected too. CI exercises
 an emulated Intel e1000 LAN port alongside the VirtIO WAN port; physical NICs
 are still outside the automated evidence. The Golden image already contains
-Alpine 3.24, `linux-lts` 6.18, PPPoE support, MinimalRouter and its runtime
+Alpine 3.25, `linux-lts` 7.3, PPPoE support, MinimalRouter and its runtime
 dependencies; the QEMU Guest Agent is not required.
 
 Do not put the candidate LAN on the same broadcast domain as another active DHCP
 server.
 
 The ISO media itself contains BIOS and UEFI boot metadata. However, the Golden
-disk image installed by v0.5.0 requires end-to-end qualification as an MBR +
+disk image installed by v0.5.1 requires end-to-end qualification as an MBR +
 ExtLinux + SeaBIOS appliance. Do not treat installer-media UEFI bootability as
 proof of an installed UEFI target.
 
@@ -352,7 +359,7 @@ Golden disk** currently uses an MBR partition table and ExtLinux and is qualifie
 end-to-end on SeaBIOS. UEFI installed-disk support must be tested separately
 before it is documented as supported.
 
-Minimal Router v0.5.0 remains a controlled Beta pilot, not an unattended
+Minimal Router v0.5.1 remains a controlled Beta pilot, not an unattended
 pfSense/OpenWrt replacement.
 
 ## Alternative: signed distribution archive on an existing Alpine system
@@ -364,7 +371,7 @@ it is no longer the recommended first-time Proxmox path.
 
 Requirements:
 
-- Alpine Linux 3.24 (3.22 for appliances installed earlier);
+- Alpine Linux 3.25 (3.22 or 3.24 for appliances installed earlier);
 - a kernel containing the required PPPoE module (`linux-lts` is the validated x86-64 path);
 - one WAN and one LAN interface;
 - local console access;
@@ -393,7 +400,30 @@ sudo sh install.sh --offline
 ```
 
 Offline archive mode never installs missing packages. It checks them locally and
-fails if dependencies are absent.
+fails if dependencies are absent. Without `--offline` the installer uses the
+Alpine repository only when a package is missing or cannot start. If it cannot
+reach the repository, it stops before it changes the installed version.
+
+### Alpine packages on a running router
+
+The router's firewall blocks its own outgoing connections, except those its
+services need. `apk` therefore waits for a connection that never opens. Allow
+HTTPS for `root` until the next restart, then update and restart:
+
+```sh
+nft insert rule inet minimalrouter output meta skuid root tcp dport 443 accept
+apk update
+apk upgrade
+reboot
+```
+
+The rule is not saved. A restart, or the next change applied from the dashboard,
+removes it. Keep console access and a backup available, because this can replace
+the kernel.
+
+> **Install v0.5.1 first.** On a router installed from the ISO of v0.5.0 or
+> earlier, a kernel update replaces the boot loader and the router does not
+> start again. The v0.5.1 installer prevents that. Update Alpine only after it.
 
 ### Interface ownership
 

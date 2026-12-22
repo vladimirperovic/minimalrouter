@@ -37,7 +37,7 @@ pub fn generate_dnsmasq(cfg: &SystemConfig) -> Result<String> {
     }
     let _ = writeln!(buf, "listen-address={}", listen.join(","));
     // bind-dynamic tolerates wg0 appearing after dnsmasq starts.
-    buf.push_str("bind-dynamic\nno-resolv\nstrict-order\ncache-size=1000\nbogus-priv\ndomain-needed\n");
+    buf.push_str("bind-dynamic\nno-resolv\nstrict-order\ncache-size=10000\nbogus-priv\ndomain-needed\n");
     buf.push_str("# DNS rebind attack protection\nstop-dns-rebind\nrebind-domain-ok=/use-application-dns.net/\n\n");
 
     if !cfg.dhcp.dns_servers.is_empty() {
@@ -92,6 +92,10 @@ fn quote_pppd(value: &str) -> String {
     value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// Asks the helper to shape the new ppp0 after every reconnect. Alpine's own
+/// /etc/ppp/ip-up is empty and does not run the scripts in this directory.
+const PPP_UP_HOOK: &str = "/etc/ppp/ip-up.d/minimalrouter-qos";
+
 /// Rendered peer config and secret material.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct PPPoEConfigBundle {
@@ -112,6 +116,7 @@ pub fn generate_pppoe(cfg: &SystemConfig) -> Result<PPPoEConfigBundle> {
     let _ = writeln!(peer, "name \"{}\"", quote_pppd(&cfg.wan.username));
     peer.push_str("noipdefault\nnoauth\nnoipv6\ndefaultroute\nreplacedefaultroute\n");
     peer.push_str("persist\nmaxfail 0\nholdoff 5\n");
+    let _ = writeln!(peer, "ip-up-script {}", PPP_UP_HOOK);
     // LCP echo detects a dead peer instead of leaving a zombie session up.
     peer.push_str("lcp-echo-interval 5\nlcp-echo-failure 4\n");
     if cfg.wan.mtu > 0 {

@@ -11,18 +11,18 @@ reject() {
         exit 1
     fi
 }
-for release in 6.18.56-0-lts 6.18.59-0-lts 6.18.100-12-lts; do
+for release in 7.3.9-0-lts 7.3.10-0-lts 7.3.100-12-lts; do
     [ "$(sh "$CHECK" --release "$release")" = "$release" ]
 done
-for release in '' 6.18.0-0-lts 6.18.55-99-lts 6.12.114-0-lts 6.19.0-0-lts \
-    6.18.56 6.18.56-r0 6.18.56-0-virt 6.18.56-rc1-0-lts 6.18.056-0-lts \
-    6.18.56-0-lts-extra '6.18.56-0-lts anything'; do
+for release in '' 7.3.0-0-lts 7.3.8-99-lts 6.18.70-0-lts 7.2.99-0-lts 7.4.0-0-lts 17.3.10-0-lts \
+    7.3.10 7.3.10-r0 7.3.10-0-virt 7.3.10-rc1-0-lts 7.3.010-0-lts \
+    7.3.10-0-lts-extra '7.3.10-0-lts anything'; do
     reject --release "$release"
 done
 # A second line must not let a valid line hide malformed input.
-reject --release "$(printf '6.18.56-0-lts\n6.18.55-0-lts')"
+reject --release "$(printf '7.3.9-0-lts\n7.3.8-0-lts')"
 reject --image "$WORK/missing"
-printf '6.18.59-0-lts\n' > "$WORK/not-a-kernel"
+printf '7.3.10-0-lts\n' > "$WORK/not-a-kernel"
 reject --image "$WORK/not-a-kernel"
 
 # Minimal real x86 boot headers exercise the system file parser without
@@ -36,12 +36,12 @@ fixture() {
     printf '\001' | dd of="$WORK/vmlinuz" bs=1 seek=529 conv=notrunc 2>/dev/null
     printf '%s (fixture) #1-Alpine SMP\000' "$1" | dd of="$WORK/vmlinuz" bs=1 seek=1024 conv=notrunc 2>/dev/null
 }
-fixture 6.18.59-0-lts
-[ "$(sh "$CHECK" --image "$WORK/vmlinuz")" = 6.18.59-0-lts ]
-fixture 6.18.55-0-lts
+fixture 7.3.10-0-lts
+[ "$(sh "$CHECK" --image "$WORK/vmlinuz")" = 7.3.10-0-lts ]
+fixture 7.3.8-0-lts
 # A safe-looking string elsewhere must not override the unsafe boot header.
-printf '6.18.59-0-lts\000' | dd of="$WORK/vmlinuz" bs=1 seek=2048 conv=notrunc 2>/dev/null
+printf '7.3.10-0-lts\000' | dd of="$WORK/vmlinuz" bs=1 seek=2048 conv=notrunc 2>/dev/null
 reject --image "$WORK/vmlinuz"
-fixture 6.18.56-rc1-0-lts
+fixture 7.3.10-rc1-0-lts
 reject --image "$WORK/vmlinuz"
 echo 'PASS kernel security floor, unknown/malformed releases and actual x86 boot headers'

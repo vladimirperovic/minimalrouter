@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Minimal Router OS is **Beta (v0.5.0)** networking software for controlled pilots.
+Minimal Router OS is **Beta (v0.5.1)** networking software for controlled pilots.
 Troubleshooting must not leave the active network exposed or unavailable. Restore
 the known-good router first when a test causes an outage, then investigate on an
 isolated network.
@@ -46,7 +46,9 @@ Check, in order:
 - `routerd` is running;
 - the browser is using HTTPS;
 - the Host header or destination address matches the configured management path;
-- another service is not already using the management port.
+- another service is not already using the management port;
+- the client address is inside one of the **Trusted networks**. The firewall drops
+  dashboard connections from any other source without an answer.
 
 ```sh
 rc-service routerd status
@@ -64,7 +66,10 @@ rc-service router-applyd status
 rc-service router-applyd restart
 ```
 
-If it stops again, inspect the local service log and file ownership. Do not run
+If it stops again, inspect the local service log and file ownership. The helper and
+the services it starts can change only the files they need, so a local change that
+moves a service configuration, cache or log elsewhere ends in "Permission denied".
+`/etc/resolv.conf` is rewritten whenever the helper starts. Do not run
 `routerd` as root to bypass the helper boundary. That removes a core security
 control and is not a supported diagnostic step.
 
@@ -149,6 +154,34 @@ Check:
 
 Never attach a client profile or QR code to a public issue. Generate a new peer if
 a private key or preshared key may have been exposed.
+
+## "Failed to load ldlinux.c32" after an Alpine update
+
+A kernel update on a router installed from the ISO of v0.5.0 or earlier replaces
+its boot loader with one that cannot start it. The router keeps working until it
+restarts. The v0.5.1 installer turns this off, so run it before any kernel update.
+
+If the update is already installed and the router still runs, do not restart it.
+Export an encrypted backup in the dashboard first. Then, as also after a failed
+start, install from the v0.5.1 ISO on a blank disk and restore the backup.
+
+## Dynamic DNS stopped after moving to Alpine 3.25
+
+The `inadyn` package in Alpine 3.25 crashes as soon as it starts, and saving
+Dynamic DNS settings ends with `Cloudflare DDNS: inadyn failed`. Images and
+installers from v0.5.1 use the package from Alpine 3.24. After an operating
+system upgrade of your own, check it and switch once. First
+[allow package downloads](INSTALLATION.md#alpine-packages-on-a-running-router):
+
+```sh
+inadyn --version                     # "Illegal instruction" means it is affected
+echo '@alpine-3.24 https://dl-cdn.alpinelinux.org/alpine/v3.24/community' >> /etc/apk/repositories
+apk update
+apk add inadyn@alpine-3.24 inadyn-openrc@alpine-3.24
+```
+
+Only the packages that name the tag come from that repository. Then save the
+Dynamic DNS settings again or restart the router.
 
 ## High disk use
 

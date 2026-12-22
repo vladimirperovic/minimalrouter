@@ -303,7 +303,7 @@ fn samples() -> Vec<Sample> {
 /// `trusted_networks` says. The generator now writes an unconditional tcp/22
 /// drop for the interface ahead of custom rules. Kept out of the main matrix
 /// so each result stays attributable; asserted by
-/// `inv9_custom_input_rules_cannot_bypass_the_ssh_trust_boundary`.
+/// `inv9_custom_input_rules_cannot_bypass_the_management_trust_boundary`.
 fn bypass_samples() -> Vec<Sample> {
     let narrow = |c: &mut SystemConfig| c.trusted_networks = list(vec!["192.168.1.10/32".into()]);
     let mut out = Vec::new();
@@ -314,6 +314,7 @@ fn bypass_samples() -> Vec<Sample> {
         out.push(Sample { name, cfg });
     };
     add("custom_input_allow_tcp22", vec![fw("r-ssh", "Open SSH", "allow", "input", "tcp", 22)]);
+    add("custom_input_allow_tcp8443", vec![fw("r-web", "Open dashboard", "allow", "input", "tcp", 8443)]);
     add("custom_input_allow_any_protocol", vec![fw("r-any", "Open everything", "allow", "input", "any", 0)]);
     out
 }
@@ -822,10 +823,10 @@ fn inv8_qualified_services(s: &Sample, chains: &[Chain]) -> Out {
     o
 }
 
-/// A rule that can let tcp/22 into the router: it accepts, is not the
+/// A rule that can let tcp/`port` into the router: it accepts, is not the
 /// established/related rule, is bound to a non-loopback interface, and either
-/// covers port 22 or restricts neither port nor protocol.
-fn can_accept_ssh(rule: &str) -> bool {
+/// covers the port or restricts neither port nor protocol.
+fn can_accept_tcp(rule: &str, port: i64) -> bool {
     if !is_accept(rule) || is_est_only(rule) {
         return false;
     }
@@ -835,23 +836,23 @@ fn can_accept_ssh(rule: &str) -> bool {
     }
     let dports = ports(&DPORT, rule);
     if !dports.is_empty() {
-        return covers(&dports, 22);
+        return covers(&dports, port);
     }
     !rule.contains("ip protocol") && !rule.contains("udp ") && !rule.contains("tcp ")
 }
 
-/// The interface of an unconditional tcp/22 drop: a `drop` bound to exactly one
-/// interface that matches tcp/22 and nothing narrower (no source, state,
+/// The interface of an unconditional tcp/`port` drop: a `drop` bound to exactly
+/// one interface that matches the port and nothing narrower (no source, state,
 /// meter, rate limit or other qualifier), so every later accept on that
-/// interface is unable to let SSH in.
-fn ssh_drop_interface(rule: &str) -> Option<String> {
+/// interface is unable to let that service in.
+fn tcp_drop_interface(rule: &str, port: i64) -> Option<String> {
     if verdict(rule) != "drop" || SADDR.is_match(rule) || !rule.contains("tcp dport") {
         return None;
     }
     if ["ct state", "meter", "limit", "saddr", "daddr", "fib", "meta", "ip protocol", "udp "].iter().any(|q| rule.contains(q)) {
         return None;
     }
-    if ports(&DPORT, rule) != vec![(22, 22)] {
+    if ports(&DPORT, rule) != vec![(port, port)] {
         return None;
     }
     match names(&IIF, rule).as_slice() {
@@ -860,14 +861,23 @@ fn ssh_drop_interface(rule: &str) -> Option<String> {
     }
 }
 
-/// 9. SSH: every rule that can accept tcp/22 carries an `ip saddr` set whose
-///    members all lie inside the IPv4 members of `trusted_networks`, OR is
-///    preceded in the chain by that interface's unconditional tcp/22 drop (so
-///    it can never see an SSH packet); with no IPv4 trusted network no
-///    reachable accept may exist at all. The interfaces that must offer SSH
-///    (LAN unless wireguard_only, wg0 when enabled) offer it to every trusted
-///    IPv4 network (checked for completeness).
+/// 9. SSH and the dashboard: every rule that can accept their port carries an
+///    `ip saddr` set whose members all lie inside the IPv4 members of
+///    `trusted_networks`, OR is preceded in the chain by that interface's
+///    unconditional drop for the port (so it can never see such a packet);
+///    with no IPv4 trusted network no reachable accept may exist at all. The
+///    interfaces that must offer the service (LAN unless wireguard_only, wg0
+///    when enabled) offer it to every trusted IPv4 network (checked for
+///    completeness).
 fn inv9_ssh_source_restricted(s: &Sample, chains: &[Chain]) -> Out {
+    management_sources(s, chains, 22)
+}
+
+fn inv9_https_source_restricted(s: &Sample, chains: &[Chain]) -> Out {
+    management_sources(s, chains, s.cfg.system.https_port)
+}
+
+fn management_sources(s: &Sample, chains: &[Chain], port: i64) -> Out {
     let mut o = Out::new(true);
     let cfg = &s.cfg;
     let trusted: Vec<(u32, u32)> = cfg.trusted_networks.iter().filter_map(|n| v4_net(n)).collect();
@@ -875,11 +885,11 @@ fn inv9_ssh_source_restricted(s: &Sample, chains: &[Chain]) -> Out {
     let mut offered: Vec<(String, Vec<(u32, u32)>)> = Vec::new();
     let mut dropped: BTreeSet<String> = BTreeSet::new();
     for rule in input.rules.iter() {
-        if let Some(iface) = ssh_drop_interface(rule) {
+        if let Some(iface) = tcp_drop_interface(rule, port) {
             dropped.insert(iface);
             continue;
         }
-        if !can_accept_ssh(rule) {
+        if !can_accept_tcp(rule, port) {
             continue;
         }
         let iifs = names(&IIF, rule);
@@ -887,19 +897,19 @@ fn inv9_ssh_source_restricted(s: &Sample, chains: &[Chain]) -> Out {
             continue;
         }
         if trusted.is_empty() {
-            o.rule(s, "input", rule, "can accept tcp/22 although trusted_networks lists no IPv4 network (SSH must be closed)");
+            o.rule(s, "input", rule, &format!("can accept tcp/{port} although trusted_networks lists no IPv4 network (it must be closed)"));
             continue;
         }
         let members: Vec<String> = SADDR.captures_iter(rule).flat_map(|c| tokens(&c[1])).collect();
         if members.is_empty() {
-            o.rule(s, "input", rule, "can accept tcp/22 without an `ip saddr` restriction (reachable from the whole interface)");
+            o.rule(s, "input", rule, &format!("can accept tcp/{port} without an `ip saddr` restriction (reachable from the whole interface)"));
             continue;
         }
         let mut parsed = Vec::new();
         for m in &members {
             match v4_net(m) {
                 Some(n) if trusted.iter().any(|t| within(n, *t)) => parsed.push(n),
-                _ => o.rule(s, "input", rule, &format!("tcp/22 source `{m}` is not inside the IPv4 trusted_networks {:?}", cfg.trusted_networks)),
+                _ => o.rule(s, "input", rule, &format!("tcp/{port} source `{m}` is not inside the IPv4 trusted_networks {:?}", cfg.trusted_networks)),
             }
         }
         for iface in names(&IIF, rule) {
@@ -915,11 +925,11 @@ fn inv9_ssh_source_restricted(s: &Sample, chains: &[Chain]) -> Out {
         for iface in expected {
             let members: Vec<(u32, u32)> = offered.iter().filter(|(i, _)| *i == iface).flat_map(|(_, m)| m.iter().copied()).collect();
             if members.is_empty() {
-                o.note(s, &format!("no tcp/22 accept on `{iface}` although trusted_networks has IPv4 members"));
+                o.note(s, &format!("no tcp/{port} accept on `{iface}` although trusted_networks has IPv4 members"));
             }
             for t in &trusted {
                 if !members.is_empty() && !members.iter().any(|m| within(*t, *m)) {
-                    o.note(s, &format!("trusted network {}/{} is missing from the tcp/22 source set on `{iface}`", std::net::Ipv4Addr::from(t.0), t.1));
+                    o.note(s, &format!("trusted network {}/{} is missing from the tcp/{port} source set on `{iface}`", std::net::Ipv4Addr::from(t.0), t.1));
                 }
             }
         }
@@ -1029,17 +1039,24 @@ fn inv9_ssh_is_accepted_only_from_trusted_ipv4_networks() {
     run("inv9 ssh sources", 16, inv9_ssh_source_restricted);
 }
 
+#[test]
+fn inv9_dashboard_is_accepted_only_from_trusted_ipv4_networks() {
+    run("inv9 dashboard sources", 16, inv9_https_source_restricted);
+}
+
 /// Kept strict on purpose: both configurations below pass
 /// `validate_live_candidate`; the generated policy must not let the whole LAN
-/// reach tcp/22 although `trusted_networks` is a single host. If this test
+/// reach SSH or the dashboard although `trusted_networks` is a single host. If this test
 /// fails, the invariant is doing its job; do not weaken it.
 #[test]
-fn inv9_custom_input_rules_cannot_bypass_the_ssh_trust_boundary() {
+fn inv9_custom_input_rules_cannot_bypass_the_management_trust_boundary() {
     let all = bypass_samples();
     let mut bad = Vec::new();
     for s in &all {
         assert_valid(s);
-        bad.extend(inv9_ssh_source_restricted(s, &parse_chains(&render(s))).bad);
+        let chains = parse_chains(&render(s));
+        bad.extend(inv9_ssh_source_restricted(s, &chains).bad);
+        bad.extend(inv9_https_source_restricted(s, &chains).bad);
     }
     eprintln!("inv9 custom-input bypass: {} samples checked, {} violations", all.len(), bad.len());
     assert!(bad.is_empty(), "inv9 bypass: {} violation(s):\n{}", bad.len(), bad.join("\n"));
@@ -1145,7 +1162,7 @@ fn positive_controls_rules_exist_where_expected() {
     );
     let nft = render(by("ssh_trusted_ipv6_only"));
     assert!(nft.contains("# SSH is closed on eth1: trusted_networks lists no IPv4 network"), "IPv6-only: closed-SSH marker missing");
-    assert!(!find(&parse_chains(&nft), "input", &|r| can_accept_ssh(r)), "IPv6-only: a rule can still accept SSH");
+    assert!(!find(&parse_chains(&nft), "input", &|r| can_accept_tcp(r, 22)), "IPv6-only: a rule can still accept SSH");
     assert!(
         render(by("ssh_trusted_overlap_and_host_bits")).contains("iifname \"eth1\" ip saddr { 192.168.1.0/24 } tcp dport 22 accept"),
         "overlap: set not canonicalised"
@@ -1153,7 +1170,7 @@ fn positive_controls_rules_exist_where_expected() {
     let nft = render(by("ssh_wg_only_tunnel_trusted_only"));
     assert!(nft.contains("iifname \"wg0\" ip saddr { 10.8.0.0/24 } tcp dport 22 accept"), "wireguard_only: wg0 SSH rule missing");
     assert!(
-        !find(&parse_chains(&nft), "input", &|r| can_accept_ssh(r) && names(&IIF, r) == vec!["eth1".to_string()]),
+        !find(&parse_chains(&nft), "input", &|r| can_accept_tcp(r, 22) && names(&IIF, r) == vec!["eth1".to_string()]),
         "wireguard_only: a LAN rule can accept SSH"
     );
     let nft = render(by("ssh_wg_two_hosts_wifi"));
@@ -1405,25 +1422,46 @@ fn checkers_detect_injected_violations() {
         "wireguard_server",
         insert_into_chain(&nft("wireguard_server"), "input", "iifname \"wg0\" tcp dport 22 accept"),
     );
+    // The dashboard follows the same rule.
+    for (what, sample, rule) in [
+        ("dashboard without ip saddr", "default", "iifname \"eth1\" tcp dport 8443 accept"),
+        ("dashboard from outside trusted_networks", "ssh_trusted_single_host", "iifname \"eth1\" ip saddr { 192.168.1.0/24 } tcp dport 8443 accept"),
+        ("dashboard open with no IPv4 trusted network", "ssh_trusted_ipv6_only", "iifname \"eth1\" ip saddr { 192.168.1.0/24 } tcp dport 8443 accept"),
+        ("dashboard on wg0 without saddr", "wireguard_server", "iifname \"wg0\" tcp dport 8443 accept"),
+    ] {
+        must_fire(what, inv9_https_source_restricted, sample, insert_into_chain(&nft(sample), "input", rule));
+    }
+    must_fire(
+        "dashboard accept removed",
+        inv9_https_source_restricted,
+        "default",
+        rewrite_chain(&nft("default"), "input", &|l| l.contains("tcp dport 8443 accept").then(String::new)),
+    );
     // The custom-rule samples: clean as generated, flagged once the SSH drop is
     // removed, weakened, or moved behind the custom accept.
-    let drop_line = "iifname \"eth1\" tcp dport 22 drop";
-    for s in bypass_samples() {
-        let nft = render(&s);
-        assert!(violations(inv9_ssh_source_restricted, &s, &nft).is_empty(), "{}: baseline must be clean", s.name);
-        assert!(nft.contains(drop_line), "{}: the SSH drop is missing from the generated policy", s.name);
-        let is_custom_accept = |l: &str| l.contains("counter name mr_rule_") && l.trim_end().ends_with("accept");
-        let removed = rewrite_chain(&nft, "input", &|l| (l.trim() == drop_line).then(String::new));
-        let weakened =
-            rewrite_chain(&nft, "input", &|l| (l.trim() == drop_line).then(|| "    iifname \"eth1\" ip saddr { 10.0.0.0/8 } tcp dport 22 drop".to_string()));
-        let moved = rewrite_chain(&removed, "input", &|l| is_custom_accept(l).then(|| format!("{l}\n    {drop_line}")));
-        for (what, mutated) in [("drop removed", removed), ("drop restricted to a source", weakened), ("drop moved after the custom accept", moved)] {
-            assert!(!violations(inv9_ssh_source_restricted, &s, &mutated).is_empty(), "{}: inv9 did not fire with the {what}", s.name);
+    for (port, check) in [(22, inv9_ssh_source_restricted as Check), (8443, inv9_https_source_restricted)] {
+        let drop_line = format!("iifname \"eth1\" tcp dport {port} drop");
+        // An allow for the other port cannot reach this one.
+        for s in bypass_samples().into_iter().filter(|s| s.name == "custom_input_allow_any_protocol" || s.name.ends_with(&format!("_tcp{port}"))) {
+            let nft = render(&s);
+            assert!(violations(check, &s, &nft).is_empty(), "{}: baseline must be clean", s.name);
+            assert!(nft.contains(&drop_line), "{}: the tcp/{port} drop is missing from the generated policy", s.name);
+            let is_custom_accept = |l: &str| l.contains("counter name mr_rule_") && l.trim_end().ends_with("accept");
+            let removed = rewrite_chain(&nft, "input", &|l| (l.trim() == drop_line).then(String::new));
+            let weakened = rewrite_chain(&nft, "input", &|l| {
+                (l.trim() == drop_line).then(|| format!("    iifname \"eth1\" ip saddr {{ 10.0.0.0/8 }} tcp dport {port} drop"))
+            });
+            let moved = rewrite_chain(&removed, "input", &|l| is_custom_accept(l).then(|| format!("{l}\n    {drop_line}")));
+            for (what, mutated) in [("drop removed", removed), ("drop restricted to a source", weakened), ("drop moved after the custom accept", moved)] {
+                assert!(!violations(check, &s, &mutated).is_empty(), "{}: inv9 did not fire for tcp/{port} with the {what}", s.name);
+            }
         }
     }
     // A drop for a different interface does not cover the LAN accept.
     let s = &bypass_samples()[0];
-    let other_if = rewrite_chain(&render(s), "input", &|l| (l.trim() == drop_line).then(|| "    iifname \"eth9\" tcp dport 22 drop".to_string()));
+    let other_if = rewrite_chain(&render(s), "input", &|l| {
+        (l.trim() == "iifname \"eth1\" tcp dport 22 drop").then(|| "    iifname \"eth9\" tcp dport 22 drop".to_string())
+    });
     assert!(!violations(inv9_ssh_source_restricted, s, &other_if).is_empty(), "a drop on another interface must not satisfy inv9");
 }
 
@@ -1432,7 +1470,7 @@ fn checkers_detect_injected_violations() {
 /// (same interface and source set) must leave every invariant satisfied.
 #[test]
 fn invariants_tolerate_equivalent_ssh_rule_shapes() {
-    let checks: [(&str, Check); 10] = [
+    let checks: [(&str, Check); 11] = [
         ("inv1", inv1_policy_drop),
         ("inv2", inv2_wan_input),
         ("inv3", inv3_antispoof_order),
@@ -1442,6 +1480,7 @@ fn invariants_tolerate_equivalent_ssh_rule_shapes() {
         ("inv7", inv7_wg_client),
         ("inv8", inv8_qualified_services),
         ("inv9", inv9_ssh_source_restricted),
+        ("inv9 https", inv9_https_source_restricted),
         ("inv10", inv10_squid_egress),
     ];
     let mut rewritten = 0;
@@ -1589,24 +1628,20 @@ fn design_fact_wifi_clients_are_in_the_lan_zone() {
     eprintln!("FACT: hostapd client isolation (ap_isolate) configured: {isolation}; bridge=br-lan; Wi-Fi clients share the LAN zone");
 }
 
-/// Management HTTPS is the opposite case to SSH: the packet policy scopes it by
-/// interface only (the source gate is `routerd`'s per-request trusted_networks
-/// check), so narrowing `trusted_networks` does not change the HTTPS accept.
-/// SSH, which has no application gate, does follow `trusted_networks`.
+/// Narrowing `trusted_networks` narrows both management services in the packet
+/// policy. routerd still checks the source of every request itself.
 #[test]
-fn design_fact_https_is_interface_scoped_ssh_is_source_scoped() {
+fn design_fact_https_and_ssh_are_source_scoped() {
     let all = samples();
     let s = all.iter().find(|s| s.name == "ssh_trusted_single_host").unwrap();
     let chains = parse_chains(&render(s));
     let input = chains.iter().find(|c| c.name == "input").unwrap();
-    let on = |port: i64| -> Vec<&String> { input.rules.iter().filter(|r| is_accept(r) && covers(&ports(&DPORT, r), port)).collect() };
-    let https = on(8443);
-    let ssh = on(22);
-    assert_eq!(https.len(), 1, "{https:?}");
-    assert!(!SADDR.is_match(https[0]), "HTTPS accept unexpectedly source-scoped: {}", https[0]);
-    assert_eq!(ssh.len(), 1, "{ssh:?}");
-    assert!(ssh[0].contains("ip saddr { 192.168.1.10/32 }"), "{}", ssh[0]);
-    eprintln!("FACT: with trusted_networks=[192.168.1.10/32] -> HTTPS `{}`; SSH `{}`", https[0], ssh[0]);
+    for port in [8443, 22] {
+        let accepts: Vec<&String> = input.rules.iter().filter(|r| is_accept(r) && covers(&ports(&DPORT, r), port)).collect();
+        assert_eq!(accepts.len(), 1, "{accepts:?}");
+        assert!(accepts[0].contains("ip saddr { 192.168.1.10/32 }"), "{}", accepts[0]);
+        eprintln!("FACT: with trusted_networks=[192.168.1.10/32] -> `{}`", accepts[0]);
+    }
 }
 
 /// hostapd renders no client isolation, WPS or TKIP; it offers WPA2-PSK and

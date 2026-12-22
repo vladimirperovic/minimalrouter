@@ -725,13 +725,13 @@ mod ddns_tests {
 
     #[test]
     fn in_sync_only_for_equal_parsable_addresses() {
-        assert!(ddns_in_sync("93.86.125.80", "93.86.125.80"));
-        assert!(ddns_in_sync(" 93.86.125.80 ", "93.86.125.80"));
-        assert!(ddns_in_sync("::ffff:93.86.125.80", "93.86.125.80"));
-        assert!(!ddns_in_sync("93.86.125.80", "109.92.0.162"), "provider drift is a mismatch");
-        assert!(!ddns_in_sync("", "93.86.125.80"));
-        assert!(!ddns_in_sync("93.86.125.80", ""), "a failed lookup is unknown, not in sync");
-        assert!(!ddns_in_sync("not-an-ip", "93.86.125.80"));
+        assert!(ddns_in_sync("203.0.113.25", "203.0.113.25"));
+        assert!(ddns_in_sync(" 203.0.113.25 ", "203.0.113.25"));
+        assert!(ddns_in_sync("::ffff:203.0.113.25", "203.0.113.25"));
+        assert!(!ddns_in_sync("203.0.113.25", "198.51.100.162"), "provider drift is a mismatch");
+        assert!(!ddns_in_sync("", "203.0.113.25"));
+        assert!(!ddns_in_sync("203.0.113.25", ""), "a failed lookup is unknown, not in sync");
+        assert!(!ddns_in_sync("not-an-ip", "203.0.113.25"));
     }
 
     #[test]

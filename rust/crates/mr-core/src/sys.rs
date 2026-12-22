@@ -44,6 +44,8 @@ mod unix {
     use std::fs::File;
     use std::io;
     use std::net::Ipv4Addr;
+    #[cfg(target_os = "linux")]
+    use std::os::fd::OwnedFd;
     use std::os::fd::{AsRawFd, BorrowedFd, FromRawFd};
     use std::os::unix::process::CommandExt;
     use std::process::Command;
@@ -460,6 +462,147 @@ mod unix {
         }
         // SAFETY: prctl with constant integer arguments.
         check(unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) })
+    }
+
+    /// Reduces the bounding, permitted, effective and inheritable sets of the
+    /// calling thread to `keep` (a bit per capability number) and clears the
+    /// ambient set. Children cannot get a dropped capability back.
+    #[cfg(target_os = "linux")]
+    pub fn limit_capabilities(keep: u64) -> io::Result<()> {
+        for capability in 0..64u64 {
+            // SAFETY: prctl with integer arguments only.
+            if unsafe { libc::prctl(libc::PR_CAPBSET_READ, capability, 0, 0, 0) } < 0 {
+                break; // past the last capability this kernel knows
+            }
+            if keep & (1 << capability) == 0 {
+                // SAFETY: prctl with integer arguments only.
+                check(unsafe { libc::prctl(libc::PR_CAPBSET_DROP, capability, 0, 0, 0) })?;
+            }
+        }
+        // SAFETY: prctl with constant integer arguments.
+        check(unsafe { libc::prctl(libc::PR_CAP_AMBIENT, libc::PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) })?;
+        let mut header = CapHeader { version: CAPABILITY_VERSION_3, pid: 0 };
+        let mut caps = [CapData::default(); 2];
+        // SAFETY: header and the two data structs match the kernel ABI for
+        // capability version 3.
+        if unsafe { libc::syscall(libc::SYS_capget, &mut header, caps.as_mut_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        for (word, data) in caps.iter_mut().enumerate() {
+            let mask = (keep >> (32 * word)) as u32;
+            data.effective &= mask;
+            data.permitted &= mask;
+            data.inheritable &= mask;
+        }
+        // SAFETY: as for capget above; the kernel only reads the data.
+        if unsafe { libc::syscall(libc::SYS_capset, &mut header, caps.as_ptr()) } != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(())
+    }
+
+    /// One classic BPF instruction, laid out as the kernel's `sock_filter`.
+    #[cfg(target_os = "linux")]
+    #[repr(C)]
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub struct BpfInstruction {
+        pub code: u16,
+        pub jump_true: u8,
+        pub jump_false: u8,
+        pub value: u32,
+    }
+
+    /// Installs a system-call filter on the calling thread. It is inherited by
+    /// every later thread and child and cannot be removed; `no_new_privs` must
+    /// already be set.
+    #[cfg(target_os = "linux")]
+    pub fn install_syscall_filter(program: &[BpfInstruction]) -> io::Result<()> {
+        #[repr(C)]
+        struct Program {
+            len: libc::c_ushort,
+            filter: *const BpfInstruction,
+        }
+        let len = libc::c_ushort::try_from(program.len()).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "system-call filter is too long"))?;
+        let program = Program { len, filter: program.as_ptr() };
+        // SAFETY: `program` matches the kernel's sock_fprog and points at
+        // `len` instructions that outlive the call; the kernel copies them.
+        check(unsafe { libc::prctl(libc::PR_SET_SECCOMP, libc::SECCOMP_MODE_FILTER, &program as *const Program, 0, 0) })
+    }
+
+    /// A Landlock ruleset under construction. Nothing is restricted until
+    /// [`Landlock::enforce`].
+    #[cfg(target_os = "linux")]
+    pub struct Landlock(OwnedFd);
+
+    #[cfg(target_os = "linux")]
+    impl Landlock {
+        /// The Landlock version of the running kernel; `Unsupported` when the
+        /// kernel was built or booted without it.
+        pub fn version() -> io::Result<u32> {
+            const CREATE_RULESET_VERSION: u32 = 1;
+            // SAFETY: a null attribute with size 0 and this flag only queries
+            // the version.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, CREATE_RULESET_VERSION) };
+            if rc >= 0 {
+                return Ok(rc as u32);
+            }
+            let err = io::Error::last_os_error();
+            match err.raw_os_error() {
+                Some(libc::ENOSYS | libc::EOPNOTSUPP) => Err(io::Error::new(io::ErrorKind::Unsupported, "the kernel does not offer Landlock")),
+                _ => Err(err),
+            }
+        }
+
+        /// Starts a ruleset that denies every right in `denied` unless a rule
+        /// allows it.
+        pub fn new(denied: u64) -> io::Result<Landlock> {
+            // SAFETY: the first field of landlock_ruleset_attr is
+            // handled_access_fs; the size argument names exactly that field.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, &denied as *const u64, std::mem::size_of::<u64>(), 0u32) };
+            if rc < 0 {
+                return Err(io::Error::last_os_error());
+            }
+            // SAFETY: the kernel just returned this descriptor to us alone.
+            Ok(Landlock(unsafe { OwnedFd::from_raw_fd(rc as libc::c_int) }))
+        }
+
+        /// Allows `rights` on `path` and, for a directory, on everything
+        /// beneath it.
+        pub fn allow(&self, path: BorrowedFd<'_>, rights: u64) -> io::Result<()> {
+            #[repr(C, packed)]
+            struct PathBeneath {
+                allowed_access: u64,
+                parent_fd: i32,
+            }
+            const RULE_PATH_BENEATH: u32 = 1;
+            let rule = PathBeneath { allowed_access: rights, parent_fd: path.as_raw_fd() };
+            // SAFETY: `rule` matches the packed landlock_path_beneath_attr and
+            // both descriptors stay open for the call.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_add_rule, self.0.as_raw_fd(), RULE_PATH_BENEATH, &rule as *const PathBeneath, 0u32) };
+            if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        }
+
+        /// Applies the ruleset to the calling thread and everything it later
+        /// starts. It cannot be lifted again.
+        pub fn enforce(self) -> io::Result<()> {
+            // SAFETY: a system call with a valid descriptor and no flags.
+            let rc = unsafe { libc::syscall(libc::SYS_landlock_restrict_self, self.0.as_raw_fd(), 0u32) };
+            if rc == 0 { Ok(()) } else { Err(io::Error::last_os_error()) }
+        }
+    }
+
+    /// Opens `path` only as a reference to its inode (`O_PATH`), never
+    /// following a final symlink.
+    #[cfg(target_os = "linux")]
+    pub fn open_path_reference(path: &str) -> io::Result<OwnedFd> {
+        let path = c_path(path)?;
+        // SAFETY: `path` is a valid C string; the result is checked below.
+        let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC | libc::O_NOFOLLOW) };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: the kernel just returned this descriptor to us alone.
+        Ok(unsafe { OwnedFd::from_raw_fd(fd) })
     }
 }
 

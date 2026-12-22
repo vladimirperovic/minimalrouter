@@ -76,7 +76,8 @@ client looks up through the router's DNS resolver.
   total. Lookups beyond a bound are counted without a device or site.
 - Turning recording off removes the tmpfs log and in-memory data, hides the
   history from the API immediately and deletes it on the next collection round.
-  The page's **Delete history** action deletes it at once and is audited.
+  The page's **Delete history** action deletes it at once, together with queries
+  still waiting in the tmpfs log, and is audited.
 
 Starting with v0.2.0, enabling DNS activity also enables local **DNS risk alerts**:
 
