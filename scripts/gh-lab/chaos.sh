@@ -50,8 +50,9 @@ router_healthy() {
     rsh 'test -s /run/minimalrouter/routerd.ready && ss -lnt | grep -q ":8443 " && ss -lnt | grep -q ":22 "' && [ "$(http_code GET health)" = 200 ]
 }
 no_crashes() {
-    local bad
-    bad=$(rsh 'dmesg | grep -iE "segfault|general protection|invalid opcode|Oops|BUG:|Call Trace|Out of memory|oom-kill|EXT4-fs error"' || true)
+    local log bad
+    log=$(rsh dmesg) || { echo "the kernel log could not be read"; return 1; }
+    bad=$(grep -iE "segfault|general protection|invalid opcode|Oops|BUG:|Call Trace|Out of memory|oom-kill|EXT4-fs error" <<<"$log" || true)
     [ -z "$bad" ] || { printf '%s\n' "$bad" | head -n 3; return 1; }
 }
 daemon_memory_mib() {

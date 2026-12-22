@@ -357,8 +357,8 @@ when the request occurred.
   list domain and category. Remove it in **Category lists & exceptions** to
   restore notifications for unreviewed retained matches. It is not a traffic
   allowlist and it does not disable DNS Filter rules.
-- **Delete history** clears DNS statistics, recent lookups, risk alerts and
-  queued risk work. Turning recording off also deletes history. Public list
+- **Delete history** clears DNS statistics, recent lookups, lookups still
+  waiting to be collected, risk alerts and queued risk work. Turning recording off also deletes history. Public list
   caches and explicitly saved exceptions remain; exceptions can be removed
   while recording is off.
 

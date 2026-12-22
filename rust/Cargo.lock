@@ -738,6 +738,7 @@ version = "0.1.0"
 dependencies = [
  "flate2",
  "hex",
+ "hmac",
  "log",
  "mr-api",
  "mr-applyd",
@@ -749,6 +750,7 @@ dependencies = [
  "rustls",
  "serde",
  "serde_json",
+ "sha1",
  "sha2 0.10.9",
  "signal-hook",
  "subtle",

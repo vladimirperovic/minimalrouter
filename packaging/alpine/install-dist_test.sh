@@ -42,6 +42,11 @@ cat > "$WORK/mock-bin/dnsmasq" <<'MOCK'
 #!/bin/sh
 printf 'Compile time options: IPv6 %s DHCP DNSSEC\n' "${DNSMASQ_CAPABILITY:-nftset}"
 MOCK
+cat > "$WORK/check-services" <<'MOCK'
+#!/bin/sh
+printf '%s\n' "check-services ${1:-check}" >> "$WORK/services.log"
+exit "${SERVICES_RC:-0}"
+MOCK
 chmod 0755 "$WORK/mock-bin/"* "$WORK/bin/"*
 # Stop before kernel/runtime mutation. Only dependency discovery is exercised.
 sed '/# Fail before replacing appliance runtime files/,$d' "$SOURCE/install-dist.sh" |
@@ -52,6 +57,7 @@ printf '%s\n' "$output" | grep -q 'MOCK apk update'
 printf '%s\n' "$output" | grep -q 'MOCK apk add'
 grep -qx 'https://dl-cdn.alpinelinux.org/alpine/v3.24/main' "$WORK/etc/apk/repositories"
 grep -qx 'https://dl-cdn.alpinelinux.org/alpine/v3.24/community' "$WORK/etc/apk/repositories"
+[ "$(cat "$WORK/services.log")" = 'check-services --repair' ]
 echo 'PASS normal dependency installation from the running release'
 
 # An existing appliance keeps its own release: never point 3.22 at 3.24.
@@ -69,9 +75,11 @@ grep -q "unsupported Alpine release '3.20'" "$WORK/output"
 echo 3.24.3 > "$WORK/etc/alpine-release"
 echo 'PASS unsupported release refused before install intent and package mutation'
 : > "$WORK/apk.log"
+: > "$WORK/services.log"
 output=$(sh "$WORK/install-dist.sh" --offline 2>&1)
 printf '%s\n' "$output" | grep -q 'All required dependencies already installed'
 ! grep -Eq '^(update|add)' "$WORK/apk.log"
+[ "$(cat "$WORK/services.log")" = 'check-services check' ]
 echo 'PASS offline checks without package mutation'
 if MISSING_PACKAGE=nftables sh "$WORK/install-dist.sh" --offline > "$WORK/output" 2>&1; then exit 1; fi
 grep -q 'required packages are missing' "$WORK/output"
@@ -91,6 +99,12 @@ grep -q 'lacks required NFTSET' "$WORK/output"
 [ ! -e "$WORK/intent" ]
 [ "$(cat "$WORK/updater.log")" = install-preflight ]
 echo 'PASS offline no-nftset refusal before installation mutation'
+
+rm -f "$WORK/intent" "$WORK/updater.log"
+if SERVICES_RC=1 sh "$WORK/install-dist.sh" --offline > "$WORK/output" 2>&1; then exit 1; fi
+[ ! -e "$WORK/intent" ]
+[ "$(cat "$WORK/updater.log")" = install-preflight ]
+echo 'PASS offline refusal before installation mutation when a service cannot start'
 
 # Execute only the two real binary-install commands in a temporary tree.
 # Assert production ownership explicitly, then omit chown for this non-root host

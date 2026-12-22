@@ -56,8 +56,9 @@ t_services_ready() {
 # sshd) segfaulting under emulated AVX2; with KVM and the host CPU this checks
 # the real instruction paths.
 t_no_crashes_in_dmesg() {
-    local bad
-    bad=$(rsh 'dmesg | grep -iE "segfault|general protection|invalid opcode|Oops|BUG:|Call Trace|Out of memory|oom-kill|hung task|EXT4-fs error|I/O error"' || true)
+    local log bad
+    log=$(rsh dmesg) || { echo "the kernel log could not be read"; return 1; }
+    bad=$(grep -iE "segfault|general protection|invalid opcode|Oops|BUG:|Call Trace|Out of memory|oom-kill|hung task|EXT4-fs error|I/O error" <<<"$log" || true)
     [ -z "$bad" ] || { printf '%s\n' "$bad" | head -n 5; return 1; }
     echo "no segfault, oops, OOM kill or filesystem error in the kernel log"
 }

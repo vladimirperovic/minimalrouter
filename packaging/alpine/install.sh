@@ -3,7 +3,7 @@
 set -e
 
 # Packages come from the running release; this script never switches releases.
-SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24"
+SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24 v3.25"
 ALPINE_VERSION="v$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null || true)"
 case " $SUPPORTED_ALPINE_BRANCHES " in
     *" $ALPINE_VERSION "*) ;;
@@ -35,6 +35,7 @@ if ! printf '%s\n' "$dnsmasq_options" | grep -Eq '(^|[[:space:]])nftset([[:space
     echo "ERROR: dnsmasq lacks required NFTSET support" >&2
     exit 1
 fi
+sh "$(dirname "$0")/check-services.sh" --repair
 
 # A real Proxmox PPPoE pilot on 2026-08-01 exposed that the candidate
 # linux-virt kernel did not provide the PPPoE kernel module required by pppd.

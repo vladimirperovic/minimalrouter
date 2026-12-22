@@ -99,6 +99,75 @@ pub struct UpdateOperation {
 
 crate::sentinel!(ErrUpdateInProgress, "another update is already running");
 
+type Outcome = (UpdateState, &'static str, &'static str);
+
+impl UpdateOperation {
+    /// What a restart proves. A moved slot pointer alone is not success: the
+    /// new release must also be the one that is running.
+    fn restart_outcome(&self, slots: Option<&SlotState>, running: &str) -> Outcome {
+        if !self.state.past_activation() {
+            return (
+                UpdateState::Failed,
+                "interrupted",
+                "The management service restarted before the release was activated. Nothing was installed; the update can be started again.",
+            );
+        }
+        if let Some(slots) = slots.filter(|s| !s.installation_pending) {
+            if same_release(&slots.current, &self.target_version) && same_release(running, &self.target_version) {
+                return (UpdateState::Succeeded, "", "");
+            }
+            if same_release(&slots.previous, &self.target_version) && self.source_is_running(slots, running) {
+                return (UpdateState::RolledBack, "activation_rolled_back", "The new release did not become healthy and the previous version was restored.");
+            }
+        }
+        (
+            UpdateState::RecoveryRequired,
+            "interrupted_during_activation",
+            "The management service restarted while the new release was being activated. The privileged updater's slot journal holds the authoritative result; verify the running version before retrying.",
+        )
+    }
+
+    /// The updater reported a failure while this process was still running.
+    fn helper_failure_outcome(&self, slots: Option<&SlotState>, running: &str) -> Outcome {
+        if slots.is_some_and(|s| !s.installation_pending && same_release(&s.pending, &self.target_version) && self.source_is_running(s, running)) {
+            return (
+                UpdateState::Failed,
+                "activation_failed",
+                "The updater stopped before switching releases, so the previous version is still running. The verified release remains staged; check the local update log.",
+            );
+        }
+        match self.restart_outcome(slots, running) {
+            outcome @ (UpdateState::RolledBack, ..) => outcome,
+            _ => (
+                UpdateState::RecoveryRequired,
+                "activation_unconfirmed",
+                "The updater ended without confirming a healthy release. Verify the running version before retrying.",
+            ),
+        }
+    }
+
+    fn source_is_running(&self, slots: &SlotState, running: &str) -> bool {
+        same_release(running, &self.from_version) && (same_release(&slots.current, &self.from_version) || is_bootstrap_slot(&slots.current))
+    }
+
+    fn complete(&mut self, (state, code, message): (UpdateState, &str, &str), now: Time) {
+        self.state = state;
+        self.error_code = code.into();
+        self.error = message.into();
+        self.completed_at = Some(now);
+        self.updated_at = now;
+    }
+}
+
+/// Slots are named `0.5.1`, a running build calls itself `v0.5.1`.
+fn same_release(left: &str, right: &str) -> bool {
+    crate::firmware::is_release_version(left) && left.strip_prefix('v').unwrap_or(left) == right.strip_prefix('v').unwrap_or(right)
+}
+
+fn is_bootstrap_slot(version: &str) -> bool {
+    version.strip_prefix('v').unwrap_or(version).starts_with("0.0.0+bootstrap.")
+}
+
 fn write_private_atomic(path: &str, pattern: &str, data: &[u8], sync: bool) -> Result<()> {
     let dir = std::path::Path::new(path).parent().map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|| ".".into());
     std::fs::create_dir_all(&dir)?;
@@ -201,8 +270,8 @@ impl UpdateOperationStore {
 
     fn update(&self, id: &str, now: Time, mutate: impl FnOnce(&mut UpdateOperation)) -> Result<()> {
         self.with(|current, save| {
-            let Some(op) = current.as_mut().filter(|op| op.id == id) else {
-                return Err(crate::errorf!("update operation {:?} is not the recorded operation", id));
+            let Some(op) = current.as_mut().filter(|op| op.id == id && !op.state.terminal()) else {
+                return Err(crate::errorf!("update operation {:?} is not the active operation", id));
             };
             mutate(op);
             op.updated_at = now;
@@ -215,31 +284,27 @@ impl UpdateOperationStore {
     }
 
     pub(crate) fn finish(&self, id: &str, state: UpdateState, code: &str, message: &str, now: Time) -> Result<()> {
+        self.update(id, now, |op| op.complete((state, code, message), now))
+    }
+
+    /// Returns the recorded error code.
+    fn activation_helper_failed(&self, id: &str, slots: Option<&SlotState>, running: &str, now: Time) -> Result<&'static str> {
+        let mut code = "";
         self.update(id, now, |op| {
-            op.state = state;
-            op.error_code = code.into();
-            op.error = message.into();
-            op.completed_at = Some(now);
-        })
+            let outcome = op.helper_failure_outcome(slots, running);
+            code = outcome.1;
+            op.complete(outcome, now);
+        })?;
+        Ok(code)
     }
 
     /// A restart means this process no longer runs the operation. Before
     /// activation nothing was installed; after it the updater's journal is
     /// authoritative and the operator verifies the running version.
-    pub(crate) fn recover_interrupted(&self, now: Time) -> Result<Option<UpdateOperation>> {
+    fn recover_interrupted(&self, slots: Option<&SlotState>, running: &str, now: Time) -> Result<Option<UpdateOperation>> {
         self.with(|current, save| {
             let Some(op) = current.as_mut().filter(|op| !op.state.terminal()) else { return Ok(None) };
-            if op.state.past_activation() {
-                op.state = UpdateState::RecoveryRequired;
-                op.error_code = "interrupted_during_activation".into();
-                op.error = "The management service restarted while the new release was being activated. The privileged updater's slot journal holds the authoritative result; verify the running version before retrying.".into();
-            } else {
-                op.state = UpdateState::Failed;
-                op.error_code = "interrupted".into();
-                op.error = "The management service restarted before the release was activated. Nothing was installed; the update can be started again.".into();
-            }
-            op.completed_at = Some(now);
-            op.updated_at = now;
+            op.complete(op.restart_outcome(slots, running), now);
             let copy = op.clone();
             save(current)?;
             Ok(Some(copy))
@@ -368,7 +433,7 @@ fn available_update_bytes() -> Result<u64> {
 
 /// A bootstrap directory is a content identity, not the running release.
 fn current_appliance_version(state: &SlotState) -> String {
-    if !state.current.is_empty() && !state.current.strip_prefix('v').unwrap_or(&state.current).starts_with("0.0.0+bootstrap.") {
+    if !state.current.is_empty() && !is_bootstrap_slot(&state.current) {
         return state.current.clone();
     }
     crate::buildinfo::display_version()
@@ -398,14 +463,13 @@ fn run_update_stage() -> std::result::Result<String, (String, String)> {
 
 /// Activation restarts routerd, so it runs in its own session and must not
 /// die with the process that started it.
-fn activate_pending_update_detached() -> Result<()> {
+fn activate_pending_update_detached() -> Result<std::process::Child> {
     let log_file = std::fs::OpenOptions::new().create(true).truncate(true).write(true).open(UPDATE_ACTIVATION_LOG)?;
     let mut command = std::process::Command::new("/usr/bin/doas");
     command.args([UPDATE_PRIVILEGE_HELPER, "activate"]).stdin(std::process::Stdio::null()).stdout(log_file.try_clone()?).stderr(log_file);
     #[cfg(unix)]
     crate::sys::new_session_on_exec(&mut command);
-    command.spawn()?;
-    Ok(())
+    Ok(command.spawn()?)
 }
 
 fn expected_update_paths() -> (String, String) {
@@ -456,36 +520,17 @@ impl Server {
     /// The activation restart is the normal successful path: slot state and
     /// the running version decide the outcome.
     fn reconcile_interrupted_update(&self, operations: &UpdateOperationStore, now: Time) {
-        let operation = match operations.current() {
-            Ok(Some(op)) if !op.state.terminal() => op,
-            Ok(_) => return,
-            Err(err) => {
-                log::info!("[UPDATE] Could not read the recorded update operation: {}", err);
-                return;
+        let running = crate::buildinfo::display_version();
+        match operations.recover_interrupted(appliance_update_state().ok().as_ref(), &running, now) {
+            Ok(Some(op)) => {
+                log::info!("[UPDATE] Operation {} marked {:?} after a restart into {}", op.id, op.state, running);
+                let event = match op.state {
+                    UpdateState::Succeeded => "firmware.update_succeeded",
+                    UpdateState::RolledBack => "firmware.update_rolled_back",
+                    _ => return,
+                };
+                self.append_audit(event, "local", details(&[("operation", &op.id), ("version", &running)]));
             }
-        };
-        if let (Ok(state), true) = (appliance_update_state(), operation.state.past_activation()) {
-            if state.current == operation.target_version {
-                let _ = operations.finish(&operation.id, UpdateState::Succeeded, "", "", now);
-                log::info!("[UPDATE] Operation {} completed: running {}", operation.id, state.current);
-                self.append_audit("firmware.update_succeeded", "local", details(&[("operation", &operation.id), ("version", &operation.target_version)]));
-                return;
-            }
-            if state.current == operation.from_version {
-                let _ = operations.finish(
-                    &operation.id,
-                    UpdateState::RolledBack,
-                    "activation_rolled_back",
-                    "The new release did not become healthy and the previous version was restored.",
-                    now,
-                );
-                log::info!("[UPDATE] Operation {} rolled back to {}", operation.id, state.current);
-                self.append_audit("firmware.update_rolled_back", "local", details(&[("operation", &operation.id), ("version", &state.current)]));
-                return;
-            }
-        }
-        match operations.recover_interrupted(now) {
-            Ok(Some(recovered)) => log::info!("[UPDATE] Operation {} marked {:?} after a restart", recovered.id, recovered.state),
             Ok(None) => {}
             Err(err) => log::info!("[UPDATE] Could not reconcile the interrupted update: {}", err),
         }
@@ -724,11 +769,33 @@ impl Server {
         self.append_audit("firmware.update_staged", "local", details(&[("from", current), ("to", version)]));
         // Activation restarts routerd; the durable record plus the updater's
         // slot journal are what the next process reconciles.
-        if activate_pending_update_detached().is_err() {
+        let Ok(updater) = activate_pending_update_detached() else {
             self.append_audit("firmware.activation_start_failed", "local", details(&[("version", version)]));
             return Err(self.fail_operation(id, "activation_start_failed", "The verified release was staged, but activation could not be started."));
+        };
+        if let Some(server) = self.ext.self_ref.get().and_then(|w| w.upgrade()) {
+            let id = id.to_string();
+            std::thread::spawn(move || server.watch_activation(&id, updater));
         }
         Ok(())
+    }
+
+    /// The updater can refuse before it stops routerd. Nothing restarts then,
+    /// so this process has to record the outcome.
+    fn watch_activation(&self, id: &str, mut updater: std::process::Child) {
+        if updater.wait().is_ok_and(|status| status.success()) {
+            return;
+        }
+        let slots = appliance_update_state().ok();
+        let recorded =
+            self.operations_store().and_then(|store| store.activation_helper_failed(id, slots.as_ref(), &crate::buildinfo::display_version(), Time::now()));
+        match recorded {
+            Ok(code) => {
+                log::info!("[UPDATE] The updater did not activate operation {} ({}); see {}", id, code, UPDATE_ACTIVATION_LOG);
+                self.append_audit("firmware.update_failed", "local", details(&[("operation", id), ("reason", code)]));
+            }
+            Err(err) => log::warn!("[UPDATE] Could not record the failed activation of {}: {}", id, err),
+        }
     }
 
     pub(crate) fn handle_firmware_update(&self, r: &mut Request<'_>) -> Response {
@@ -966,13 +1033,70 @@ mod tests {
             store.begin(op.clone()).unwrap();
             store.advance(&op.id, state, now).unwrap();
             drop(store);
-            let recovered = open().recover_interrupted(now).unwrap().unwrap();
+            let recovered = open().recover_interrupted(None, "dev", now).unwrap().unwrap();
             assert_eq!(recovered.state, UpdateState::Failed);
             assert_eq!(recovered.error_code, "interrupted");
-            assert!(open().recover_interrupted(now).unwrap().is_none());
+            assert!(open().recover_interrupted(None, "dev", now).unwrap().is_none());
             assert_eq!(open().begin(op).unwrap(), recovered);
         }
         std::fs::remove_file(path).unwrap();
+    }
+
+    /// An operation from v1.0.0 to 2.0.0 whose activation has started.
+    fn activating() -> (TempDir, UpdateOperationStore) {
+        let dir = tempdir_in(std::env::temp_dir().to_str().unwrap(), "mr-update-activating-").unwrap();
+        let store = UpdateOperationStore::new(&format!("{}/operation.json", dir.0));
+        let now = Time::from_unix(1_800_000_000, 0);
+        let op = UpdateOperation { id: "upd-1".into(), from_version: "v1.0.0".into(), target_version: "2.0.0".into(), started_at: now, ..Default::default() };
+        store.begin(op).unwrap();
+        store.advance("upd-1", UpdateState::Activating, now).unwrap();
+        (dir, store)
+    }
+
+    fn slots(current: &str, previous: &str, pending: &str) -> SlotState {
+        SlotState { current: current.into(), previous: previous.into(), pending: pending.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn a_restart_reports_success_only_when_the_new_release_is_running() {
+        use UpdateState::{RecoveryRequired, RolledBack, Succeeded};
+        let bootstrap = "0.0.0+bootstrap.abc";
+        for (state, running, expected) in [
+            (slots("2.0.0", "1.0.0", ""), "v2.0.0", Succeeded),
+            // The pointer moved, but the previous build is still the one running.
+            (slots("2.0.0", "1.0.0", ""), "v1.0.0", RecoveryRequired),
+            (slots("2.0.0", "1.0.0", ""), "dev", RecoveryRequired),
+            (SlotState { installation_pending: true, ..slots("2.0.0", "1.0.0", "") }, "v2.0.0", RecoveryRequired),
+            (slots("1.0.0", "2.0.0", ""), "v1.0.0", RolledBack),
+            (slots(bootstrap, "2.0.0", ""), "v1.0.0", RolledBack),
+            // Never switched, so nothing was rolled back either.
+            (slots("1.0.0", "0.9.0", "2.0.0"), "v1.0.0", RecoveryRequired),
+        ] {
+            let (_dir, store) = activating();
+            let now = Time::from_unix(1_800_000_060, 0);
+            let recovered = store.recover_interrupted(Some(&state), running, now).unwrap().unwrap();
+            assert_eq!(recovered.state, expected, "{state:?} running {running}");
+            assert_eq!(recovered.completed_at, Some(now));
+            assert_eq!(UpdateOperationStore::new(&store.path).current().unwrap(), Some(recovered));
+        }
+    }
+
+    #[test]
+    fn an_updater_that_refuses_before_the_restart_ends_the_operation() {
+        for (state, running, expected, code) in [
+            (slots("1.0.0", "0.9.0", "2.0.0"), "v1.0.0", UpdateState::Failed, "activation_failed"),
+            (slots("1.0.0", "2.0.0", ""), "v1.0.0", UpdateState::RolledBack, "activation_rolled_back"),
+            // The updater reported a failure: never turn that into a success.
+            (slots("2.0.0", "1.0.0", ""), "v2.0.0", UpdateState::RecoveryRequired, "activation_unconfirmed"),
+        ] {
+            let (_dir, store) = activating();
+            let now = Time::from_unix(1_800_000_060, 0);
+            assert_eq!(store.activation_helper_failed("upd-1", Some(&state), running, now).unwrap(), code);
+            assert_eq!(store.current().unwrap().unwrap().state, expected);
+            // A finished record is final, and the next update is no longer blocked.
+            assert!(store.activation_helper_failed("upd-1", None, running, now).is_err());
+            assert!(store.begin(UpdateOperation { id: "upd-2".into(), ..Default::default() }).is_ok());
+        }
     }
 
     #[test]
@@ -987,7 +1111,7 @@ mod tests {
         assert!(is::<ErrUpdateInProgress>(&store.begin(UpdateOperation { id: "upd-2".into(), ..Default::default() }).unwrap_err()));
         store.advance("upd-1", UpdateState::Activating, now).unwrap();
         let fresh = UpdateOperationStore::new(path.to_str().unwrap());
-        let recovered = fresh.recover_interrupted(now).unwrap().unwrap();
+        let recovered = fresh.recover_interrupted(None, "dev", now).unwrap().unwrap();
         assert_eq!((recovered.state, recovered.error_code.as_str()), (UpdateState::RecoveryRequired, "interrupted_during_activation"));
         std::fs::remove_file(path).ok();
     }

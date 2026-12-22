@@ -10,6 +10,7 @@ use super::*;
 const OPERATION_JOURNAL_VERSION: i64 = 1;
 const OPERATION_JOURNAL_NAME: &str = "operation.json";
 const INSTALLATION_JOURNAL: &str = "installation.json";
+const STAGING_PREFIX: &str = ".staging-";
 
 crate::sentinel!(
     ErrUnknownInstalledVersion,
@@ -96,12 +97,17 @@ impl SlotManager {
             validate_forward_upgrade(&manifest.version, &floor)?;
             let slots = join(&self.root, "slots");
             let final_dir = join(&slots, &manifest.version);
-            match std::fs::metadata(&final_dir) {
-                Ok(_) => return Err(errorf!("release version is already staged")),
-                Err(err) if err.kind() != std::io::ErrorKind::NotFound => return Err(err.into()),
-                Err(_) => {}
+            remove_abandoned_staging(&slots)?;
+            match std::fs::symlink_metadata(&final_dir) {
+                Ok(_) if [&state.current, &state.previous, &state.pending].contains(&&manifest.version) => {
+                    return Err(errorf!("release version is already staged"));
+                }
+                Ok(meta) if !meta.is_dir() => return Err(errorf!("existing release slot is not a directory")),
+                Ok(_) => discard_unreferenced_slot(&slots, &final_dir)?,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(err.into()),
             }
-            let temp = TempDir(fsutil::mkdir_temp(&slots, ".staging-")?);
+            let temp = TempDir(fsutil::mkdir_temp(&slots, STAGING_PREFIX)?);
             // Keep unverified bytes private, including across source races.
             #[cfg(all(test, unix))]
             tests::before_copy(&temp.0);
@@ -557,6 +563,28 @@ fn remove_if_exists(path: &str) -> Result<()> {
     }
 }
 
+/// Deletes copies left by a stage that lost power. Only the holder of the slot
+/// lock creates them, so none can belong to a running operation.
+fn remove_abandoned_staging(slots: &str) -> Result<()> {
+    for entry in std::fs::read_dir(slots)? {
+        let entry = entry?;
+        if entry.file_name().to_string_lossy().starts_with(STAGING_PREFIX) && entry.file_type()?.is_dir() {
+            std::fs::remove_dir_all(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
+/// Clears a slot that power loss left behind after its rename but before the
+/// pending marker. Its contents are not trusted: the caller stages the verified
+/// source again. The rename takes the version name away in one step, so an
+/// interrupted deletion cannot leave a partial tree that looks like a release.
+fn discard_unreferenced_slot(slots: &str, dir: &str) -> Result<()> {
+    let trash = TempDir(fsutil::mkdir_temp(slots, STAGING_PREFIX)?);
+    std::fs::rename(dir, join(&trash.0, "abandoned")).map_err(|e| wrapf("retire unreferenced release slot", e))?;
+    fsutil::sync_dir(slots).map_err(|e| wrapf("sync retired release slot", e))
+}
+
 fn normalize_copied_file(root: &str, relative: &str) -> Result<()> {
     fsutil::chmod(&join(root, relative), appliance_file_mode(relative))?;
     let mut dir = filepath::dir(relative);
@@ -679,6 +707,57 @@ mod tests {
             manifest.files_mut().insert(role.path.clone(), fsutil::sha256_file(&path).unwrap());
         }
         manifest
+    }
+
+    #[test]
+    fn staging_recovers_a_slot_whose_pending_marker_was_lost() {
+        let base = TempDir(fsutil::mkdir_temp(std::env::temp_dir().to_str().unwrap(), "mr-stage-retry-").unwrap());
+        let source = join(&base.0, "source");
+        let (public, private) = generate_key_pair().unwrap();
+        let manager = SlotManager { root: join(&base.0, "root"), trusted_key: public };
+        let mut manifest = payload(&source);
+        manifest.version = "0.5.0".into();
+        sign_manifest(&mut manifest, &private).unwrap();
+        manager.stage(&source, Some(&manifest)).unwrap();
+        let slots = join(&manager.root, "slots");
+        let slot = join(&slots, "0.5.0");
+
+        // A referenced slot is never replaced.
+        assert!(manager.stage(&source, Some(&manifest)).unwrap_err().to_string().contains("already staged"));
+
+        // The slot rename survived a power loss, the pending marker did not,
+        // and nothing vouches for the bytes any more.
+        manager.save_state(&SlotState::default()).unwrap();
+        let file = join(&slot, manifest.files().keys().next().unwrap());
+        std::fs::write(&file, b"torn write").unwrap();
+        std::fs::write(join(&slot, "unlisted"), b"extra").unwrap();
+        std::fs::create_dir_all(join(&slots, ".staging-interrupted/bin")).unwrap();
+        manager.stage(&source, Some(&manifest)).unwrap();
+        assert_eq!(manager.state().unwrap().pending, "0.5.0");
+        validate_release_candidate(&slot, Some(&manifest), &manager.trusted_key).unwrap();
+        assert!(std::fs::metadata(join(&slot, "unlisted")).is_err());
+        assert_eq!(std::fs::read_dir(&slots).unwrap().count(), 1, "abandoned staging copies must be deleted");
+
+        manager.activate("0.5.0").unwrap();
+        assert!(manager.stage(&source, Some(&manifest)).is_err());
+        assert!(std::fs::metadata(&slot).unwrap().is_dir());
+    }
+
+    #[test]
+    fn staging_refuses_a_slot_path_that_is_not_a_directory() {
+        let base = TempDir(fsutil::mkdir_temp(std::env::temp_dir().to_str().unwrap(), "mr-stage-link-").unwrap());
+        let source = join(&base.0, "source");
+        let (public, private) = generate_key_pair().unwrap();
+        let manager = SlotManager { root: join(&base.0, "root"), trusted_key: public };
+        manager.ensure_root().unwrap();
+        let mut manifest = payload(&source);
+        manifest.version = "0.5.0".into();
+        sign_manifest(&mut manifest, &private).unwrap();
+        let elsewhere = join(&base.0, "elsewhere");
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, join(&join(&manager.root, "slots"), "0.5.0")).unwrap();
+        assert!(manager.stage(&source, Some(&manifest)).unwrap_err().to_string().contains("not a directory"));
+        assert!(std::fs::metadata(&elsewhere).unwrap().is_dir());
     }
 
     #[test]

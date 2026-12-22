@@ -15,8 +15,8 @@
     "in the same pull request and document the one-time installer step - never relax the",
     "byte-identity check to make a release pass."
   ],
-  "bootstrap_baseline_ref": "v0.3.1",
-  "bootstrap_baseline_version": "0.3.1",
+  "bootstrap_baseline_ref": "v0.5.0",
+  "bootstrap_baseline_version": "0.5.0",
   "bootstrap_commands": [
     "router-update",
     "router-recovery",
@@ -26,9 +26,9 @@
     "amd64",
     "arm64"
   ],
-  "bootstrap_change_acknowledged_version": "0.5.0",
-  "bootstrap_change_reason": "v0.5.0 includes the unpublished v0.4.2 changes plus changes to shared persistence, configuration validation, recovery and firstboot tools. Bootstrap programs live outside the A/B slot. Appliances at or below v0.4.2 require the full signed installer. Keep the runtime byte-identity check and move the baseline only after signed publication.",
-  "requires_full_installer_from": "0.4.2",
+  "bootstrap_change_acknowledged_version": "0.5.1",
+  "bootstrap_change_reason": "v0.5.1 changes all three bootstrap programs: router-update can stage a version again after a power loss, router-recovery chooses the last good snapshot by revision, and the shared store and generators linked into router-setup changed (durable TOTP replay protection, audit order, dashboard firewall rules, DNS cache size). Appliances at or below v0.5.0 require the full signed installer once; keep the runtime byte-identity check.",
+  "requires_full_installer_from": "0.5.0",
   "deterministic_bootstrap_since": "0.1.7",
   "deterministic_bootstrap_note": [
     "Releases up to and including v0.1.6 were built without -buildvcs=false, so Go stamped the",

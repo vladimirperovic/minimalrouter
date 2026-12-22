@@ -262,7 +262,7 @@ architecture=amd64
 install_model=golden-image
 installed_kernel=$INSTALLED_KERNEL_RELEASE
 installer_kernel=$INSTALLER_KERNEL_RELEASE
-kernel_security_floor=CVE-2026-98432:6.18.56
+kernel_security_floor=CVE-2026-98432:7.3.9
 EOF
 cp "$GOLDEN_IMAGE" "$INJECT_DIR/minimalrouter/golden.img.gz"
 cp "$GOLDEN_SHA" "$INJECT_DIR/minimalrouter/golden.img.gz.sha256"

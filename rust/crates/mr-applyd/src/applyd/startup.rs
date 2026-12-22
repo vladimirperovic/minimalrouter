@@ -53,6 +53,13 @@ pub(crate) fn run_if_requested() {
         log::error!("applyd startup hardening failed closed: {}", err);
         std::process::exit(1);
     }
+    // Before the first service starts, so that all of them inherit it.
+    #[cfg(target_os = "linux")]
+    if let Err(err) = super::confine::confine_service() {
+        fail_closed_startup(&SystemConfig::default());
+        log::error!("applyd confinement failed closed: {}", err);
+        std::process::exit(1);
+    }
     let hooks = StartupHooks {
         load_last_good: &load_last_good,
         pending_exists: &pending_confirmation_exists,
@@ -139,7 +146,7 @@ pub(crate) fn restore_first_run_runtime() -> Result<()> {
     // Optional credentials are not materialised before the administrator opts in.
     for name in ["dnsmasq", "adblock", "resolv-conf", "nftables"] {
         let item = &generated[name];
-        atomic_write(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install first-run {}", name), e))?;
+        install_file(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install first-run {}", name), e))?;
     }
     prepare_dnsmasq_lease_state().map_err(|e| wrapf("prepare first-run DHCP lease state", e))?;
     apply_kernel_hardening(&cfg)?;
@@ -201,7 +208,7 @@ pub(crate) fn restore_last_good_runtime(cfg: &SystemConfig) -> Result<()> {
     prepare_dnsmasq_lease_state().map_err(|e| wrapf("prepare startup DHCP lease state", e))?;
     for name in RESTORE_ARTIFACTS {
         let item = &generated[name];
-        atomic_write(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install startup {}", name), e))?;
+        install_file(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install startup {}", name), e))?;
     }
     apply_kernel_hardening(cfg)?;
     let _ = run_fixed("/sbin/rc-service", &["hostapd", "stop"]);

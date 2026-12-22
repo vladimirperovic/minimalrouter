@@ -37,15 +37,15 @@ set records 0
 set deliveries 0
 foreach {ending_name ending} [list LF "\n" CRLF "\r\n" CRCRLF "\r\r\n" CR "\r"] {
     foreach {release accepted} {
-        6.18.56-0-lts 1
-        6.18.59-0-lts 1
-        6.18.55-0-lts 0
-        6.18.059-0-lts 0
-        6.19.59-0-lts 0
-        6.18.59-0-virt 0
-        6.18.59-0-lts-extra 0
-        {6.18.59-0-lts garbage} 0
-        {6.18.59-0-lts } 0
+        7.3.9-0-lts 1
+        7.3.10-0-lts 1
+        7.3.8-0-lts 0
+        7.3.010-0-lts 0
+        6.18.70-0-lts 0
+        7.3.10-0-virt 0
+        7.3.10-0-lts-extra 0
+        {7.3.10-0-lts garbage} 0
+        {7.3.10-0-lts } 0
         not-a-kernel 0
     } {
         set prefix "boot noise\r\nlocalhost:~# RUNNING_KERNEL_RELEASE=$release"
@@ -68,7 +68,7 @@ foreach {ending_name ending} [list LF "\n" CRLF "\r\n" CRCRLF "\r\r\n" CR "\r"] 
 }
 
 foreach incomplete [list "" "RUNNING_KERNEL_RELEASE=" "RUNNING_KERNEL_RELEASE=\r\n" \
-        "RUNNING_KERNEL_RELEASE=6.18.59-0-lts" "OTHER_KERNEL_RELEASE=6.18.59-0-lts\r\n"] {
+        "RUNNING_KERNEL_RELEASE=7.3.10-0-lts" "OTHER_KERNEL_RELEASE=7.3.10-0-lts\r\n"] {
     check_capture $pattern $incomplete 0 "" "missing or incomplete record"
 }
 

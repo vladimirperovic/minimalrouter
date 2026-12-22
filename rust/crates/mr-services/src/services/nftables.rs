@@ -115,10 +115,10 @@ fn write_known_wg_peer_endpoint_input_rules(buf: &mut String, cfg: &SystemConfig
 
 /// The IPv4 members of `trusted_networks` as disjoint nftables prefixes.
 ///
-/// routerd applies the trusted-network boundary itself, per request. sshd has
-/// no such gate, so for SSH the boundary has to be the packet policy: without
-/// it, narrowing `trusted_networks` to one management host would close the
-/// Dashboard to the rest of the LAN and leave root password login open to it.
+/// Both management ports use them. sshd has no trusted-network gate of its own,
+/// so for SSH the packet policy is the boundary. routerd checks every request
+/// again, but only after TCP, TLS and HTTP parsing; dropping other sources here
+/// keeps that code out of their reach.
 pub fn trusted_ipv4_sources(cfg: &SystemConfig) -> Vec<String> {
     let networks: Vec<IPNet> =
         cfg.trusted_networks.iter().filter_map(|entry| net::parse_cidr(entry)).map(|(_, n)| n).filter(|n| n.ip.to4().is_some()).collect();
@@ -159,6 +159,26 @@ fn write_ssh_accept(buf: &mut String, cfg: &SystemConfig, interface: &str) {
     }
     let _ = writeln!(buf, "    # No later rule, custom input allows included, may reopen SSH on {interface} for other sources");
     let _ = writeln!(buf, "    iifname \"{interface}\" tcp dport 22 drop");
+}
+
+/// The dashboard from one interface: like SSH, accepted only from the IPv4
+/// trusted networks, with a drop that no later custom allow can bypass. New
+/// connections are limited per source address: one shared limit would let any
+/// single device use it up and keep the administrator out.
+fn write_https_accept(buf: &mut String, cfg: &SystemConfig, interface: &str, meter: &str) {
+    let port = cfg.system.https_port;
+    let trusted = trusted_ipv4_sources(cfg);
+    if trusted.is_empty() {
+        let _ = writeln!(buf, "    # The dashboard is closed on {}: trusted_networks lists no IPv4 network", interface);
+    } else {
+        let sources = trusted.join(", ");
+        let _ = writeln!(
+            buf,
+            "    iifname \"{interface}\" ip saddr {{ {sources} }} tcp dport {port} ct state new meter {meter} {{ ip saddr timeout 10s limit rate over 30/second burst 60 packets }} drop"
+        );
+        let _ = writeln!(buf, "    iifname \"{interface}\" ip saddr {{ {sources} }} tcp dport {port} accept");
+    }
+    let _ = writeln!(buf, "    iifname \"{interface}\" tcp dport {port} drop");
 }
 
 /// The IPv4 broadcast address of a CIDR, or "" when not a valid IPv4 network.
@@ -529,7 +549,7 @@ pub fn generate_nftables(cfg: &SystemConfig) -> Result<String> {
         let _ = writeln!(buf, "    iifname \"ppp*\" udp dport {port} accept");
         buf.push_str("    # Authenticated tunnel services\n");
         let _ = writeln!(buf, "    iifname \"{wg}\" ip saddr != {wg_network} drop");
-        let _ = writeln!(buf, "    iifname \"{wg}\" tcp dport {} accept", cfg.system.https_port);
+        write_https_accept(&mut buf, cfg, wg, "https_wg_rate");
         write_ssh_accept(&mut buf, cfg, wg);
         let _ = writeln!(buf, "    iifname \"{wg}\" udp dport 53 accept");
         let _ = writeln!(buf, "    iifname \"{wg}\" tcp dport 53 accept\n");
@@ -548,8 +568,7 @@ pub fn generate_nftables(cfg: &SystemConfig) -> Result<String> {
     if !lan.is_empty() {
         let _ = writeln!(buf, "    # Allow essential network services from LAN ({}) only", lan);
         if cfg.system.management_access != "wireguard_only" {
-            let _ = writeln!(buf, "    iifname \"{}\" tcp dport {} ct state new limit rate over 30/second burst 60 packets drop", lan, cfg.system.https_port);
-            let _ = writeln!(buf, "    iifname \"{}\" tcp dport {} accept", lan, cfg.system.https_port);
+            write_https_accept(&mut buf, cfg, lan, "https_lan_rate");
             write_ssh_accept(&mut buf, cfg, lan);
         } else {
             buf.push_str("    # Management HTTPS is intentionally unavailable on LAN; use WireGuard\n");
@@ -839,6 +858,41 @@ mod tests {
         cfg.system.management_access = "wireguard_only".into();
         let rules = input_rules(&generate_nftables(&cfg).unwrap());
         assert!(!rules.iter().any(|r| r.contains("\"eth1\"") && r.contains("dport 22")));
+    }
+
+    #[test]
+    fn dashboard_is_reachable_only_from_trusted_networks_with_a_limit_per_source() {
+        let mut cfg = crate::config::default_config();
+        cfg.wan.enabled = true;
+        cfg.wireguard.enabled = true;
+        cfg.trusted_networks = vec!["192.168.1.10/32".to_string(), "10.8.0.0/24".to_string()].into();
+        cfg.firewall.custom_rules = vec![custom_input_allow("dashboard", "tcp", 8443), custom_input_allow("everything", "any", 0)].into();
+        let rules = input_rules(&generate_nftables(&cfg).unwrap());
+        for (iface, meter) in [("eth1", "https_lan_rate"), ("wg0", "https_wg_rate")] {
+            let trusted = format!("iifname \"{iface}\" ip saddr {{ 192.168.1.10/32, 10.8.0.0/24 }} tcp dport 8443");
+            let accept = rules.iter().position(|r| *r == format!("{trusted} accept")).expect("trusted dashboard accept");
+            assert_eq!(
+                rules[accept - 1],
+                format!("{trusted} ct state new meter {meter} {{ ip saddr timeout 10s limit rate over 30/second burst 60 packets }} drop")
+            );
+            assert_eq!(rules[accept + 1], format!("iifname \"{iface}\" tcp dport 8443 drop"));
+        }
+        // Neither custom allow is evaluated before the drop of its interface.
+        let drop = rules.iter().position(|r| r == "iifname \"eth1\" tcp dport 8443 drop").unwrap();
+        let custom: Vec<usize> = rules.iter().enumerate().filter(|(_, r)| r.contains("counter name mr_rule_")).map(|(i, _)| i).collect();
+        assert_eq!(custom.len(), 2);
+        assert!(custom.iter().all(|i| *i > drop), "{rules:?}");
+        assert!(!rules.iter().any(|r| r.contains("dport 8443 ct state new limit")), "a shared limit lets one device lock out the rest");
+
+        cfg.system.management_access = "wireguard_only".into();
+        let rules = input_rules(&generate_nftables(&cfg).unwrap());
+        assert!(!rules.iter().any(|r| r.contains("\"eth1\"") && r.contains("dport 8443") && r.contains("ip saddr")));
+
+        cfg.system.management_access = "lan_only".into();
+        cfg.trusted_networks = vec!["fd00::/8".to_string()].into();
+        let nft = generate_nftables(&cfg).unwrap();
+        assert!(nft.contains("# The dashboard is closed on eth1: trusted_networks lists no IPv4 network"));
+        assert!(!input_rules(&nft).iter().any(|r| r.contains("dport 8443 accept")));
     }
 
     #[test]

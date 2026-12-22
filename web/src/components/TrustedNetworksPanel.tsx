@@ -85,8 +85,8 @@ export default function TrustedNetworksPanel({ onError }: Props) {
       {untrustedTunnel && (
         <div className="trusted-networks-notice" role="status">
           <p>
-            WireGuard is on, but its network <code>{untrustedTunnel}</code> is not trusted. Remote devices can open the
-            dashboard page through the tunnel, yet cannot sign in or manage the router until you trust it.
+            WireGuard is on, but its network <code>{untrustedTunnel}</code> is not trusted. Remote devices cannot reach
+            this dashboard through the tunnel until you trust it.
           </p>
           <button className="button secondary" disabled={saving || readOnly} onClick={() => persist("add", untrustedTunnel)} type="button">
             Trust WireGuard network

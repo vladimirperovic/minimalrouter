@@ -93,7 +93,7 @@ async function stubDashboard(page: Page) {
     up_samples: 86_374,
     uptime_percent: 99.9699,
     outages: 3,
-    public_ip_changes: [{ timestamp: "2026-08-18T03:14:00Z", old_ip: "77.46.245.108", new_ip: "203.0.113.25" }],
+    public_ip_changes: [{ timestamp: "2026-08-18T03:14:00Z", old_ip: "198.51.100.108", new_ip: "203.0.113.25" }],
   }));
   await page.route("**/api/v1/snapshots", (route) => json(route, []));
   await page.route("**/api/v1/transactions/pending", (route) => json(route, {}));
@@ -124,7 +124,7 @@ test("Gateway Health exposes measured availability, IP changes and fixed recover
   await expect(page.locator(".gateway-quality")).toContainText("3 outages");
   const ipHistory = page.locator(".gateway-ip-history");
   await ipHistory.locator("summary").click();
-  await expect(ipHistory.getByText("77.46.245.108", { exact: true })).toBeVisible();
+  await expect(ipHistory.getByText("198.51.100.108", { exact: true })).toBeVisible();
   await expect(ipHistory.getByText("203.0.113.25", { exact: true })).toBeVisible();
 
   await page.locator(".gateway-service-controls > summary").click();

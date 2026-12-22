@@ -81,8 +81,18 @@ subtle.workspace = true
 tar.workspace = true
 ureq.workspace = true
 
+[dev-dependencies]
+hmac.workspace = true
+sha1.workspace = true
+
 [target."cfg(unix)".dependencies]
 signal-hook.workspace = true
+
+# Argon2 is deliberately expensive; unoptimised it takes most of the test time.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 
 [profile.release]
 # Matches the Go release build (-trimpath -ldflags="-s -w"): no symbols.

@@ -508,7 +508,7 @@ impl Server {
     pub(crate) fn handle_dns_activity_clear(&self, r: &mut Request<'_>) -> Response {
         let Some(collector) = self.subsystems().dns_collector.clone() else { return Response::error("DNS activity is unavailable", 503) };
         if collector.clear().is_err() {
-            return Response::error("DNS activity history could not be deleted", 500);
+            return Response::error("DNS activity history could not be deleted completely; try again", 500);
         }
         self.append_audit("dns_activity.history_cleared", &audit_actor(&r.remote_addr), HashMap::new());
         write_json(200, &json!({"cleared": true}))

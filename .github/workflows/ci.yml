@@ -71,6 +71,8 @@ jobs:
           sh -n packaging/alpine/install-dist.sh
           sh -n packaging/alpine/install-dist_test.sh
           sh -n packaging/alpine/slot-exec
+          sh -n packaging/alpine/check-services.sh
+          sh -n packaging/alpine/check-services_test.sh
           sh -n packaging/alpine/firstboot-ready
           sh -n packaging/alpine/firstboot_test.sh
           sh -n packaging/alpine/prune-kernel-modules.sh
@@ -90,6 +92,7 @@ jobs:
           sh packaging/alpine/install-dist_test.sh
           sh packaging/alpine/firstboot_test.sh
           sh packaging/alpine/slot-exec_test.sh
+          sh packaging/alpine/check-services_test.sh
           sh packaging/alpine/prune-kernel-modules_test.sh
           sh packaging/alpine/check-kernel-security_test.sh
           sh packaging/alpine/check-openssh-security_test.sh

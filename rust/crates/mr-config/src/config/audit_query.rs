@@ -73,14 +73,13 @@ pub struct AuditPage {
     pub notice: String,
 }
 
-/// The raw SQLite timestamp preserves the indexed key exactly, including
-/// fractional precision. No OFFSET means concurrent inserts do not duplicate
-/// older pages.
-#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+/// The insertion sequence of the last event on a page. No OFFSET means
+/// concurrent inserts do not duplicate older pages.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct AuditCursor {
-    #[serde(rename = "t")]
-    timestamp: String,
-    id: String,
+    #[serde(rename = "s")]
+    sequence: i64,
 }
 
 fn decode_audit_cursor(value: &str) -> Result<AuditCursor> {
@@ -91,7 +90,7 @@ fn decode_audit_cursor(value: &str) -> Result<AuditCursor> {
     }
     let data = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(value).map_err(|_| invalid())?;
     let cursor: AuditCursor = json::unmarshal(&data).map_err(|_| invalid())?;
-    if cursor.timestamp.is_empty() || cursor.timestamp.len() > 96 || !cursor.id.starts_with("audit-") || cursor.id.len() > 128 {
+    if cursor.sequence < 1 {
         return Err(invalid());
     }
     Ok(cursor)
@@ -159,7 +158,7 @@ impl SQLiteStore {
             clauses.push("timestamp <= ?");
             args.push(Value::Text(until.utc().go_string()));
         }
-        let base = format!(" FROM (SELECT *, {} AS category FROM audit_events) WHERE ", AUDIT_CATEGORY_SQL);
+        let base = format!(" FROM (SELECT rowid AS sequence, *, {} AS category FROM audit_events) WHERE ", AUDIT_CATEGORY_SQL);
         {
             let sql = format!("SELECT category, count(*){}{} GROUP BY category", base, clauses.join(" AND "));
             let mut stmt = tx.prepare(&sql).map_err(sql_err)?;
@@ -186,19 +185,14 @@ impl SQLiteStore {
         }
         if !q.cursor.is_empty() {
             let cursor = decode_audit_cursor(&q.cursor)?;
-            clauses.push("(timestamp < ? OR (timestamp = ? AND id < ?))");
-            args.push(Value::Text(cursor.timestamp.clone()));
-            args.push(Value::Text(cursor.timestamp));
-            args.push(Value::Text(cursor.id));
+            clauses.push("sequence < ?");
+            args.push(Value::Integer(cursor.sequence));
         }
         args.push(Value::Integer(q.limit + 1));
         let mut last = AuditCursor::default();
         {
-            let sql = format!(
-                "SELECT id,event_type,actor,timestamp,details_json,category,CAST(timestamp AS TEXT){}{} ORDER BY timestamp DESC,id DESC LIMIT ?",
-                base,
-                clauses.join(" AND ")
-            );
+            let sql =
+                format!("SELECT id,event_type,actor,timestamp,details_json,category,sequence{}{} ORDER BY sequence DESC LIMIT ?", base, clauses.join(" AND "));
             let mut stmt = tx.prepare(&sql).map_err(sql_err)?;
             let mut rows = stmt.query(rusqlite::params_from_iter(args.iter())).map_err(sql_err)?;
             while let Some(row) = rows.next().map_err(sql_err)? {
@@ -208,7 +202,7 @@ impl SQLiteStore {
                 let timestamp: String = row.get(3).map_err(sql_err)?;
                 let details: String = row.get(4).map_err(sql_err)?;
                 let category: String = row.get(5).map_err(sql_err)?;
-                let raw_time: String = row.get(6).map_err(sql_err)?;
+                let sequence: i64 = row.get(6).map_err(sql_err)?;
                 if page.events.len() as i64 == q.limit {
                     page.has_more = true;
                     break;
@@ -216,13 +210,13 @@ impl SQLiteStore {
                 let details: Option<BTreeMap<String, String>> = json::unmarshal(details.as_bytes())?;
                 page.events.push(AuditEvent {
                     category,
-                    id: id.clone(),
+                    id,
                     event_type,
                     actor,
                     timestamp: Time::parse_sqlite(&timestamp).ok_or_else(|| errorf!("unparseable audit timestamp"))?,
                     details: details.unwrap_or_default(),
                 });
-                last = AuditCursor { timestamp: raw_time, id };
+                last = AuditCursor { sequence };
             }
         }
         if page.has_more {

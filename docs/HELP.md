@@ -6,7 +6,7 @@ This guide explains the appliance for people who do not need to know Linux netwo
 
 There are two recommended deployment paths.
 
-### Option A — v0.5.0 Golden ISO install
+### Option A — v0.5.1 Golden ISO install
 
 Use the Golden Appliance ISO when you want the cleanest, most repeatable AMD64/Proxmox deployment.
 
@@ -138,7 +138,7 @@ The firewall is stateful and default-deny on WAN. Unsolicited Internet traffic i
 
 Choose **Read-only session** at sign-in to inspect the router without changing its state. The same administrator password and two-factor checks apply. The router enforces this mode for the session. Sign out and sign in with the option unchecked to make changes.
 
-Trusted Networks restrict which local sources may even reach the management surface. TOTP adds a rotating second factor to login. Security events show authentication and policy activity without request bodies or secrets. Port forwards are surfaced as deliberate exposure and recovery actions remain separated from ordinary configuration.
+Trusted Networks restrict which local sources may even reach the management surface. TOTP adds a rotating second factor to login; each code works once. Twenty wrong codes in an hour, entered with the correct password, block TOTP sign-in until the hour ends or the password changes. If you did not enter them, someone knows your password: change it. Security events show authentication and policy activity without request bodies or secrets. Port forwards are surfaced as deliberate exposure and recovery actions remain separated from ordinary configuration.
 
 ## QoS / Smart Queue Management
 
@@ -150,7 +150,7 @@ Use **Test speed** to measure the connection. The test uses Internet data and br
 
 WireGuard provides encrypted remote access to the router and selected local networks. Each remote device gets its own peer. Generated client private material is shown once; save the configuration or QR code when it is created. Disable or delete a peer when a device is lost or no longer trusted.
 
-To manage the router through the tunnel, its network (10.8.0.0/24 by default) must also be in **Trusted networks** on the Security page; until then a peer can open the dashboard page but cannot sign in. The Security page offers **Trust WireGuard network** while the tunnel is on and untrusted. WireGuard-only management is refused unless the tunnel network is trusted, because no device could sign in afterwards.
+To manage the router through the tunnel, its network (10.8.0.0/24 by default) must also be in **Trusted networks** on the Security page; until then the firewall drops its connections to the dashboard. The Security page offers **Trust WireGuard network** while the tunnel is on and untrusted. WireGuard-only management is refused unless the tunnel network is trusted, because no device could reach the router afterwards.
 
 Enable WAN and save a Dynamic DNS hostname before adding a device. The one-time configuration closes when you select **Done**, leave WireGuard, or delete the peer. Generating a replacement invalidates the previous configuration.
 
@@ -165,6 +165,8 @@ The outbound client tunnel connects this router to another site. The policy is i
 Dynamic DNS keeps a hostname pointed at a changing public IP. This is useful for WireGuard endpoints when the ISP does not provide a static address. Minimal Router supports the configured providers without requiring the management UI to be exposed publicly.
 
 Choose **No-IP** or **Cloudflare** and save the settings before enabling updates. Switching providers requires a new credential. The enable switch always controls the saved provider.
+
+Saving is refused when the provider rejects the login. It does not detect a hostname the provider does not know or a provider that cannot be reached, so wait until the page shows **In sync**.
 
 ## Squid authenticated forward proxy
 

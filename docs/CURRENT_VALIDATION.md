@@ -5,12 +5,60 @@ evidence, lab evidence and real owner-Proxmox/ISP evidence are kept separate.
 Per-release history is in [`CHANGELOG.md`](../CHANGELOG.md); older dated reports
 are in the git history.
 
-## Release line: v0.5.0 candidate
+## Release line: v0.5.1 candidate
 
-The [v0.5.0 preparation](releases/v0.5.0.md) includes the unpublished v0.4.2
-changes. Release qualification requires the
-exact-commit checks in [the release process](RELEASE_PROCESS.md), the complete
-unfiltered Lab and the full install test against the signed release ISO.
+The [v0.5.1 preparation](releases/v0.5.1.md) contains the dashboard work merged on
+2026-12-15, fixes in `routerd` and the bootstrap tools, a confined privileged
+helper and the move to Alpine 3.25.1 with Linux 7.3.10. Release qualification
+requires the exact-commit checks in [the release process](RELEASE_PROCESS.md), the
+complete unfiltered Lab and the full install test against the signed release ISO.
+
+### Local checks on 2026-12-21 and 2026-12-22
+
+The working tree was based on `40b5553`. These results include uncommitted
+changes and do not identify a releasable commit.
+
+- The Rust workspace tests passed on Windows with the slow cases enabled (272
+  passed) and on Alpine 3.25.1, x86-64 musl (307 passed). The opt-in capacity and
+  performance tests were not run. Formatting and Clippy with warnings as errors
+  passed on Windows with Rust 1.99.1.
+- The Dashboard passed lint, type checking, production build, its unit tests and
+  328 Chromium desktop tests, with 6 skipped.
+- All packaging and installer tests passed on Alpine.
+
+### QEMU installation and network lab on 2026-12-22
+
+An ISO built from this working tree and signed with a throwaway lab key was
+installed on a blank 8 GiB disk in QEMU. The router ran Alpine 3.25.1 with
+`linux-lts` 7.3.10-0 against a lab PPPoE provider.
+
+- The complete GitHub lab suite passed: 39 passed, none failed or skipped. It
+  includes a scan of all 65,535 TCP ports on the WAN address, rollback of an
+  unconfirmed change, killed daemons, PPPoE reconnects, a one-minute soak, a warm
+  reboot and an abrupt reset. The regular workflow soaks for five minutes.
+- Every thread of `router-applyd`, and dnsmasq, pppd, Squid and inadyn, ran with
+  the reduced capabilities, no new privileges and the system-call filter. hostapd
+  was checked in an earlier build on a simulated radio.
+- From inside the confinement, attempts to change programs, init scripts, cron,
+  SSH, doas, the trust key, the database, update slots or raw disks were refused.
+  So were attempts to load a module, mount, change namespaces or create set-ID
+  files, and to read the database, slots or raw disks. Reading `/etc/shadow` and
+  the SSH host keys still works.
+- Squid, QoS with CAKE and fq_codel, WireGuard, DNS activity, device pause, static
+  leases and Dynamic DNS worked while confined. CAKE returned after a PPPoE
+  reconnect. The WireGuard network reached the dashboard only while it was trusted.
+  Dynamic DNS used a provider inside the lab.
+- The `inadyn` package of Alpine 3.25 ended with an illegal instruction on every
+  start, also outside the confinement. The image and installer checks now cover it.
+
+These results are not the exact-commit Appliance ISO and Lab workflows, and no
+physical router, real provider or real Wi-Fi hardware was used.
+
+## Published v0.5.0 evidence
+
+v0.5.0 was published on 2026-12-13 with the unpublished v0.4.2 changes. Its
+[signed release workflow](https://github.com/vladimirperovic/minimalrouter/actions/runs/49081863343)
+passed, including the production boot of the release ISO.
 
 ### Local checks on 2026-12-12
 
@@ -270,7 +318,7 @@ Every v0.3.3-or-earlier appliance needs the full signed distribution installer
 for the Rust bootstrap transition. It does not upgrade the existing Alpine
 branch or kernel. Moving to the new Golden OS uses a blank replacement disk;
 existing OS installations need a separate vendor kernel update and reboot.
-See [installation](INSTALLATION.md#upgrading-to-v040).
+See [installation](INSTALLATION.md#upgrading-to-v051).
 
 The QEMU lab uses synthetic credentials, network namespaces and disposable
 disks. It does not establish owner-ISP PPPoE compatibility, physical NIC
@@ -428,10 +476,10 @@ Findings from this test that v0.3.2 fixes: sign-in
 refused at ≥90 % disk, WireGuard peers unable to sign in with the default trusted
 networks, an off-centre confirmation dialog, a stale `/etc/minimalrouter/VERSION`
 after the full installer, and a misleading DNS risk message while lists download.
-Still open and deferred to a release that needs the full installer: firstboot
-accepts a very short recovery/SSH root password, the audit log is ordered by
-wall-clock time, and killed service supervisors leave orphans that an OpenRC
-restart cannot clear.
+Three findings needed a release with the full installer. Firstboot now requires a
+recovery/SSH root password of 12 characters, and v0.5.1 orders the audit log by
+insertion instead of wall-clock time. Still open: killed service supervisors leave
+orphans that an OpenRC restart cannot clear.
 
 An earlier Hyper-V run on 2026-10-13 established the v0.3.0 findings that v0.3.1
 fixed.

@@ -265,8 +265,6 @@ pub const TOTP_PERIOD: i64 = 30;
 pub const TOTP_DIGITS: usize = 6;
 pub const TOTP_ISSUER: &str = "Minimal Router OS";
 
-sentinel!(ErrTOTPNotConfigured, "TOTP not configured");
-
 const BASE32: &[u8; 32] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
 
 /// `base32.StdEncoding.EncodeToString`.
@@ -388,14 +386,6 @@ pub fn setup_totp(store: &SQLiteStore) -> Result<(String, String)> {
 
 pub fn disable_totp(store: &SQLiteStore) -> Result<()> {
     store.clear_admin_totp_secret()
-}
-
-pub fn verify_totp(store: &SQLiteStore, code: &str) -> Result<bool> {
-    let secret = store.get_admin_totp_secret()?;
-    if secret.is_empty() {
-        return Err(ErrTOTPNotConfigured.into());
-    }
-    Ok(validate_totp(&secret, code))
 }
 
 #[cfg(test)]

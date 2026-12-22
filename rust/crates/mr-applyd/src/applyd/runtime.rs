@@ -138,9 +138,6 @@ pub(crate) fn generate_artifacts(cfg: &SystemConfig) -> Result<Artifacts> {
     let ddns = services::generate_cloudflare_ddns(cfg).map_err(|e| wrapf("cloudflare ddns", e))?;
     let tunnel = services::generate_cloudflare_tunnel(cfg).map_err(|e| wrapf("cloudflare tunnel", e))?;
     let doh = services::generate_doh_proxy(cfg).map_err(|e| wrapf("doh proxy", e))?;
-    // The router resolves through its own dnsmasq, whose upstreams and the
-    // nftables output allowlist both derive from dhcp.dns_servers.
-    let resolv = b"nameserver 127.0.0.1\n".to_vec();
     let a = |path: &'static str, data: Vec<u8>, mode: u32| Artifact { path, data, mode };
     Ok(BTreeMap::from([
         ("nftables", a(NFT_RUNTIME_PATH, nft.into_bytes(), 0o600)),
@@ -149,7 +146,7 @@ pub(crate) fn generate_artifacts(cfg: &SystemConfig) -> Result<Artifacts> {
         ("pap", a("/etc/ppp/pap-secrets", pppoe.pap_secrets.into_bytes(), 0o600)),
         ("dnsmasq", a("/etc/dnsmasq.d/minimalrouter.conf", dnsmasq.into_bytes(), 0o640)),
         ("adblock", a("/etc/dnsmasq.d/adblock_hosts.conf", adblock, 0o640)),
-        ("qos", a("/etc/minimalrouter/qos.plan", qos.into_bytes(), 0o600)),
+        ("qos", a("/var/lib/minimalrouter-applyd/qos.plan", qos.into_bytes(), 0o600)),
         ("cf-ddns", a("/etc/inadyn/inadyn.conf", ddns.into_bytes(), 0o640)),
         ("cf-tunnel", a("/etc/cloudflared/config.yml", tunnel.into_bytes(), 0o600)),
         ("doh-proxy", a("/etc/cloudflared/doh-proxy.yml", doh.into_bytes(), 0o600)),
@@ -159,7 +156,7 @@ pub(crate) fn generate_artifacts(cfg: &SystemConfig) -> Result<Artifacts> {
         ("wireguard-client-runtime", a(WIREGUARD_CLIENT_RUNTIME_PATH, wireguard_client_runtime, 0o600)),
         ("squid", a("/etc/squid/squid.conf", squid_config.into_bytes(), 0o644)),
         ("squid-passwd", a("/etc/squid/passwd", squid_password, 0o640)),
-        ("resolv-conf", a("/etc/resolv.conf", resolv, 0o644)),
+        ("resolv-conf", a(RESOLVER_PATH, RESOLVER.to_vec(), 0o644)),
     ]))
 }
 
@@ -283,11 +280,41 @@ pub(crate) fn preflight_wifi(interface: &str) -> Result<()> {
     Ok(())
 }
 
+/// The router resolves through its own dnsmasq, whose upstreams and the
+/// nftables output allowlist both derive from dhcp.dns_servers.
+const RESOLVER_PATH: &str = "/etc/resolv.conf";
+const RESOLVER: &[u8] = b"nameserver 127.0.0.1\n";
+
+/// Part of the start-up work before the helper gives up write access to /etc.
+#[cfg(target_os = "linux")]
+pub(crate) fn install_resolver_file() -> Result<()> {
+    install_file(RESOLVER_PATH, RESOLVER, 0o644).map_err(|e| wrapf("install resolv-conf", e))
+}
+
+/// Writes one generated file. The resolver file never varies and its directory
+/// is read-only to the confined helper, so an unchanged one is left alone, and
+/// one that somebody edited waits for the next helper start.
+pub(crate) fn install_file(path: &str, data: &[u8], mode: u32) -> Result<()> {
+    if path != RESOLVER_PATH {
+        return atomic_write(path, data, mode);
+    }
+    if std::fs::read(path).is_ok_and(|current| current == data) {
+        return Ok(());
+    }
+    match atomic_write(path, data, mode) {
+        Err(err) if err.chain().any(|e| e.downcast_ref::<std::io::Error>().is_some_and(|io| io.kind() == std::io::ErrorKind::PermissionDenied)) => {
+            log::warn!("{} was changed outside MinimalRouter; restarting router-applyd restores it", path);
+            Ok(())
+        }
+        result => result,
+    }
+}
+
 /// Installs every artifact, then restores service access to the files.
 pub(crate) fn install_artifacts(cfg: &SystemConfig, generated: &Artifacts) -> Result<()> {
     for name in RESTORE_ARTIFACTS {
         let item = &generated[name];
-        atomic_write(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install {}", name), e))?;
+        install_file(item.path, &item.data, item.mode).map_err(|e| wrapf(format!("install {}", name), e))?;
     }
     if cfg.cloudflare.ddns_enabled {
         secure_ddns_configuration().map_err(|e| wrapf("secure DDNS state", e))?;
@@ -744,7 +771,7 @@ pub(crate) fn rollback(previous: Option<&SystemConfig>, candidate: Option<&Syste
             }
             continue;
         }
-        if let Err(e) = atomic_write(&file.path, &file.data, file.mode) {
+        if let Err(e) = install_file(&file.path, &file.data, file.mode) {
             errs.push(safe_error(&e));
         }
     }
@@ -1061,43 +1088,61 @@ pub(crate) fn disable_ip_forwarding() -> Result<()> {
     run_fixed("/sbin/sysctl", &["-w", "net.ipv4.ip_forward=0"]).map_err(|e| wrapf("disable IPv4 forwarding", e))
 }
 
-pub(crate) fn apply_kernel_hardening(cfg: &SystemConfig) -> Result<()> {
-    const SETTINGS: [(&str, &str); 30] = [
-        ("net.ipv4.tcp_syncookies", "1"),
-        ("net.ipv4.tcp_rfc1337", "1"),
-        ("net.ipv4.conf.all.accept_redirects", "0"),
-        ("net.ipv4.conf.default.accept_redirects", "0"),
-        ("net.ipv4.conf.all.send_redirects", "0"),
-        ("net.ipv4.conf.default.send_redirects", "0"),
-        ("net.ipv4.conf.all.accept_source_route", "0"),
-        ("net.ipv4.conf.default.accept_source_route", "0"),
-        ("net.ipv4.conf.all.secure_redirects", "0"),
-        ("net.ipv4.conf.default.secure_redirects", "0"),
-        ("net.ipv4.conf.all.proxy_arp", "0"),
-        ("net.ipv4.conf.default.proxy_arp", "0"),
-        ("net.ipv4.conf.all.route_localnet", "0"),
-        ("net.ipv4.conf.default.route_localnet", "0"),
-        ("net.ipv4.conf.all.log_martians", "1"),
-        ("net.ipv4.icmp_echo_ignore_broadcasts", "1"),
-        ("net.ipv4.icmp_ignore_bogus_error_responses", "1"),
-        ("kernel.kptr_restrict", "2"),
-        ("kernel.dmesg_restrict", "1"),
-        ("kernel.unprivileged_bpf_disabled", "1"),
-        ("net.core.bpf_jit_harden", "2"),
-        ("fs.protected_hardlinks", "1"),
-        ("fs.protected_symlinks", "1"),
-        ("fs.protected_fifos", "2"),
-        ("fs.protected_regular", "2"),
-        ("net.ipv6.conf.all.disable_ipv6", "1"),
-        ("net.ipv6.conf.default.disable_ipv6", "1"),
-        // Reasserted so a runtime change cannot survive a configuration apply.
-        ("net.ipv4.conf.all.rp_filter", "2"),
-        ("net.ipv4.conf.default.rp_filter", "2"),
-        ("net.netfilter.nf_conntrack_max", "131072"),
-    ];
-    for (key, value) in SETTINGS {
+/// Kernel-wide settings. Changing them takes rights the confined helper gives
+/// up, so they are set once per helper start, before the runtime is restored.
+#[cfg(any(target_os = "linux", test))]
+const HOST_SETTINGS: [(&str, &str); 8] = [
+    ("kernel.kptr_restrict", "2"),
+    ("kernel.dmesg_restrict", "1"),
+    ("kernel.unprivileged_bpf_disabled", "1"),
+    ("net.core.bpf_jit_harden", "2"),
+    ("fs.protected_hardlinks", "1"),
+    ("fs.protected_symlinks", "1"),
+    ("fs.protected_fifos", "2"),
+    ("fs.protected_regular", "2"),
+];
+
+/// Network settings, reasserted on every apply so that a runtime change cannot
+/// survive a configuration change.
+const NETWORK_SETTINGS: [(&str, &str); 22] = [
+    ("net.ipv4.tcp_syncookies", "1"),
+    ("net.ipv4.tcp_rfc1337", "1"),
+    ("net.ipv4.conf.all.accept_redirects", "0"),
+    ("net.ipv4.conf.default.accept_redirects", "0"),
+    ("net.ipv4.conf.all.send_redirects", "0"),
+    ("net.ipv4.conf.default.send_redirects", "0"),
+    ("net.ipv4.conf.all.accept_source_route", "0"),
+    ("net.ipv4.conf.default.accept_source_route", "0"),
+    ("net.ipv4.conf.all.secure_redirects", "0"),
+    ("net.ipv4.conf.default.secure_redirects", "0"),
+    ("net.ipv4.conf.all.proxy_arp", "0"),
+    ("net.ipv4.conf.default.proxy_arp", "0"),
+    ("net.ipv4.conf.all.route_localnet", "0"),
+    ("net.ipv4.conf.default.route_localnet", "0"),
+    ("net.ipv4.conf.all.log_martians", "1"),
+    ("net.ipv4.icmp_echo_ignore_broadcasts", "1"),
+    ("net.ipv4.icmp_ignore_bogus_error_responses", "1"),
+    ("net.ipv6.conf.all.disable_ipv6", "1"),
+    ("net.ipv6.conf.default.disable_ipv6", "1"),
+    ("net.ipv4.conf.all.rp_filter", "2"),
+    ("net.ipv4.conf.default.rp_filter", "2"),
+    ("net.netfilter.nf_conntrack_max", "131072"),
+];
+
+fn set_kernel_parameters(settings: &[(&str, &str)]) -> Result<()> {
+    for (key, value) in settings {
         run_fixed("/sbin/sysctl", &["-w", &format!("{}={}", key, value)]).map_err(|e| wrapf(format!("apply sysctl {}", key), e))?;
     }
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn harden_host_kernel() -> Result<()> {
+    set_kernel_parameters(&HOST_SETTINGS)
+}
+
+pub(crate) fn apply_kernel_hardening(cfg: &SystemConfig) -> Result<()> {
+    set_kernel_parameters(&NETWORK_SETTINGS)?;
     if !cfg.wan.interface.is_empty() {
         run_fixed("/sbin/sysctl", &["-w", &format!("net.ipv4.conf.{}.rp_filter=1", cfg.wan.interface)])
             .map_err(|e| wrapf("enable WAN reverse-path filtering", e))?;

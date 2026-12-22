@@ -31,6 +31,7 @@ for required in \
     "bin/router-setup-${BIN_ARCH}" \
     "web/dist/index.html" \
     "slot-exec" \
+    "check-services" \
     "compatibility.json" \
     "firstboot-ready" \
     "firstboot" \
@@ -56,7 +57,7 @@ done
 # appliance to another release is an OS upgrade done by the full Golden
 # installer, never a side effect of installing the router: pointing a 3.22
 # system at 3.24 repositories would mix two releases' packages.
-SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24"
+SUPPORTED_ALPINE_BRANCHES="v3.22 v3.24 v3.25"
 ALPINE_RELEASE="$(cut -d. -f1,2 /etc/alpine-release 2>/dev/null || true)"
 ALPINE_VERSION="v$ALPINE_RELEASE"
 IMAGE_BUILD="${MINIMALROUTER_IMAGE_BUILD:-0}"
@@ -147,6 +148,7 @@ if [ "$OFFLINE_MODE" -eq 1 ]; then
     echo "All required dependencies already installed."
     echo "Continuing offline installation..."
     require_dnsmasq_nftset
+    sh ./check-services
 fi
 
 "bin/router-update-${BIN_ARCH}" install-begin --dir "$SCRIPT_DIR"
@@ -189,6 +191,7 @@ if [ "$OFFLINE_MODE" -eq 0 ]; then
     apk update
     apk add --no-cache $REQUIRED_PACKAGES
     require_dnsmasq_nftset
+    sh ./check-services --repair
 fi
 
 # Log rotation is driven by BusyBox crond (enabled in step 7). Without its

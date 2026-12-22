@@ -17,7 +17,7 @@ All operating-system construction happens before the user boots the ISO:
 ```text
 CI / trusted build host
   ├─ build Rust binaries + Dashboard
-  ├─ assemble the pinned Alpine rootfs (3.24, linux-lts 6.18) and prune unused kernel modules
+  ├─ assemble the pinned Alpine rootfs (3.25, linux-lts 7.3) and prune unused kernel modules
   ├─ install MinimalRouter into that rootfs
   ├─ create one bootable 8 GiB MBR/ext4 Golden disk image
   ├─ compress + SHA256 the image
@@ -147,7 +147,7 @@ unsigned development rebuild. A release ISO must fail if
 ## Stage B — build Alpine rootfs
 
 `packaging/alpine/build-rootfs.sh` builds a clean x86-64 rootfs of the Alpine release pinned in
-`packaging/alpine/alpine-release` (3.24) in a
+`packaging/alpine/alpine-release` (3.25) in a
 trusted builder/container.
 
 Important packages include:
@@ -167,6 +167,11 @@ The rootfs builder:
 
 - seeds current official Alpine keys before target-root package operations;
 - installs packages into the target root;
+- runs `check-services.sh --repair`, which starts every program the router depends
+  on and fails the build if one cannot run. The `inadyn` build of Alpine 3.25
+  crashes before `main()`, so it is replaced from a tagged 3.24 community
+  repository that apk uses for `inadyn` only. The tag stays in the image's
+  `/etc/apk/repositories`, so a later `apk upgrade` keeps the working package;
 - runs MinimalRouter's distribution installer in image-build/offline mode, which
   also enables `crond` (without starting it) and writes the 15-minute logrotate
   job for the service logs;
@@ -475,8 +480,8 @@ pin and the installers' supported branches. Installers always use the running
 system's own release and never switch an existing appliance to another one.
 The Appliance ISO workflow must pass before such a change is merged.
 
-For v0.4.0, `check-kernel-security.sh` additionally requires Linux 6.18.56 or
-newer within the 6.18 branch, the baseline fixing CVE-2026-98432. It checks the
+`check-kernel-security.sh` additionally requires Linux 7.3.9 or newer within the
+7.3 branch, the baseline fixing CVE-2026-98432. It checks the
 rootfs kernel and the distinct live ISO kernel without modifying the live
 flasher or replacing individual kernel/initramfs/modloop components. Kernel
 build evidence is retained with the image, and the full installation test

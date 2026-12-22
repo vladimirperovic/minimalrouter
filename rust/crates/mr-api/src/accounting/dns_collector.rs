@@ -69,6 +69,8 @@ const DNS_PRUNE_INTERVAL: Duration = Duration::HOUR;
 /// Enabling can restart dnsmasq, which takes a few seconds.
 const DNS_DRAIN_TIMEOUT: StdDuration = StdDuration::from_secs(30);
 
+/// The recorded setting, or an error while it cannot be read.
+type SettingsReader = Box<dyn Fn() -> Result<DNSSettings> + Send + Sync>;
 type LookupObserver = Box<dyn Fn(&[DNSLookup]) + Send + Sync>;
 type ClearObserver = Box<dyn Fn() -> Result<()> + Send + Sync>;
 
@@ -89,7 +91,7 @@ struct Inner {
 pub struct DNSCollector {
     store: Arc<Store>,
     source: Arc<dyn DNSSource>,
-    settings: Box<dyn Fn() -> DNSSettings + Send + Sync>,
+    settings: SettingsReader,
     allow_write: Box<dyn Fn() -> bool + Send + Sync>,
     wake: crate::shutdown::Wake,
     inner: Mutex<Inner>,
@@ -102,7 +104,7 @@ impl DNSCollector {
     pub fn new(
         store: Arc<Store>,
         source: Arc<dyn DNSSource>,
-        settings: Box<dyn Fn() -> DNSSettings + Send + Sync>,
+        settings: SettingsReader,
         allow_write: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     ) -> DNSCollector {
         DNSCollector {
@@ -162,32 +164,46 @@ impl DNSCollector {
     pub fn run(&self, stop: &crate::shutdown::Shutdown) {
         let mut rounds = 0u64;
         loop {
-            let settings = (self.settings)();
-            if settings.enabled {
-                self.collect(stop, Time::now());
-                rounds += 1;
-                if rounds.is_multiple_of(DNS_FLUSH_EVERY) || self.pending_pairs() >= DNS_MAX_PENDING_PAIRS {
-                    self.flush(Time::now(), &settings);
-                }
-            } else {
-                // Tell the helper every round, so query logging is switched
-                // off even if a previous attempt or routerd itself failed.
-                if let Err(err) = self.source.drain(Instant::now() + DNS_DRAIN_TIMEOUT, false)
-                    && !stop.is_triggered()
-                {
-                    log::info!("[DNS] could not disable query logging: {}", err);
-                }
-                self.disable();
-                rounds = 0;
-            }
+            self.round(stop, &mut rounds);
             self.wake.wait(DNS_COLLECT_INTERVAL, stop);
             if stop.is_triggered() {
-                let settings = (self.settings)();
-                if settings.enabled {
+                if let Ok(settings) = (self.settings)()
+                    && settings.enabled
+                {
                     self.flush(Time::now(), &settings);
                 }
                 return;
             }
+        }
+    }
+
+    fn round(&self, stop: &crate::shutdown::Shutdown, rounds: &mut u64) {
+        let settings = match (self.settings)() {
+            Ok(settings) => settings,
+            // Unknown is not "disabled", which would delete the history: the
+            // helper and everything recorded stay untouched until a read works.
+            Err(err) => {
+                self.collection_error("DNS activity settings could not be read; collection will retry");
+                log::info!("[DNS] could not read DNS activity setting: {}", err);
+                return;
+            }
+        };
+        if settings.enabled {
+            self.collect(stop, Time::now());
+            *rounds += 1;
+            if rounds.is_multiple_of(DNS_FLUSH_EVERY) || self.pending_pairs() >= DNS_MAX_PENDING_PAIRS {
+                self.flush(Time::now(), &settings);
+            }
+        } else {
+            // Tell the helper every round, so query logging is switched
+            // off even if a previous attempt or routerd itself failed.
+            if let Err(err) = self.source.drain(Instant::now() + DNS_DRAIN_TIMEOUT, false)
+                && !stop.is_triggered()
+            {
+                log::info!("[DNS] could not disable query logging: {}", err);
+            }
+            self.disable();
+            *rounds = 0;
         }
     }
 
@@ -309,12 +325,28 @@ impl DNSCollector {
         }
     }
 
-    /// Deletes stored and in-memory DNS activity at the operator's request.
+    /// Empties the helper's queue without recording any of it.
+    fn discard_waiting(&self, enabled: bool) -> Result<()> {
+        let deadline = Instant::now() + DNS_DRAIN_TIMEOUT;
+        for _ in 0..DNS_MAX_DRAIN_PAGES {
+            if !self.source.drain(deadline, enabled)?.more {
+                return Ok(());
+            }
+        }
+        Err(errorf!("the DNS lookup backlog exceeded the round limit"))
+    }
+
+    /// Deletes DNS activity at the operator's request: lookups still waiting
+    /// at the helper, then memory, risk alerts and stored history. A failing
+    /// step is reported but does not keep the others from running.
     pub fn clear(&self) -> Result<()> {
+        let waiting = (self.settings)().and_then(|settings| self.discard_waiting(settings.enabled));
         let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
         self.reset_memory(None);
-        self.notify_clear()?;
-        self.store.clear_dns()
+        let alerts = self.notify_clear();
+        self.store.clear_dns()?;
+        alerts?;
+        waiting
     }
 
     /// The newest in-memory lookups, optionally for one device.
@@ -387,7 +419,7 @@ mod tests {
     #[test]
     fn dns_pruning_retries_after_a_failed_write_and_honors_shorter_retention() {
         let store = Arc::new(super::super::store::test_store());
-        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(DNSSettings::default), None);
+        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(|| Ok(DNSSettings::default())), None);
         let now = Time::date_utc(2026, 4, 2);
         let yesterday = now.add_date(0, 0, -1);
         let lookups = vec![DNSLookup { client: "192.0.2.1".into(), name: "www.example.test".into(), count: 1, last_seen: yesterday.unix() }];
@@ -413,6 +445,75 @@ mod tests {
         assert_eq!(dropped(), 0);
     }
 
+    const RECORDING: DNSSettings = DNSSettings { enabled: true, retention_days: 30 };
+
+    fn lookup(name: &str) -> DNSLookup {
+        DNSLookup { client: "192.0.2.1".into(), name: name.into(), count: 1, last_seen: 0 }
+    }
+
+    fn collector_with_history(source: Arc<dyn DNSSource>, settings: SettingsReader) -> (Arc<Store>, DNSCollector) {
+        let store = Arc::new(super::super::store::test_store());
+        let collector = DNSCollector::new(store.clone(), source, settings, None);
+        collector.add(Time::now(), &DNSDrain { enabled: true, lookups: vec![lookup("stored.example")], ..Default::default() });
+        collector.flush(Time::now(), &RECORDING);
+        assert!(store.has_dns_history().unwrap());
+        (store, collector)
+    }
+
+    /// Serves queued pages the way router-applyd does.
+    struct Queue(Mutex<Vec<DNSLookup>>);
+    impl DNSSource for Queue {
+        fn drain(&self, _: Instant, enabled: bool) -> Result<DNSDrain> {
+            let mut waiting = self.0.lock().unwrap();
+            Ok(DNSDrain { enabled, lookups: waiting.pop().into_iter().collect(), more: !waiting.is_empty(), ..Default::default() })
+        }
+    }
+
+    #[test]
+    fn clearing_discards_lookups_still_waiting_at_the_helper() {
+        let queue = Arc::new(Queue(Mutex::new((0..3).map(|n| lookup(&format!("waiting{n}.example"))).collect())));
+        let (store, collector) = collector_with_history(queue.clone(), Box::new(|| Ok(RECORDING)));
+        collector.clear().unwrap();
+        assert!(queue.0.lock().unwrap().is_empty());
+        collector.round(&crate::shutdown::Shutdown::new(), &mut 0);
+        assert!(collector.recent("", 10).is_empty());
+        assert!(!store.has_dns_history().unwrap());
+
+        // Lookups made after the deletion are recorded again.
+        queue.0.lock().unwrap().push(lookup("later.example"));
+        collector.round(&crate::shutdown::Shutdown::new(), &mut 0);
+        assert_eq!(collector.recent("", 10).len(), 1);
+    }
+
+    #[test]
+    fn clearing_reports_an_unreachable_helper_but_still_deletes_the_history() {
+        struct Unreachable;
+        impl DNSSource for Unreachable {
+            fn drain(&self, _: Instant, _: bool) -> Result<DNSDrain> {
+                Err(errorf!("helper unavailable"))
+            }
+        }
+        let (store, collector) = collector_with_history(Arc::new(Unreachable), Box::new(|| Ok(RECORDING)));
+        assert!(collector.clear().is_err());
+        assert!(collector.recent("", 10).is_empty());
+        assert!(!store.has_dns_history().unwrap());
+    }
+
+    #[test]
+    fn unreadable_settings_neither_delete_history_nor_reach_the_helper() {
+        struct Untouched;
+        impl DNSSource for Untouched {
+            fn drain(&self, _: Instant, _: bool) -> Result<DNSDrain> {
+                panic!("the setting is unknown")
+            }
+        }
+        let (store, collector) = collector_with_history(Arc::new(Untouched), Box::new(|| Err(errorf!("database is locked"))));
+        collector.round(&crate::shutdown::Shutdown::new(), &mut 0);
+        assert_eq!(collector.status(Time::now()).state, "unavailable");
+        assert_eq!(collector.recent("", 10).len(), 1);
+        assert!(store.has_dns_history().unwrap());
+    }
+
     #[test]
     fn site_grouping_and_dns_round_trip() {
         assert_eq!(site_of("rr3---sn-abc.googlevideo.com"), "googlevideo.com");
@@ -421,7 +522,7 @@ mod tests {
 
         let dir = std::env::temp_dir().join(format!("mr-acct-{}", std::process::id()));
         let store = Arc::new(Store::open(dir.to_str().unwrap()).unwrap());
-        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(|| DNSSettings { enabled: true, retention_days: 30 }), None);
+        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(|| Ok(DNSSettings { enabled: true, retention_days: 30 })), None);
         let now = Time::now_utc();
         collector.add(
             now,

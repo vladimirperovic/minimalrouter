@@ -72,6 +72,11 @@ docker run --rm --platform linux/amd64 -e "ALPINE_BRANCH=$ALPINE_BRANCH" \
     [ -c "$ROOT/dev/random" ] || { rm -f "$ROOT/dev/random"; mknod -m 666 "$ROOT/dev/random" c 1 8; }
     [ -c "$ROOT/dev/urandom" ] || { rm -f "$ROOT/dev/urandom"; mknod -m 666 "$ROOT/dev/urandom" c 1 9; }
 
+    # Every shipped daemon must start in the finished image. The one known
+    # exception, the inadyn build of Alpine 3.25, is replaced from its tagged
+    # 3.24 repository here, on the builder, never on the user machine.
+    sh /work/packaging/alpine/check-services.sh --repair --root "$ROOT"
+
     MINIMALROUTER_IMAGE_BUILD=1 chroot "$ROOT" /bin/sh -c \
       "cd /root/minimalrouter-installer && MINIMALROUTER_IMAGE_BUILD=1 ./install.sh --offline"
 

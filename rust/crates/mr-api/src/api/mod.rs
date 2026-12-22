@@ -5,6 +5,7 @@
 mod audit;
 mod dns;
 mod gateway;
+mod guesses;
 mod lan;
 mod observability;
 mod recovery;
@@ -131,7 +132,6 @@ pub(crate) struct PendingImport {
 struct State {
     pending_totp: HashMap<String, PendingTOTPEnrollment>,
     pending_imports: HashMap<String, PendingImport>,
-    totp_replay: HashMap<[u8; 32], Time>,
 }
 
 /// Bounds how stale a telemetry read may be: one dashboard tab polls the
@@ -184,6 +184,10 @@ pub struct Server {
     session_mgr: Arc<dyn SessionManagerInterface>,
     rate_limiter: Arc<dyn RateLimiterInterface>,
     global_limiter: RwLock<Option<Arc<dyn RateLimiterInterface>>>,
+    /// Wrong administrator passwords typed inside one signed-in session.
+    password_guesses: guesses::GuessBudget,
+    /// Wrong TOTP codes sent together with the correct password.
+    totp_guesses: guesses::GuessBudget,
     admin_hash: RwLock<String>,
     store: Option<Arc<SQLiteStore>>,
     firmware: RwLock<(Vec<u8>, String)>,
@@ -227,6 +231,8 @@ impl Server {
             session_mgr,
             rate_limiter,
             global_limiter: RwLock::new(Some(auth::RateLimiter::new(100, std::time::Duration::from_secs(60)))),
+            password_guesses: guesses::GuessBudget::new(5, std::time::Duration::from_secs(60)),
+            totp_guesses: guesses::GuessBudget::new(20, std::time::Duration::from_secs(3600)),
             admin_hash: RwLock::new(admin_hash),
             store,
             firmware: RwLock::new((Vec::new(), String::new())),
@@ -456,17 +462,52 @@ impl Server {
         }
     }
 
-    fn consume_totp(&self, secret: &str, code: &str) -> bool {
-        let key = auth::totp_replay_key(secret, code);
-        let now = Time::now();
-        let mut state = self.state();
-        state.totp_replay.retain(|_, expires| !now.after(expires));
-        if state.totp_replay.contains_key(&key) {
-            return false;
+    /// Confirms the administrator password again for a sensitive action inside
+    /// a signed-in session. Without a limit, a stolen session could be turned
+    /// into the password (and with it the backup and TOTP secrets) by guessing.
+    fn reauthenticate(&self, r: &Request<'_>, password: &str) -> std::result::Result<(), Response> {
+        let Ok(session) = self.request_session(r) else { return Err(write_session_required()) };
+        let actor = audit_actor(&r.remote_addr);
+        if !self.password_guesses.charge(&session.id) {
+            self.append_audit("auth.reauthentication_rate_limited", &actor, details(&[("path", &r.path)]));
+            let body = json!({"error": "Too many incorrect passwords. Try again in a minute."});
+            return Err(Response::json(429, &body).with_header("Retry-After", "60"));
         }
-        state.totp_replay.insert(key, now.add(Duration::minutes(2)));
-        true
+        match self.verify_current_password(password) {
+            Ok(false) => {
+                self.append_audit("auth.reauthentication_failed", &actor, details(&[("path", &r.path)]));
+                Err(write_credential_check_failure(None))
+            }
+            checked => {
+                self.password_guesses.refund(&session.id);
+                checked.map(|_| ()).map_err(|err| write_credential_check_failure(Some(&err)))
+            }
+        }
     }
+
+    /// Accepts each TOTP code once. Callers have already verified the password,
+    /// so wrong codes are counted for the whole router: a source address costs
+    /// nothing on a LAN, and only a six-digit code is left to guess. Changing
+    /// the password starts a new credential generation and a new budget.
+    fn check_totp(&self, store: &SQLiteStore, generation: u64, secret: &str, code: &str) -> Result<TotpCheck> {
+        let key = generation.to_string();
+        if !self.totp_guesses.charge(&key) {
+            return Ok(TotpCheck::Exhausted);
+        }
+        if !auth::validate_totp(secret, code) {
+            return Ok(TotpCheck::Invalid);
+        }
+        self.totp_guesses.refund(&key);
+        // Durable, so a restart inside the validity window cannot reopen a code.
+        Ok(if store.consume_totp_code(&auth::totp_replay_key(secret, code))? { TotpCheck::Accepted } else { TotpCheck::Invalid })
+    }
+}
+
+#[derive(Debug, PartialEq)]
+enum TotpCheck {
+    Accepted,
+    Invalid,
+    Exhausted,
 }
 
 pub(crate) type Handler = fn(&Server, &mut Request<'_>) -> Response;
@@ -686,11 +727,23 @@ impl Server {
                     if req.totp_code.is_empty() {
                         return write_login_rejected();
                     }
-                    if !auth::validate_totp(&secret, &req.totp_code) || !self.consume_totp(&secret, &req.totp_code) {
-                        if self.admit_pre_auth_log("login.invalid_totp", &ip) {
-                            log::info!("[AUTH] Invalid TOTP code from {}", ip);
+                    let result = match self.check_totp(store, generation, &secret, &req.totp_code) {
+                        Ok(TotpCheck::Accepted) => None,
+                        Ok(TotpCheck::Invalid) => Some("invalid_totp"),
+                        Ok(TotpCheck::Exhausted) => Some("totp_attempts_exhausted"),
+                        Err(err) => {
+                            log::info!("[AUTH] TOTP code could not be recorded for login from {}: {}", ip, err);
+                            self.append_audit("auth.login_failed", &ip, details(&[("result", "authentication_store_unavailable")]));
+                            return Response::json(503, &json!({"error": "Authentication service unavailable"}));
                         }
-                        self.append_audit("auth.login_failed", &ip, details(&[("result", "invalid_totp")]));
+                    };
+                    if let Some(result) = result {
+                        if self.admit_pre_auth_log("login.invalid_totp", &ip) {
+                            log::info!("[AUTH] Rejected TOTP code from {}: {}", ip, result);
+                        }
+                        // The answer never says that the password was correct,
+                        // not even when the code budget is used up.
+                        self.append_audit("auth.login_failed", &ip, details(&[("result", result)]));
                         return write_login_rejected();
                     }
                 }
@@ -773,10 +826,8 @@ impl Server {
             new_password: String,
         }
         let Ok(req) = decode_json::<Req>(r) else { return Response::error("Invalid JSON", 400) };
-        match self.verify_current_password(&req.old_password) {
-            Ok(true) => {}
-            Ok(false) => return Response::json(401, &json!({"error": "Current password is incorrect"})),
-            Err(err) => return write_credential_check_failure(Some(&err)),
+        if let Err(rejection) = self.reauthenticate(r, &req.old_password) {
+            return rejection;
         }
         let new_hash = match auth::hash_password(&req.new_password) {
             Ok(hash) => hash,
@@ -813,10 +864,16 @@ impl Server {
                 other => other,
             }
         };
-        let Some(pending) = pending.filter(|p| auth::validate_totp(&p.secret, &req.code) && self.consume_totp(&p.secret, &req.code)) else {
+        let Some(pending) = pending.filter(|p| auth::validate_totp(&p.secret, &req.code)) else {
             return Response::json(401, &json!({"error": "Invalid TOTP code"}));
         };
-        if self.store.as_ref().is_none_or(|s| s.set_admin_totp_secret(&pending.secret).is_err()) {
+        let Some(store) = &self.store else { return Response::error("Failed to persist TOTP configuration", 500) };
+        match store.consume_totp_code(&auth::totp_replay_key(&pending.secret, &req.code)) {
+            Ok(true) => {}
+            Ok(false) => return Response::json(401, &json!({"error": "Invalid TOTP code"})),
+            Err(_) => return Response::error("Failed to persist TOTP configuration", 500),
+        }
+        if store.set_admin_totp_secret(&pending.secret).is_err() {
             return Response::error("Failed to persist TOTP configuration", 500);
         }
         self.state().pending_totp.remove(&session.id);
@@ -830,10 +887,8 @@ impl Server {
             current_password: String,
         }
         let Ok(req) = decode_json::<Req>(r) else { return Response::error("Invalid JSON", 400) };
-        match self.verify_current_password(&req.current_password) {
-            Ok(true) => {}
-            Ok(false) => return write_credential_check_failure(None),
-            Err(err) => return write_credential_check_failure(Some(&err)),
+        if let Err(rejection) = self.reauthenticate(r, &req.current_password) {
+            return rejection;
         }
         let Some(store) = &self.store else { return Response::error("TOTP store unavailable", 503) };
         match store.get_admin_totp_secret() {
@@ -855,17 +910,24 @@ impl Server {
             current_password: String,
         }
         let Ok(req) = decode_json::<Req>(r) else { return Response::error("Invalid JSON", 400) };
-        match self.verify_current_password(&req.current_password) {
-            Ok(true) => {}
-            Ok(false) => return write_credential_check_failure(None),
-            Err(err) => return write_credential_check_failure(Some(&err)),
+        if let Err(rejection) = self.reauthenticate(r, &req.current_password) {
+            return rejection;
         }
         let Some(store) = self.store.clone() else { return Response::json(401, &json!({"error": "Invalid TOTP code"})) };
-        let valid = auth::verify_totp(&store, &req.code);
-        let secret = store.get_admin_totp_secret();
-        let accepted = matches!((&valid, &secret), (Ok(true), Ok(secret)) if self.consume_totp(secret, &req.code));
-        if !accepted {
+        let (Ok(generation), Ok(secret)) = (store.get_auth_generation(), store.get_admin_totp_secret()) else {
+            return write_credential_check_failure(Some(&crate::goish::errors::Error::new(ErrAuthenticationStateUnavailable)));
+        };
+        if secret.is_empty() {
             return Response::json(401, &json!({"error": "Invalid TOTP code"}));
+        }
+        match self.check_totp(&store, generation, &secret, &req.code) {
+            Ok(TotpCheck::Accepted) => {}
+            Ok(TotpCheck::Invalid) => return Response::json(401, &json!({"error": "Invalid TOTP code"})),
+            Ok(TotpCheck::Exhausted) => {
+                self.append_audit("auth.reauthentication_rate_limited", &audit_actor(&r.remote_addr), details(&[("path", &r.path)]));
+                return Response::json(429, &json!({"error": "Too many incorrect TOTP codes. Try again later."})).with_header("Retry-After", "3600");
+            }
+            Err(_) => return Response::error("Failed to disable TOTP", 500),
         }
         if auth::disable_totp(&store).is_err() {
             return Response::error("Failed to disable TOTP", 500);
@@ -1159,10 +1221,8 @@ impl Server {
             backup_passphrase: String,
         }
         let Ok(req) = decode_json::<Req>(r) else { return Response::error("Invalid JSON", 400) };
-        match self.verify_current_password(&req.current_password) {
-            Ok(true) => {}
-            Ok(false) => return write_credential_check_failure(None),
-            Err(err) => return write_credential_check_failure(Some(&err)),
+        if let Err(rejection) = self.reauthenticate(r, &req.current_password) {
+            return rejection;
         }
         // A separate password from a stale dashboard is refused explicitly.
         if !req.backup_passphrase.is_empty() && req.backup_passphrase != req.current_password {
@@ -1195,10 +1255,8 @@ impl Server {
         if passphrase.is_empty() {
             passphrase = current_password.clone();
         }
-        match self.verify_current_password(&current_password) {
-            Ok(true) => {}
-            Ok(false) => return write_credential_check_failure(None),
-            Err(err) => return write_credential_check_failure(Some(&err)),
+        if let Err(rejection) = self.reauthenticate(r, &current_password) {
+            return rejection;
         }
         let Some(data) = form.file("backup") else { return Response::error("Encrypted backup file is required", 400) };
         if data.len() > 16 << 20 {
