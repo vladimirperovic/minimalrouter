@@ -18,7 +18,9 @@ For the architecture and rebuild rules, read
 v0.5.1 changes code used by the installed updater and recovery/setup tools, and
 the dashboard A/B updater refuses a release that replaces those. Keep signature,
 architecture, version-floor and runtime-layout checks enabled. Later releases
-install from the dashboard again unless their notes say otherwise.
+install from the dashboard again unless their notes say otherwise. On a router that
+already runs, the installer needs no Internet access: every package it checks for
+is part of the appliance.
 
 There are two separate changes: the application and the operating-system kernel.
 
@@ -30,7 +32,9 @@ There are two separate changes: the application and the operating-system kernel.
 - **Existing Alpine installation:** the signed distribution installer updates
   MinimalRouter and its OS integration. It preserves the Alpine branch and
   does not install a new kernel. Obtain the kernel security update from that
-  branch's official Alpine repository and reboot into it with local recovery
+  branch's official Alpine repository, as described in
+  [Alpine packages on a running router](#alpine-packages-on-a-running-router)
+  and **only after this installer**, and reboot into it with local recovery
   available. In the existing Alpine 3.22 / Linux 6.12 line, the fix starts at
   6.12.113; in Linux 6.18 it starts at 6.18.56 and in Linux 7.3 at 7.3.9. An installed package alone is
   insufficient if the machine still runs its old kernel. If you also move the
@@ -396,7 +400,30 @@ sudo sh install.sh --offline
 ```
 
 Offline archive mode never installs missing packages. It checks them locally and
-fails if dependencies are absent.
+fails if dependencies are absent. Without `--offline` the installer uses the
+Alpine repository only when a package is missing or cannot start. If it cannot
+reach the repository, it stops before it changes the installed version.
+
+### Alpine packages on a running router
+
+The router's firewall blocks its own outgoing connections, except those its
+services need. `apk` therefore waits for a connection that never opens. Allow
+HTTPS for `root` until the next restart, then update and restart:
+
+```sh
+nft insert rule inet minimalrouter output meta skuid root tcp dport 443 accept
+apk update
+apk upgrade
+reboot
+```
+
+The rule is not saved. A restart, or the next change applied from the dashboard,
+removes it. Keep console access and a backup available, because this can replace
+the kernel.
+
+> **Install v0.5.1 first.** On a router installed from the ISO of v0.5.0 or
+> earlier, a kernel update replaces the boot loader and the router does not
+> start again. The v0.5.1 installer prevents that. Update Alpine only after it.
 
 ### Interface ownership
 

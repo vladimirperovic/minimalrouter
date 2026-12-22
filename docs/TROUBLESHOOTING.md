@@ -155,12 +155,23 @@ Check:
 Never attach a client profile or QR code to a public issue. Generate a new peer if
 a private key or preshared key may have been exposed.
 
+## "Failed to load ldlinux.c32" after an Alpine update
+
+A kernel update on a router installed from the ISO of v0.5.0 or earlier replaces
+its boot loader with one that cannot start it. The router keeps working until it
+restarts. The v0.5.1 installer turns this off, so run it before any kernel update.
+
+If the update is already installed and the router still runs, do not restart it.
+Export an encrypted backup in the dashboard first. Then, as also after a failed
+start, install from the v0.5.1 ISO on a blank disk and restore the backup.
+
 ## Dynamic DNS stopped after moving to Alpine 3.25
 
 The `inadyn` package in Alpine 3.25 crashes as soon as it starts, and saving
 Dynamic DNS settings ends with `Cloudflare DDNS: inadyn failed`. Images and
 installers from v0.5.1 use the package from Alpine 3.24. After an operating
-system upgrade of your own, check it and switch once:
+system upgrade of your own, check it and switch once. First
+[allow package downloads](INSTALLATION.md#alpine-packages-on-a-running-router):
 
 ```sh
 inadyn --version                     # "Illegal instruction" means it is affected

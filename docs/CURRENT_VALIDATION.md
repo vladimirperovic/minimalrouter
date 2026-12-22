@@ -51,6 +51,32 @@ installed on a blank 8 GiB disk in QEMU. The router ran Alpine 3.25.1 with
 - The `inadyn` package of Alpine 3.25 ended with an illegal instruction on every
   start, also outside the confinement. The image and installer checks now cover it.
 
+- 500 hostile configurations sent to the API, repeated WAN link flaps, a kill of
+  every daemon and a scan for crashes passed, as did three reboots and two power
+  cuts. The API contracts, the frozen helper and the DNS flood were not run here:
+  their safety check accepts only the GitHub lab.
+- On an emulated ARM64 machine with Alpine 3.25.1, the confinement tests passed and
+  `router-applyd` ran with the same limits.
+
+### Upgrade from the published v0.5.0 on 2026-12-22
+
+The published v0.5.0 ISO was installed in QEMU, configured with PPPoE, Squid and
+QoS, and upgraded with a distribution signed by the lab key.
+
+- The first installer stopped at `apk update`, which the router's own firewall
+  blocks, after it had recorded the installation as started. The corrected one
+  finished without Internet access, also over that interrupted installation.
+- `apk upgrade` on v0.5.0 replaced the boot loader, and the router did not start
+  again. After the v0.5.1 installer the same update to Linux 6.18.70 started, and so
+  did a later move to Alpine 3.25.1 with Linux 7.3.10.
+- The configuration was the same after each step. PPPoE, Squid, CAKE and the
+  confinement were active.
+- With the boot loader already replaced, the installer stopped and changed nothing.
+- The first Appliance ISO run of the pull request failed its SSH check, because
+  OpenSSH 10.6 prints `AllowUsers` with capitals. Logins were limited to `root` as
+  intended, but the installer no longer recognized an operator's own policy. Both
+  now ignore case, and a policy of the operator stayed unchanged on the router.
+
 These results are not the exact-commit Appliance ISO and Lab workflows, and no
 physical router, real provider or real Wi-Fi hardware was used.
 

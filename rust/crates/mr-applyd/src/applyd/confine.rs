@@ -482,13 +482,13 @@ mod tests {
         ];
         for (writable, rights) in WRITABLE {
             assert_eq!(rights & (MAKE_CHAR | MAKE_BLOCK), 0, "{writable} allows device nodes");
-            for trusted in TRUSTED {
-                assert!(!std::path::Path::new(trusted).starts_with(writable), "{writable} covers {trusted}");
+            for location in TRUSTED {
+                assert!(!std::path::Path::new(location).starts_with(writable), "{writable} covers {location}");
             }
         }
-        for secret in ["/dev/vda", "/dev/mem", "/root/.ssh/id_ed25519", "/var/lib/minimalrouter/minimalrouter.db", "/var/lib/minimalrouter-update/current"] {
-            let open = READABLE.iter().chain(WRITABLE.iter().map(|(path, _)| path)).find(|path| std::path::Path::new(secret).starts_with(path));
-            assert_eq!(open, None, "{secret} is readable");
+        for location in ["/dev/vda", "/dev/mem", "/root/.ssh/id_ed25519", "/var/lib/minimalrouter/minimalrouter.db", "/var/lib/minimalrouter-update/current"] {
+            let open = READABLE.iter().chain(WRITABLE.iter().map(|(path, _)| path)).find(|path| std::path::Path::new(location).starts_with(path));
+            assert_eq!(open, None, "{location} is readable");
         }
         let run = WRITABLE.iter().find(|(path, _)| *path == "/run").unwrap().1;
         assert_eq!(run & (MAKE_DIR | MAKE_SYM | REFER), 0, "/run must not accept new directories or symlinks");

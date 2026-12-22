@@ -29,6 +29,17 @@
   cannot start. The one in Alpine 3.25 crashes at once, so Dynamic DNS would not
   work. The image build and the installer now fail if any program the router
   depends on cannot start.
+- Keep a router bootable after a kernel update. On every router installed from an
+  earlier ISO, `apk upgrade` replaced the boot loader with one that cannot start
+  it. New images and the full installer turn that off. The installer refuses a
+  router where it has already happened, because it must not be restarted.
+- Install over a running router without Internet access. The router's firewall
+  blocks package downloads, so the full installer stopped halfway and left local
+  recovery for the next start. It now downloads only missing packages and checks the
+  repository before it changes anything.
+- Recognize an existing `AllowUsers` or `AllowGroups` policy with OpenSSH 10.6,
+  which prints these names with capitals. The installer would have added
+  `AllowUsers root` to an operator's own policy, which can lock that operator out.
 - Stage a version again after a power loss between storing its slot and saving the
   pending state. Choose the last good snapshot by revision, and order audit events
   by insertion, so that a clock correction cannot reorder them.

@@ -241,6 +241,12 @@ and records:
 ExtLinux is installed once in CI, and Syslinux MBR code is written to the raw disk.
 The raw 8 GiB disk is then gzip-compressed; sparse/zero blocks compress heavily.
 
+The build sets `disable_trigger=1` in `/etc/update-extlinux.conf` and fails if that
+does not hold. Otherwise Alpine's `syslinux` trigger replaces the boot loader on the
+next kernel update, and the appliance stops at `Failed to load ldlinux.c32`. The
+ExtLinux configuration names `/boot/vmlinuz-lts`, so a new kernel needs no change.
+The full installer applies the same setting to appliances from earlier images.
+
 ## Stage D — build the live ISO shell
 
 `packaging/alpine/build-iso.sh` downloads the exact Alpine Extended base ISO and
@@ -528,9 +534,10 @@ establish release provenance for an unsigned artifact.
 
 All Alpine install/rootfs dependency lists select `dnsmasq-dnssec-nftset`
 explicitly. The installer requires the standalone `nftset` compile-option token;
-`no-nftset` is refused. Offline checks precede the install intent, while online
-installation also validates the selected package's executable before runtime
-replacement. The builder accepts APK metadata and keys only through the official
+`no-nftset` is refused. Offline checks precede the install intent. Online
+installation downloads only what is missing or cannot start, reaches the
+repository before the install intent and validates the selected package's
+executable before runtime replacement. The builder accepts APK metadata and keys only through the official
 image's existing trust chain; the previous `--allow-untrusted` keyring bootstrap
 has been removed. Alpine builder tags/repositories remain external mutable inputs;
 this change is not a claim of bit-for-bit reproducible OS construction.
