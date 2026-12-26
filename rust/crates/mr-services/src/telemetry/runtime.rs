@@ -356,7 +356,8 @@ mod linux {
     static CPU: Mutex<CpuSample> = Mutex::new(CpuSample { total: 0, idle: 0, at: None, pct: 0.0 });
 
     const WIREGUARD_TELEMETRY_TTL: Duration = Duration::from_secs(30);
-    static WG_CACHE: Mutex<Option<HashMap<String, (Vec<WireGuardPeerStatus>, Instant)>>> = Mutex::new(None);
+    type WireGuardCache = HashMap<String, (Vec<WireGuardPeerStatus>, Instant)>;
+    static WG_CACHE: Mutex<Option<WireGuardCache>> = Mutex::new(None);
 
     fn read_uint(path: &str) -> Option<u64> {
         std::fs::read_to_string(path).ok()?.trim().parse().ok()
@@ -461,10 +462,10 @@ mod linux {
             ..Default::default()
         };
         status.time_synchronized = crate::sys::clock_synchronized();
-        if let Ok(data) = std::fs::read_to_string("/proc/uptime") {
-            if let Some(first) = data.split_whitespace().next() {
-                status.uptime_seconds = first.parse::<f64>().unwrap_or(0.0) as i64;
-            }
+        if let Ok(data) = std::fs::read_to_string("/proc/uptime")
+            && let Some(first) = data.split_whitespace().next()
+        {
+            status.uptime_seconds = first.parse::<f64>().unwrap_or(0.0) as i64;
         }
         if let Ok(data) = std::fs::read_to_string("/proc/loadavg") {
             for field in data.split_whitespace().take(3) {
@@ -561,10 +562,10 @@ mod linux {
                     st.last_update = epoch;
                 }
             }
-            if st.last_update == 0 {
-                if let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified()) {
-                    st.last_update = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
-                }
+            if st.last_update == 0
+                && let Ok(modified) = std::fs::metadata(&path).and_then(|m| m.modified())
+            {
+                st.last_update = modified.duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0);
             }
             break;
         }
@@ -607,10 +608,10 @@ mod linux {
         let now = Instant::now();
         {
             let cache = WG_CACHE.lock().unwrap_or_else(|e| e.into_inner());
-            if let Some((peers, taken)) = cache.as_ref().and_then(|c| c.get(interface)) {
-                if now.duration_since(*taken) < WIREGUARD_TELEMETRY_TTL {
-                    return peers.clone();
-                }
+            if let Some((peers, taken)) = cache.as_ref().and_then(|c| c.get(interface))
+                && now.duration_since(*taken) < WIREGUARD_TELEMETRY_TTL
+            {
+                return peers.clone();
             }
         }
         let mut order: Vec<String> = Vec::new();
@@ -653,12 +654,12 @@ mod linux {
         let now_unix = crate::goish::time::Time::now().unix();
         for line in handshakes.split('\n') {
             let f: Vec<&str> = line.split_whitespace().collect();
-            if f.len() >= 2 {
-                if let Some(ts) = crate::config::go_atoi(f[1]).filter(|ts| *ts > 0) {
-                    let peer = peers.get_mut(f[0]).unwrap();
-                    peer.last_handshake = ts;
-                    peer.online = now_unix >= ts && now_unix - ts < 180;
-                }
+            if f.len() >= 2
+                && let Some(ts) = crate::config::go_atoi(f[1]).filter(|ts| *ts > 0)
+            {
+                let peer = peers.get_mut(f[0]).unwrap();
+                peer.last_handshake = ts;
+                peer.online = now_unix >= ts && now_unix - ts < 180;
             }
         }
         for line in transfer.split('\n') {

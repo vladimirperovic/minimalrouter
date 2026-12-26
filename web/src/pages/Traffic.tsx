@@ -102,7 +102,7 @@ function Monthly({ kept }: { kept: number }) {
   const [query, setQuery] = useState("");
   const [sort, setSort] = useState("total");
   const [again, setAgain] = useState(0);
-  const { data, error } = useResource(`/api/v1/accounting?months=${older ? kept : Math.min(kept, LATEST)}`, isMonths, { refresh: String(again) });
+  const { data, error, loading } = useResource(`/api/v1/accounting?months=${older ? kept : Math.min(kept, LATEST)}`, isMonths, { refresh: String(again), keep: true });
   const months = data?.months ?? [], month = months.find(item => item.month === chosen) ?? months[0];
   const sorted = useMemo(() => month ? sortUsage(month.devices, sort) : [], [month, sort]);
   const devices = useMemo(() => { const term = query.trim().toLowerCase(); return term ? sorted.filter(device => `${nameOf(device)} ${device.address}`.toLowerCase().includes(term)) : sorted; }, [sorted, query]);
@@ -111,9 +111,10 @@ function Monthly({ kept }: { kept: number }) {
   const before = month && months[months.indexOf(month) + 1], change = month && before && before.total_bytes > 0 ? (month.total_bytes - before.total_bytes) / before.total_bytes * 100 : null;
   const select = (next: string) => { setChosen(next); pager.setPage(0); };
 
-  return <Section id="traffic-months" title={month ? monthName(month.month) : "By month"} headingRef={heading}
+  return <Section id="traffic-months" title={month ? monthName(month.month) : "By month"} headingRef={heading} busy={loading && Boolean(data)}
     lead={month && <>{bytes(month.total_bytes)} by {count(month.devices.length, "device")}{change !== null && <span title={`${monthName(before!.month)}: ${bytes(before!.total_bytes)}`}>, {change >= 0 ? "+" : ""}{change.toFixed(0)}% against {utcDate(monthDate(before!.month), { month: "long" })}</span>}.</>}
-    action={month && kept > LATEST && (older || months.length === LATEST) && <button type="button" className="button secondary small" aria-expanded={older} onClick={() => { setOlder(!older); if (older && months.indexOf(month) >= LATEST) select(""); }}>{older ? `Latest ${LATEST} months` : "Show older months"}</button>}>
+    action={<>{month && kept > LATEST && (older || months.length === LATEST) && <button type="button" className="button secondary small" aria-expanded={older} onClick={() => { setOlder(!older); if (older && months.indexOf(month) >= LATEST) select(""); }}>{older ? `Latest ${LATEST} months` : "Show older months"}</button>}
+      <button type="button" className="button quiet small" disabled={loading} onClick={() => setAgain(value => value + 1)}>Refresh</button></>}>
     {error && <Notice tone="bad" action={<button type="button" className="button secondary small" onClick={() => setAgain(again + 1)}>Retry</button>}>The monthly totals could not be read.</Notice>}
     {!error && !data && <p className="hz-empty" role="status">Loading monthly traffic.</p>}
     {data && !month && <Notice title="Counting has just begun">The router reads the counters every five minutes. The first totals appear after that.</Notice>}

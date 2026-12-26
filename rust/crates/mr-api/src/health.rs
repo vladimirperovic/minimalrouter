@@ -344,13 +344,13 @@ pub fn inspect_runtime_facts(cfg: &SystemConfig) -> RuntimeFacts {
         facts.wireguard_client_interface_up = interface_up(&cfg.wg_client.interface);
         facts.wireguard_client_last_handshake = read_wireguard_client_handshake();
     }
-    if let Ok(data) = std::fs::read("/var/lib/minimalrouter-update/state.json") {
-        if let Ok(state) = crate::goish::json::unmarshal::<UpdateSlotState>(&data) {
-            facts.update_state_available = true;
-            facts.update_current = state.current;
-            facts.update_previous = state.previous;
-            facts.update_pending = state.pending;
-        }
+    if let Ok(data) = std::fs::read("/var/lib/minimalrouter-update/state.json")
+        && let Ok(state) = crate::goish::json::unmarshal::<UpdateSlotState>(&data)
+    {
+        facts.update_state_available = true;
+        facts.update_current = state.current;
+        facts.update_previous = state.previous;
+        facts.update_pending = state.pending;
     }
     facts
 }
