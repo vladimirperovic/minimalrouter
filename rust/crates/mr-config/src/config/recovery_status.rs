@@ -148,6 +148,7 @@ impl SQLiteStore {
         tx.execute_batch(&PRUNE_AUTOMATIC_SNAPSHOTS_SQL).map_err(|e| wrapf("prune recovery snapshots", e))?;
         tx.execute("INSERT INTO config_revisions (updated_at, config_json) VALUES (?, ?)", params![next.updated_at.rfc3339(), next_data])
             .map_err(|e| wrapf("insert recovered configuration", e))?;
+        super::store::request_accounting_clear(&tx, &next)?;
         tx.execute_batch(PRUNE_CONFIG_REVISIONS_SQL).map_err(|e| wrapf("prune recovered configuration revisions", e))?;
         if let Some(hash) = password_hash {
             let now = Time::now_utc().rfc3339();

@@ -64,6 +64,11 @@ The search understands common shortcuts such as “wifi”, “ddns”, “lease
 leaving an edited network or service form, choose **Keep editing** to stay
 on the page. **Discard changes** drops the draft.
 
+If another session changes the same settings while you edit Dynamic DNS,
+Wi-Fi, Squid, the WireGuard client or QoS, your draft stays on the page.
+Copy any values you want to keep before choosing **Load current settings**.
+This replaces the draft with the saved settings so you can edit and save again.
+
 On phones the notification bell is next to **Find settings** in the menu.
 It takes you to recovery first, then to appliance checks or DNS risk alerts.
 If a status refresh fails, **Out of date** marks the last
@@ -222,6 +227,10 @@ and retains the previous rules on failure, with a five-minute cooldown.
 ## DNS activity
 
 Turn on **Record DNS activity** to collect local lookup counts and risk alerts. Under **History**, select a retention period or choose **Custom** to keep 1–90 days. The dashboard asks for confirmation before shortening retention. **Delete history** clears the recorded data and keeps recording enabled. Turning recording off also clears the history. Both actions keep saved exceptions.
+
+Turning DNS recording or traffic accounting back on immediately does not
+cancel a requested deletion. If cleanup fails, history stays unavailable
+until the router retries successfully, including after a restart.
 
 The **Device** filter applies to both the summary and recent lookups. The period selector and site search apply to historical data. Recent lookups come from memory and may be unavailable even when historical data is present.
 

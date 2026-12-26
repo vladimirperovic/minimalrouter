@@ -30,8 +30,9 @@ jobs:
       - name: Run lab observer regressions with Alpine BusyBox
         run: |
           . packaging/alpine/alpine-release
-          docker run --rm -i -v "$PWD:/repo:ro" -w /repo \
-            "alpine:$ALPINE_VERSION" sh -eu <<'ALPINE'
+          docker run --rm -i -e ALPINE_VERSION="$ALPINE_VERSION" -v "$PWD:/repo:ro" -w /repo \
+            "alpine:$ALPINE_VERSION@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e" sh -eu <<'ALPINE'
+          test "$(cat /etc/alpine-release)" = "$ALPINE_VERSION"
           apk add --no-cache bash python3
           # Keep the appliance's actual shell and process-name matching.
           busybox_path=$(readlink -f "$(command -v busybox)")
@@ -349,6 +350,9 @@ jobs:
           cache-dependency-path: web/pnpm-lock.yaml
       - name: Install dashboard dependencies
         run: pnpm install --frozen-lockfile
+      - name: Test preview paths and CI image pins
+        working-directory: .
+        run: node --experimental-strip-types --test scripts/ci/tooling.test.mjs
       - name: Audit high-severity dependencies
         run: pnpm audit --audit-level high
       - name: Lint dashboard

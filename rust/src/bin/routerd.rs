@@ -147,9 +147,9 @@ impl DNSSource for DNSActivitySource {
 
 /// Optional: a store that cannot be opened makes accounting "unavailable",
 /// never a failed management plane.
-fn configure_accounting(server: &Arc<Server>, engine: &Arc<Engine>, data_dir: &str, workers: &mut Workers) {
+fn configure_accounting(server: &Arc<Server>, engine: &Arc<Engine>, config: Arc<SQLiteStore>, data_dir: &str, workers: &mut Workers) {
     let store = match accounting::Store::open(data_dir) {
-        Ok(store) => Arc::new(store),
+        Ok(store) => Arc::new(store.with_config(config)),
         Err(err) => return log::info!("[ACCOUNTING] Per-device traffic accounting unavailable: {}", err),
     };
     server.configure_accounting_store(Some(store.clone()));
@@ -197,11 +197,15 @@ fn configure_accounting(server: &Arc<Server>, engine: &Arc<Engine>, data_dir: &s
     let (risk_store, risk_dir) = (store.clone(), data_dir.to_string());
     let risk = dnsrisk::Service::open(
         data_dir,
-        Box::new(move || risk_store.dns_settings().map(|s| (s.enabled, s.retention_days))),
+        Box::new(move || risk_store.dns_risk_settings()),
         Some(Box::new(move || storage::allow_nonessential_write(&risk_dir))),
     );
     match risk {
-        Err(err) => log::info!("[DNS] Risk monitor unavailable: {}", err),
+        Err(err) => {
+            log::info!("[DNS] Risk monitor unavailable: {}", err);
+            // Do not acknowledge a disable while old alerts may still exist.
+            dns_collector.set_risk_observer(Box::new(|_| {}), Box::new(|| Err(minimalrouter::errorf!("DNS alerts unavailable"))));
+        }
         Ok(service) => {
             let service = Arc::new(service);
             server.configure_dns_risk(Some(service.clone()));
@@ -533,7 +537,7 @@ fn main() {
     let server = Server::with_auth(engine.clone(), session_mgr, rate_limiter, &admin_hash, Some(store.clone()));
     server.configure_global_login_limiter(Some(global_limiter));
     configure_gateway(&server, &abs_dir, &mut workers);
-    configure_accounting(&server, &engine, &abs_dir, &mut workers);
+    configure_accounting(&server, &engine, store.clone(), &abs_dir, &mut workers);
     let dns_filter = configure_dns_filter(&server, &abs_dir);
     match firmware::load_trusted_public_key(FIRMWARE_KEY_PATH) {
         Ok(key) => {

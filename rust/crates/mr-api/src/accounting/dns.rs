@@ -153,6 +153,7 @@ pub(super) fn migrate_dns(conn: &Connection) -> Result<()> {
     CREATE TABLE IF NOT EXISTS dns_unitemized (day INTEGER PRIMARY KEY, lookups INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS dns_clock (id INTEGER PRIMARY KEY CHECK(id = 1), started_at INTEGER NOT NULL, last_at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS dns_observed (hour INTEGER PRIMARY KEY);
+    CREATE TABLE IF NOT EXISTS dns_clear (id INTEGER PRIMARY KEY CHECK(id=1), generation INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS dns_settings (id INTEGER PRIMARY KEY CHECK(id = 1), enabled INTEGER NOT NULL, retention_days INTEGER NOT NULL);
     ",
     )
@@ -174,11 +175,33 @@ impl Store {
         if settings.retention_days < 1 || settings.retention_days > MAX_DNS_RETENTION_DAYS {
             return Err(errorf!("retention_days must be between 1 and {}", MAX_DNS_RETENTION_DAYS));
         }
-        self.lock().execute(
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute(
             "INSERT INTO dns_settings(id, enabled, retention_days) VALUES (1, ?, ?) ON CONFLICT(id) DO UPDATE SET enabled = excluded.enabled, retention_days = excluded.retention_days",
             params![settings.enabled as i64, settings.retention_days],
         )?;
+        if !settings.enabled {
+            tx.execute("INSERT INTO dns_clear(id,generation) VALUES(1,1) ON CONFLICT(id) DO UPDATE SET generation=generation+1", [])?;
+        }
+        tx.commit()?;
         Ok(())
+    }
+
+    pub(super) fn pending_dns_clear(&self) -> Result<Option<i64>> {
+        Ok(self.lock().query_row("SELECT generation FROM dns_clear WHERE id=1", [], |r| r.get(0)).optional()?)
+    }
+
+    pub(super) fn acknowledge_dns_clear(&self, generation: i64) -> Result<()> {
+        if self.lock().execute("DELETE FROM dns_clear WHERE id=1 AND generation=?", [generation])? != 1 {
+            return Err(errorf!("another DNS clear was requested"));
+        }
+        Ok(())
+    }
+
+    pub fn dns_risk_settings(&self) -> Result<(bool, i64)> {
+        let settings = self.dns_settings()?;
+        Ok((settings.enabled && self.pending_dns_clear()?.is_none(), settings.retention_days))
     }
 
     /// Writes one flush in a single transaction. A day at MAX_DNS_DAILY_ROWS
@@ -196,6 +219,9 @@ impl Store {
         let mut unitemized = flush.unitemized.clone();
         let mut conn = self.lock();
         let txn = conn.transaction()?;
+        if txn.query_row("SELECT EXISTS(SELECT 1 FROM dns_clear)", [], |r| r.get::<_, bool>(0))? {
+            return Ok(());
+        }
         if !daily.is_empty() {
             let mut rows_per_day: HashMap<i64, i64> = HashMap::new();
             let mut update = txn.prepare(
@@ -323,6 +349,9 @@ impl Store {
         };
         let limit = if query.site_limit <= 0 || query.site_limit > 500 { 200 } else { query.site_limit };
         let conn = self.lock();
+        if conn.query_row("SELECT EXISTS(SELECT 1 FROM dns_clear)", [], |r| r.get::<_, bool>(0))? {
+            return Err(errorf!("DNS history deletion is pending"));
+        }
         let clock: Option<(Option<i64>, Option<i64>)> =
             conn.query_row("SELECT started_at, last_at FROM dns_clock WHERE id = 1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
         let (started, last) = clock.unwrap_or_default();

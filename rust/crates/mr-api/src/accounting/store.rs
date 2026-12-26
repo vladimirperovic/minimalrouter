@@ -16,6 +16,7 @@ const RECENT_DAYS: i64 = 32;
 /// so a routerd restart cannot double-count traffic already recorded.
 pub struct Store {
     conn: Mutex<Connection>,
+    config: Option<Arc<crate::config::SQLiteStore>>,
 }
 
 impl Store {
@@ -27,7 +28,30 @@ impl Store {
             .map_err(|e| wrapf("initialize accounting store", e))?;
         crate::config::set_mode(&path.to_string_lossy(), 0o600).map_err(|e| wrapf("secure accounting store", e))?;
         migrate(&conn)?;
-        Ok(Store { conn: Mutex::new(conn) })
+        Ok(Store { conn: Mutex::new(conn), config: None })
+    }
+
+    pub fn with_config(mut self, config: Arc<crate::config::SQLiteStore>) -> Self {
+        self.config = Some(config);
+        self
+    }
+
+    // Serialize the check with all traffic reads and writes. Acknowledge the
+    // revision in the same database transaction that erases the counters.
+    fn traffic(&self) -> Result<(MutexGuard<'_, Connection>, Option<u64>)> {
+        let mut conn = self.lock();
+        let Some(config) = &self.config else { return Ok((conn, None)) };
+        let revision = config.accounting_clear_revision()?;
+        if let Some(revision) = revision {
+            let done: Option<u64> = conn.query_row("SELECT revision FROM traffic_cleared WHERE id=1", [], |r| r.get(0)).optional()?;
+            if done != Some(revision) {
+                let tx = conn.transaction()?;
+                Self::delete_traffic(&tx)?;
+                tx.execute("INSERT INTO traffic_cleared(id,revision) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision", [revision])?;
+                tx.commit()?;
+            }
+        }
+        Ok((conn, revision))
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, Connection> {
@@ -44,7 +68,11 @@ impl Store {
         // Count this month and the preceding N-1. Subtracting months from
         // the 29th–31st can normalize back into the wrong month.
         let cutoff = Time::date_utc(now.year(), now.month(), 1).add_date(0, 1 - retention_months, 0).format("%Y-%m");
-        let mut conn = self.lock();
+        let (mut conn, cleared) = self.traffic()?;
+        // A sample begun before a disable may finish after the next enable.
+        if cleared.is_some_and(|revision| generation <= revision) {
+            return Ok(());
+        }
         let txn = conn.transaction()?;
         let mut recent = HashMap::with_capacity(rx.len().max(tx.len()));
         record_counters(&txn, "rx", rx, generation, &mut recent).map_err(|e| wrapf("record download counters", e))?;
@@ -77,7 +105,7 @@ impl Store {
     /// The newest `limit` calendar months, devices sorted by total descending.
     pub fn months(&self, limit: i64) -> Result<List<MonthUsage>> {
         let limit = if limit <= 0 { 3 } else { limit };
-        let conn = self.lock();
+        let (conn, _) = self.traffic()?;
         let mut stmt = conn.prepare(
             "SELECT address, month, rx_bytes, tx_bytes, last_seen FROM device_month WHERE month IN (SELECT DISTINCT month FROM device_month ORDER BY month DESC LIMIT ?) ORDER BY month DESC",
         )?;
@@ -118,18 +146,23 @@ impl Store {
     pub fn clear_history(&self) -> Result<()> {
         let mut conn = self.lock();
         let txn = conn.transaction()?;
+        Self::delete_traffic(&txn)?;
+        txn.commit()?;
+        Ok(())
+    }
+
+    fn delete_traffic(txn: &Transaction<'_>) -> Result<()> {
         for table in ["traffic_hour", "device_day", "traffic_clock", "device_month", "device_cursor"] {
             txn.execute(&format!("DELETE FROM {}", table), [])?;
         }
         txn.execute("INSERT INTO accounting_state(id, history_cleared) VALUES (1, 1) ON CONFLICT(id) DO UPDATE SET history_cleared = 1", [])?;
-        txn.commit()?;
         Ok(())
     }
 
     /// Whether a disable has already been honored, so a restarted collector
     /// does not have to guess.
     pub fn history_cleared(&self) -> Result<bool> {
-        let conn = self.lock();
+        let (conn, _) = self.traffic()?;
         match conn.query_row("SELECT history_cleared FROM accounting_state WHERE id = 1", [], |r| r.get::<_, i64>(0)).optional()? {
             Some(cleared) => Ok(cleared != 0),
             // A store carrying rows from a release that predates the flag
@@ -139,7 +172,7 @@ impl Store {
     }
 
     pub fn mark_history_live(&self) -> Result<()> {
-        self.lock().execute("INSERT INTO accounting_state(id, history_cleared) VALUES (1, 0) ON CONFLICT(id) DO UPDATE SET history_cleared = 0", [])?;
+        self.traffic()?.0.execute("INSERT INTO accounting_state(id, history_cleared) VALUES (1, 0) ON CONFLICT(id) DO UPDATE SET history_cleared = 0", [])?;
         Ok(())
     }
 
@@ -153,7 +186,7 @@ impl Store {
         let now = now.utc();
         let month = now.format("%Y-%m");
         let previous = Time::date_utc(now.year(), now.month(), 1).add_date(0, -1, 0).format("%Y-%m");
-        let conn = self.lock();
+        let (conn, _) = self.traffic()?;
         let mut stmt = conn.prepare(
             "SELECT address, MAX(last_seen), SUM(CASE WHEN month = ? THEN rx_bytes + tx_bytes ELSE 0 END), MAX(CASE WHEN month = ? THEN 1 ELSE 0 END)
              FROM device_month WHERE month >= ? AND month <= ? GROUP BY address ORDER BY MAX(last_seen) DESC, address LIMIT ?",
@@ -237,7 +270,7 @@ impl Store {
         result.from = from;
         result.until = until;
         // One transaction, so panels agree during collection.
-        let mut conn = self.lock();
+        let (mut conn, _) = self.traffic()?;
         let txn = conn.transaction()?;
         let clock: Option<(i64, i64)> =
             txn.query_row("SELECT started_at,last_at FROM traffic_clock WHERE id=1", [], |r| Ok((r.get(0)?, r.get(1)?))).optional()?;
@@ -472,6 +505,7 @@ fn migrate(conn: &Connection) -> Result<()> {
     CREATE TABLE IF NOT EXISTS device_cursor (
         address TEXT NOT NULL, direction TEXT NOT NULL CHECK(direction IN ('rx','tx')), last_raw INTEGER NOT NULL DEFAULT 0,
         generation INTEGER NOT NULL DEFAULT 0, PRIMARY KEY (address, direction));
+    CREATE TABLE IF NOT EXISTS traffic_cleared (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS accounting_state (id INTEGER PRIMARY KEY CHECK(id = 1), history_cleared INTEGER NOT NULL DEFAULT 0);
     ",
     )
@@ -501,7 +535,7 @@ fn migrate(conn: &Connection) -> Result<()> {
 pub(super) fn test_store() -> Store {
     let conn = Connection::open_in_memory().unwrap();
     migrate(&conn).unwrap();
-    Store { conn: Mutex::new(conn) }
+    Store { conn: Mutex::new(conn), config: None }
 }
 
 #[cfg(test)]
@@ -510,6 +544,45 @@ mod tests {
 
     fn counter(bytes: u64) -> Counter {
         Counter { address: "192.0.2.1".into(), bytes }
+    }
+
+    #[test]
+    fn interrupted_history_migration_preserves_existing_rows_and_retries_failed_deletes() {
+        let dir = std::env::temp_dir().join(format!("mr-traffic-clear-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let path = dir.to_str().unwrap();
+        let config = Arc::new(crate::config::SQLiteStore::new(path).unwrap());
+        let mut cfg = config.get_latest_config().unwrap();
+        cfg.revision += 1;
+        cfg.accounting.enabled = true;
+        config.save_config(&cfg).unwrap();
+        let store = Store::open(path).unwrap().with_config(config.clone());
+        store.record(Time::now(), &[counter(12)], &[], 1, cfg.revision).unwrap();
+        store.set_dns_settings(&DNSSettings { enabled: true, retention_days: 7 }).unwrap();
+        // Simulate an upgrade stopped after the first new table was created.
+        store.lock().execute_batch("DROP TABLE dns_clear").unwrap();
+        drop(store);
+        let store = Store::open(path).unwrap().with_config(config.clone());
+        assert_eq!(store.months(1).unwrap()[0].total_bytes, 12);
+        assert_eq!(store.dns_settings().unwrap().retention_days, 7);
+        assert!(store.pending_dns_clear().unwrap().is_none());
+        cfg.revision += 1;
+        cfg.accounting.enabled = false;
+        config.save_config(&cfg).unwrap();
+        cfg.revision += 1;
+        cfg.accounting.enabled = true;
+        config.save_config(&cfg).unwrap();
+        store.lock().execute_batch("CREATE TEMP TRIGGER reject_ack BEFORE INSERT ON traffic_cleared BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+        assert!(store.months(1).is_err());
+        assert!(store.insights(Time::now(), "today").is_err());
+        assert!(store.device_activity(Time::now()).is_err());
+        assert!(store.mark_history_live().is_err());
+        assert_eq!(store.lock().query_row("SELECT COUNT(*) FROM device_month", [], |r| r.get::<_, i64>(0)).unwrap(), 1);
+        drop(store);
+        let store = Store::open(path).unwrap().with_config(config);
+        store.mark_history_live().unwrap();
+        assert!(store.months(1).unwrap().is_empty());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

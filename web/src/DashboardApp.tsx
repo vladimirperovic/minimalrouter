@@ -345,7 +345,7 @@ function Dashboard() {
     const form = event.currentTarget;
     const fields = new FormData(form);
     const secrets = Array.from(form.querySelectorAll<HTMLInputElement>('input[type="password"]'));
-    void applyConfig(next => {
+    return applyConfig(next => {
       if (secrets.some(input => rawField(fields, input.name) === "[REDACTED]")) {
         throw new Error("Enter a new secret or leave the field blank to keep the saved value.");
       }
@@ -356,11 +356,12 @@ function Dashboard() {
       if (saved) for (const input of secrets) {
         if (input.value === fields.get(input.name)) input.value = "";
       }
+      return saved;
     });
   }
 
   const submitWireGuardClient = (event: FormEvent<HTMLFormElement>) => {
-    saveService(event, "WireGuard client settings applied.", (next, form) => {
+    return saveService(event, "WireGuard client settings applied.", (next, form) => {
       assertUnchanged(config?.wg_client, next.wg_client);
       next.wg_client = {
         ...next.wg_client,
@@ -408,7 +409,7 @@ function Dashboard() {
     })();
   };
   const submitCloudflare = (event: FormEvent<HTMLFormElement>) => {
-    saveService(event, "Dynamic DNS configuration applied.", (next, form) => {
+    return saveService(event, "Dynamic DNS configuration applied.", (next, form) => {
       assertUnchanged(config?.cloudflare, next.cloudflare);
       const provider = field(form, "provider");
       const previousProvider = next.cloudflare.ddns_provider || "cloudflare";
@@ -426,7 +427,7 @@ function Dashboard() {
   };
 
   const submitSquid = (event: FormEvent<HTMLFormElement>) => {
-    saveService(event, "Squid proxy configuration applied.", (next, form) => {
+    return saveService(event, "Squid proxy configuration applied.", (next, form) => {
       assertUnchanged(config?.squid_proxy, next.squid_proxy);
       next.squid_proxy = {
         ...next.squid_proxy,
@@ -438,7 +439,7 @@ function Dashboard() {
   };
 
   const submitWiFi = (event: FormEvent<HTMLFormElement>) => {
-    saveService(event, "Wi-Fi configuration applied.", (next, form) => {
+    return saveService(event, "Wi-Fi configuration applied.", (next, form) => {
       assertUnchanged(config?.wifi, next.wifi);
       const ssid = rawField(form, "ssid");
       const passphrase = rawField(form, "passphrase");

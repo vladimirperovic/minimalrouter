@@ -250,9 +250,17 @@ totals and daily per-address totals. The existing five-minute collector records
 positive counter deltas and successful idle samples. The first sample and long
 collection gaps establish a baseline rather than assigning unknown traffic to a
 recent interval. Monthly totals keep their existing retention configuration.
-Disabling accounting hides device history immediately and clears it durably on
-the next collector round. Migrations only add tables and indexes; older readers
-can ignore them when rolling back the application.
+A committed disable records its revision in the configuration database.
+Before reading or collecting traffic, the accounting store deletes old rows
+and acknowledges that revision in one transaction. A failed deletion is
+retried even after a restart or a quick re-enable. Pending changes that roll
+back leave the history intact. Samples from before a disable are discarded.
+
+DNS Activity records a deletion request in the same transaction as the
+setting. A new enable keeps that request pending until the helper queue,
+recent lookups, aggregates and risk alerts have been cleared. A drain that
+started before the clear cannot repopulate the history. Both migrations add
+tables that older readers can ignore during a slot rollback.
 
 A fixed FIREWALL_COUNTERS Unix RPC extends the existing authenticated helper
 allowlist. router-applyd runs a fixed nft command, retains only two aggregate
