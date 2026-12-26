@@ -29,16 +29,23 @@ async function fixture(page: Page) {
 
 test("monthly traffic search and ordering preserve shares and open the selected address", async ({ page }) => {
   const state = await fixture(page);
-  await page.route("**/api/v1/accounting?months=6", route => route.fulfill({ json: {
-    available: true, enabled: true, months: [{ month: "2026-01", total_bytes: 4096, devices: [
-      { hostname: "Alpha", address: "192.0.2.1", rx_bytes: 0, tx_bytes: 1024, total_bytes: 1024 },
-      { hostname: "Beta", address: "192.0.2.10", rx_bytes: 3072, tx_bytes: 0, total_bytes: 3072 },
-    ] }],
-  } }));
+  let reads = 0;
+  await page.route("**/api/v1/accounting?months=6", route => {
+    reads++;
+    return route.fulfill({ json: {
+      available: true, enabled: true, months: [{ month: "2026-01", total_bytes: reads > 1 ? 8192 : 4096, devices: [
+        { hostname: "Alpha", address: "192.0.2.1", rx_bytes: 0, tx_bytes: reads > 1 ? 2048 : 1024, total_bytes: reads > 1 ? 2048 : 1024 },
+        { hostname: "Beta", address: "192.0.2.10", rx_bytes: reads > 1 ? 6144 : 3072, tx_bytes: 0, total_bytes: reads > 1 ? 6144 : 3072 },
+      ] }],
+    } });
+  });
   await page.goto("/#traffic");
   const table = page.locator("#traffic-months table");
   const rows = table.locator("tbody tr");
   await expect(rows.first()).toContainText("Beta");
+  await page.locator("#traffic-months").getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect.poll(() => reads).toBe(2);
+  await expect(rows.first()).toContainText("6 KB");
   await page.getByLabel("Sort monthly traffic").selectOption("upload");
   await expect(rows.first()).toContainText("Alpha");
   await page.getByLabel("Search monthly traffic").fill("ALPH");

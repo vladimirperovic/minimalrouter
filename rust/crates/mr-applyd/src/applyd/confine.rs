@@ -453,7 +453,10 @@ mod tests {
         for request in TERMINAL_INJECTION {
             assert_eq!(native(libc::SYS_ioctl, [0, request as u64, 0, 0, 0, 0]), EPERM);
         }
-        assert_eq!(native(libc::SYS_ioctl, [0, libc::TCGETS as u64, 0, 0, 0, 0]), ALLOW);
+        // libc::TCGETS is u64 on glibc x86_64 but c_int on musl, so keep the explicit cast.
+        #[allow(clippy::unnecessary_cast)]
+        let tcgets = libc::TCGETS as u64;
+        assert_eq!(native(libc::SYS_ioctl, [0, tcgets, 0, 0, 0, 0]), ALLOW);
     }
 
     /// The point of the whole exercise: nothing that runs as root outside the

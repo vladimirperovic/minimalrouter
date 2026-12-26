@@ -460,7 +460,8 @@ pub fn main() {
     };
     log::info!("router-applyd listening on unix://{}", crate::apply::DEFAULT_SOCKET_PATH);
     std::thread::spawn(dnsactivity_helper::run_collector);
-    let listeners: [(&'static str, fn(std::os::unix::net::UnixStream), &'static str); 3] = [
+    type SocketListener = (&'static str, fn(std::os::unix::net::UnixStream), &'static str);
+    let listeners: [SocketListener; 3] = [
         (crate::dnsactivity::SOCKET_PATH, dnsactivity_helper::handle_connection, "DNS activity"),
         (crate::dnsfilter::SOCKET_PATH, dnsfilter_helper::handle_connection, "DNS filter"),
         (crate::apply::SERVICE_ACTION_SOCKET_PATH, handle_service_action_connection, "fixed actions"),

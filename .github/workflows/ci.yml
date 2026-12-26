@@ -228,10 +228,8 @@ jobs:
           if-no-files-found: error
           retention-days: 14
       - name: Run clippy
-        # Informational until the warnings that predate this check are cleaned up.
-        continue-on-error: true
         working-directory: rust
-        run: cargo clippy --workspace --all-targets --locked
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Install pinned cargo-audit
         run: cargo install cargo-audit --version 0.22.2 --locked
       - name: Scan dependencies for known vulnerabilities
