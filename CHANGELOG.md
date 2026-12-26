@@ -2,6 +2,13 @@
 
 ## [0.5.1] — candidate
 
+- Finish deleting traffic and DNS history after a confirmed disable, even
+  across a restart or an immediate re-enable. Ignore late samples and lookups.
+- Keep valid DHCP ranges and reservations when changing the LAN adapter in
+  recovery. List displaced reservations and the undo snapshot on the console.
+- Keep unsaved Dynamic DNS, Wi-Fi, Squid, WireGuard client and QoS edits
+  when another session changes the same settings. Offer to load the saved
+  values before making further changes.
 - Record a dashboard update as complete only after the new version is running
   and ready to serve. An update that failed later in startup and was rolled back
   could stay recorded as complete. Record a failure when the updater stops

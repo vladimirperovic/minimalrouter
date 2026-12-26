@@ -90,6 +90,7 @@ impl SQLiteStore {
             params![old.revision + 1, cfg.updated_at.go_string(), target_text],
         )
         .map_err(sql_err)?;
+        super::store::request_accounting_clear(&tx, &cfg)?;
         tx.execute("DELETE FROM sessions", []).map_err(sql_err)?;
         tx.commit().map_err(sql_err)?;
         Ok(())

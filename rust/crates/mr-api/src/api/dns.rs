@@ -446,7 +446,10 @@ impl Server {
             ..Default::default()
         };
         // Rows awaiting deletion after a disable are never served.
-        if let Some(DNSActivityRuntime { store, .. }) = runtime.as_ref().filter(|_| settings.enabled) {
+        if let Some(DNSActivityRuntime { store, collector }) = runtime.as_ref().filter(|_| settings.enabled) {
+            if collector.finish_pending_clear().is_err() {
+                return Response::error("DNS activity deletion is pending", 503);
+            }
             let sites: Vec<String> = DNS_CATEGORIES.keys().cloned().collect();
             let Ok(mut activity) = store.dns_activity(now, &DNSQuery { period: period.clone(), device, search, flagged_sites: sites, site_limit: 0 }) else {
                 return Response::error("DNS activity is unavailable", 503);
@@ -493,6 +496,9 @@ impl Server {
         let Ok((runtime, settings)) = self.dns_activity_settings() else { return Response::error("DNS activity is unavailable", 503) };
         let mut entries = Vec::new();
         if let Some(DNSActivityRuntime { collector, .. }) = runtime.as_ref().filter(|_| settings.enabled) {
+            if collector.finish_pending_clear().is_err() {
+                return Response::error("DNS activity deletion is pending", 503);
+            }
             entries = collector.recent(&device, limit);
             let labels: HashMap<String, (String, String)> = device_labels(&self.engine.config_snapshot());
             for entry in entries.iter_mut() {

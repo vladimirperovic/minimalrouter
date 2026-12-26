@@ -217,6 +217,9 @@ impl SQLiteStore {
                 if cfg.revision != saved.next_revision()? {
                     return Err(errorf!("configuration revision must advance exactly once"));
                 }
+                if saved.accounting.enabled {
+                    request_accounting_clear(&tx, cfg)?;
+                }
             }
             None if cfg.revision != 1 => return Err(errorf!("initial configuration revision must be 1")),
             None => {}
@@ -488,6 +491,10 @@ impl SQLiteStore {
         Ok(())
     }
 
+    pub fn accounting_clear_revision(&self) -> Result<Option<Revision>> {
+        self.lock().query_row("SELECT revision FROM accounting_clear WHERE id=1", [], |r| r.get(0)).optional().map_err(sql_err)
+    }
+
     /// Atomically stores the first network revision and the administrator
     /// credential, after the runtime configuration has been verified.
     pub fn commit_initial_setup(&self, cfg: SystemConfig, password_hash: &str) -> Result<()> {
@@ -508,6 +515,7 @@ impl SQLiteStore {
         // its own creation time, which may be later after link verification.
         let data = json::marshal_string(&cfg)?;
         tx.execute("INSERT INTO config_revisions (updated_at, config_json) VALUES (?, ?)", params![cfg.updated_at.rfc3339(), data]).map_err(sql_err)?;
+        request_accounting_clear(&tx, &cfg)?;
         tx.execute(
             "\n\t\tINSERT INTO admin_credentials (id, password_hash, auth_generation, updated_at)\n\t\tVALUES (1, ?, 1, ?)",
             params![password_hash, rfc3339_now_utc()],
@@ -636,8 +644,22 @@ pub(crate) fn base64_raw_url(data: &[u8]) -> String {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(data)
 }
 
+const ACCOUNTING_CLEAR_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS accounting_clear (id INTEGER PRIMARY KEY CHECK(id=1), revision INTEGER NOT NULL)";
+
+/// Written by the canonical commit, never by a pending apply. The latest
+/// disable survives revision pruning and a subsequent enable.
+pub(super) fn request_accounting_clear(tx: &Transaction<'_>, cfg: &SystemConfig) -> Result<()> {
+    if !cfg.accounting.enabled {
+        // Offline recovery can commit to a pre-upgrade schema.
+        tx.execute_batch(ACCOUNTING_CLEAR_SCHEMA)?;
+        tx.execute("INSERT INTO accounting_clear(id,revision) VALUES(1,?) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision", [cfg.revision])?;
+    }
+    Ok(())
+}
+
 /// Executes the schema creation SQL (idempotent).
 fn run_migrations(conn: &Connection) -> rusqlite::Result<()> {
+    conn.execute_batch(ACCOUNTING_CLEAR_SCHEMA)?;
     conn.execute_batch(
         "
 	CREATE TABLE IF NOT EXISTS config_revisions (
@@ -756,6 +778,33 @@ mod durability_tests {
         let dir = std::env::temp_dir().join(format!("mr-store-{label}-{}-{}", std::process::id(), Time::now().unix_nano()));
         std::fs::create_dir(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn accounting_marker_migration_is_additive_and_a_failed_disable_is_atomic() {
+        let dir = scratch_dir("accounting-clear");
+        let path = dir.to_str().unwrap();
+        let store = SQLiteStore::new(path).unwrap();
+        let mut cfg = store.get_latest_config().unwrap();
+        cfg.revision += 1;
+        cfg.accounting.enabled = true;
+        store.save_config(&cfg).unwrap();
+        // Recreate the previous schema and interrupt DDL before commit.
+        store.lock().execute_batch("DROP TABLE accounting_clear; BEGIN IMMEDIATE").unwrap();
+        run_migrations(&store.lock()).unwrap();
+        drop(store);
+        let store = SQLiteStore::new(path).unwrap();
+        assert_eq!(store.get_latest_config().unwrap(), cfg);
+        assert_eq!(store.accounting_clear_revision().unwrap(), None);
+        store.lock().execute_batch("CREATE TEMP TRIGGER reject_clear BEFORE INSERT ON accounting_clear BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+        let mut off = cfg.clone();
+        off.revision += 1;
+        off.accounting.enabled = false;
+        assert!(store.save_config(&off).is_err());
+        assert_eq!(store.get_latest_config().unwrap(), cfg);
+        assert_eq!(store.accounting_clear_revision().unwrap(), None);
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

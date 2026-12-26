@@ -71,6 +71,46 @@ fn temp_store() -> (Arc<SQLiteStore>, std::path::PathBuf) {
 }
 
 #[test]
+fn only_a_committed_disable_clears_traffic_even_between_collections() {
+    use minimalrouter::accounting::{Counter, Store};
+    use minimalrouter::goish::time::Time;
+
+    let (db, dir) = temp_store();
+    let mut initial = db.get_latest_config().unwrap();
+    initial.accounting.enabled = true;
+    initial.revision += 1;
+    db.save_config(&initial).unwrap();
+    let engine = Engine::with_client(initial.clone(), Some(db.clone()), ScriptedClient::ok());
+    let traffic = Store::open(dir.to_str().unwrap()).unwrap().with_config(db.clone());
+    let counters = [Counter { address: "192.0.2.8".into(), bytes: 125 }];
+    traffic.record(Time::now(), &counters, &[], 13, initial.revision).unwrap();
+    let mut off = gateway_move(&initial);
+    off.accounting.enabled = false;
+    engine.process_transaction("temporary", off.clone()).1.unwrap();
+    assert_eq!(traffic.months(1).unwrap()[0].total_bytes, 125);
+    assert_eq!(engine.rollback_transaction("temporary").unwrap().current_state, State::RolledBack);
+    assert_eq!(traffic.months(1).unwrap()[0].total_bytes, 125);
+    engine.process_transaction("confirmed", off).1.unwrap();
+    engine.confirm_transaction("confirmed").1.unwrap();
+    let mut again = engine.get_current_config();
+    again.accounting.enabled = true;
+    engine.process_transaction("again", again).1.unwrap();
+    assert!(db.get_latest_config().unwrap().accounting.enabled);
+    drop((engine, traffic, db));
+
+    // The first read after a restart must finish deletion before returning.
+    let db = Arc::new(SQLiteStore::new(dir.to_str().unwrap()).unwrap());
+    let traffic = Store::open(dir.to_str().unwrap()).unwrap().with_config(db.clone());
+    assert!(traffic.months(1).unwrap().is_empty());
+    traffic.record(Time::now(), &counters, &[], 13, initial.revision).unwrap();
+    assert!(traffic.device_activity(Time::now()).unwrap().is_empty());
+    traffic.record(Time::now(), &counters, &[], 13, db.get_latest_config().unwrap().revision).unwrap();
+    assert_eq!(traffic.months(1).unwrap()[0].total_bytes, 125);
+    drop((traffic, db));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 fn committed_canonical_metadata_is_identical_after_reload() {
     for confirmed in [false, true] {
         let (store, dir) = temp_store();

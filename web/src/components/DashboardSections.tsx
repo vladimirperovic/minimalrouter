@@ -2,7 +2,7 @@ import React, { lazy, Suspense, useCallback, useRef, useState } from "react";
 import type { ApplyConfig } from "../lib/configuration";
 import { assertUnchanged } from "../lib/network";
 import { useVisiblePolling } from "../lib/useVisiblePolling";
-import type { FormEvent } from "react";
+import { useServiceDraft, type ServiceSubmit } from "../lib/useServiceDraft";
 import { confirmDiscard, trackFormEdits } from "../lib/unsavedChanges";
 import { apiFetch, useReadOnlySession } from "../lib/api";
 // Keep base styles ahead of the theme overrides in main.tsx, independent
@@ -61,10 +61,10 @@ type Props = {
   load: () => Promise<void>;
   applyConfig: ApplyConfig;
   applyGatewayMonitoring: (settings: GatewaySettings) => void;
-  submitCloudflare: (event: FormEvent<HTMLFormElement>) => void;
-  submitSquid: (event: FormEvent<HTMLFormElement>) => void;
-  submitWiFi: (event: FormEvent<HTMLFormElement>) => void;
-  submitWireGuardClient: (event: FormEvent<HTMLFormElement>) => void;
+  submitCloudflare: ServiceSubmit;
+  submitSquid: ServiceSubmit;
+  submitWiFi: ServiceSubmit;
+  submitWireGuardClient: ServiceSubmit;
   toggleCloudflare: (enabled: boolean) => void;
   toggleSquid: (enabled: boolean) => void;
   toggleWiFi: (enabled: boolean) => void;
@@ -156,12 +156,13 @@ type WGClientRuntimeShape = {
 // site such as an office network. The remote peer can only reply: the router
 // never accepts an initiation from this interface.
 function WGClientPanel({
-  cfg, runtime, busy, onSubmit, onToggle, onError,
+  cfg, runtime, busy, onSubmit, onToggle, onError, draft,
 }: {
   cfg: WGClientConfigShape;
+  draft: ReturnType<typeof useServiceDraft<WGClientConfigShape>>;
   runtime: WGClientRuntimeShape | undefined;
   busy: boolean;
-  onSubmit: (event: FormEvent<HTMLFormElement>) => void;
+  onSubmit: ServiceSubmit;
   onToggle: (enabled: boolean) => void;
   onError: (message: string) => void;
 }) {
@@ -183,6 +184,7 @@ function WGClientPanel({
       if (!privateKeyInput.current) return;
       privateKeyInput.current.value = body.private_key;
       if (privateKeyInput.current.form) privateKeyInput.current.form.dataset.unsaved = "true";
+      draft.markEdited();
       setLocalPublicKey(body.public_key);
       setCopied(false);
       if (navigator.clipboard?.writeText) {
@@ -236,7 +238,8 @@ function WGClientPanel({
         </div>
       )}
 
-      <form onChange={trackFormEdits} className="settings-form" onSubmit={onSubmit}>
+      <form onChange={draft.onChange} className="settings-form" onSubmit={draft.submit(onSubmit)}>
+        {draft.notice}
         <div className="form-grid two">
           <label className="field form-span"><span>Remote endpoint</span><input disabled={busy} defaultValue={cfg.endpoint} name="client_endpoint" placeholder="office.example.com:51820" required /></label>
           <label className="field form-span">
@@ -262,7 +265,7 @@ function WGClientPanel({
           {localPublicKey && <code className="wg-client-pubkey">{localPublicKey}</code>}
         </div>
         <p className="form-note">The remote site sees your traffic from the local tunnel address only, and it can never initiate a connection back into your home network — established replies are the only thing allowed through.</p>
-        <div className="form-actions"><button className="button primary" disabled={busy || generating} type="submit">Save client tunnel</button></div>
+        <div className="form-actions"><button className="button primary" disabled={busy || generating || draft.conflict} type="submit">Save client tunnel</button></div>
       </form>
     </article>
   );
@@ -314,11 +317,16 @@ export default function DashboardSections({
   const busy = saving || readOnly;
   const configuredProvider = config.cloudflare.ddns_provider || "cloudflare";
   const [providerChoice, setDdnsTab] = useState<string | null>(null);
-  const ddnsTab = providerChoice ?? configuredProvider;
+  const ddns = useServiceDraft({ ...config.cloudflare, ddns_enabled: undefined, tab: providerChoice ?? configuredProvider });
+  const ddnsTab = ddns.value.tab;
+  const wifi = useServiceDraft({ ...config.wifi, enabled: undefined });
+  const squid = useServiceDraft({ port: config.squid_proxy.port, username: config.squid_proxy.username });
+  const client = useServiceDraft({ ...config.wg_client, enabled: false });
   const configuredProviderLabel = configuredProvider === "noip" ? "No-IP" : "Cloudflare";
   const switchProvider = async (provider: string) => {
     if (provider === ddnsTab) return;
     if (document.querySelector('.ddns-form[data-unsaved="true"]') && !await confirmDiscard()) return;
+    ddns.reset();
     setDdnsTab(provider);
   };
   const viewingOtherProvider = ddnsTab !== configuredProvider;
@@ -590,9 +598,10 @@ export default function DashboardSections({
   )}
 
   {config.wg_client ? <WGClientPanel
-    key={JSON.stringify({ ...config.wg_client, enabled: undefined })}
+    key={client.key}
+    draft={client}
     busy={peerBusy}
-    cfg={config.wg_client}
+    cfg={{ ...client.value, enabled: config.wg_client.enabled }}
     onError={setError}
     onSubmit={submitWireGuardClient}
     onToggle={toggleWGClient}
@@ -612,13 +621,14 @@ export default function DashboardSections({
     <button type="button" className={ddnsTab === "cloudflare" ? "is-active" : ""} role="tab" disabled={saving} aria-selected={ddnsTab === "cloudflare"} onClick={() => void switchProvider("cloudflare")}>Cloudflare</button>
   </div>
 
-  <form onChange={trackFormEdits} className="settings-form ddns-form" key={JSON.stringify([{ ...config.cloudflare, ddns_enabled: undefined }, ddnsTab])} onSubmit={submitCloudflare}>
+  <form onChange={ddns.onChange} className="settings-form ddns-form" key={ddns.key} onSubmit={ddns.submit(submitCloudflare)}>
+    {ddns.notice}
     <input type="hidden" name="provider" value={ddnsTab} />
     <label className="checkbox-row">
       <input
         checked={config.cloudflare.ddns_enabled}
         disabled={busy || ((viewingOtherProvider || wanOff) && !config.cloudflare.ddns_enabled)}
-        onChange={(e) => toggleCloudflare(e.target.checked)}
+        onChange={(e) => { e.stopPropagation(); toggleCloudflare(e.target.checked); }}
         type="checkbox"
       />
       <span>Enable {configuredProviderLabel} Dynamic DNS</span>
@@ -633,14 +643,14 @@ export default function DashboardSections({
 
     {ddnsTab === "noip" ? (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
-        <label className="field"><span>No-IP username / DDNS Key username</span><input disabled={busy} autoComplete="username" defaultValue={config.cloudflare.ddns_username || ""} name="username" /></label>
+        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={ddns.value.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.net" title="A fully qualified hostname, for example router.example.net" /></label>
+        <label className="field"><span>No-IP username / DDNS Key username</span><input disabled={busy} autoComplete="username" defaultValue={ddns.value.ddns_username || ""} name="username" /></label>
         <label className="field form-span"><span>Provider credential</span><input disabled={busy} autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     ) : (
       <div className="form-grid two">
-        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={config.cloudflare.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
-        <label className="field"><span>Cloudflare zone</span><input disabled={busy} defaultValue={config.cloudflare.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
+        <label className="field"><span>Hostname / update target</span><input disabled={busy} defaultValue={ddns.value.domain} name="domain" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="router.example.com" title="A fully qualified hostname, for example router.example.com" /></label>
+        <label className="field"><span>Cloudflare zone</span><input disabled={busy} defaultValue={ddns.value.zone_name} name="zone" pattern="^[A-Za-z0-9][A-Za-z0-9.\-]*\.[A-Za-z0-9][A-Za-z0-9.\-]*$" placeholder="example.com" title="The zone name, for example example.com" /></label>
         <label className="field form-span"><span>API token</span><input disabled={busy} autoComplete="new-password" name="credential" placeholder={viewingOtherProvider ? "Enter new credential" : "Leave blank to keep saved credential"} type="password" /></label>
       </div>
     )}
@@ -650,7 +660,7 @@ export default function DashboardSections({
         ? "No-IP free hostnames must receive an update at least every 30 days. Changes are applied immediately and kept in sync automatically."
         : "Cloudflare requires a Zone name and an API token with Edit DNS permission."}
     </p>
-    <div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div>
+    <div className="form-actions"><button className="button primary" disabled={busy || ddns.conflict} type="submit">Save settings</button></div>
   </form>
 </section>}
 
@@ -661,7 +671,10 @@ export default function DashboardSections({
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M4 7h16M6 7v10a3 3 0 0 0 3 3h6a3 3 0 0 0 3-3V7M9 4h6M9 12h6" /></svg></span><div><p>Service controls</p><h3>Authenticated proxy listener</h3><span>One compact workspace for access, identity and the local listening port.</span></div></div>
       <label className="service-toggle"><input checked={config.squid_proxy.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleSquid(e.target.checked)} /><span><b>{config.squid_proxy.enabled ? "Enabled" : "Disabled"}</b><small>Non-caching proxy</small></span></label>
     </header>
-    <form onChange={trackFormEdits} className="settings-form" key={JSON.stringify([config.squid_proxy.port, config.squid_proxy.username])} onSubmit={submitSquid}><div className="form-grid two"><label className="field"><span>Port</span><input disabled={busy} defaultValue={config.squid_proxy.port} max={65535} min={1} name="port" required type="number" /></label><label className="field"><span>Username</span><input disabled={busy} defaultValue={config.squid_proxy.username} maxLength={64} name="username" required pattern="^[A-Za-z0-9][A-Za-z0-9_.\-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input disabled={busy} autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form onChange={squid.onChange} className="settings-form" key={squid.key} onSubmit={squid.submit(submitSquid)}>
+      {squid.notice}
+      <div className="form-grid two"><label className="field"><span>Port</span><input disabled={busy} defaultValue={squid.value.port} max={65535} min={1} name="port" required type="number" /></label><label className="field"><span>Username</span><input disabled={busy} defaultValue={squid.value.username} maxLength={64} name="username" required pattern="^[A-Za-z0-9][A-Za-z0-9_.\-]*$" title="Letters, numbers, dot, underscore or hyphen; must start with a letter or number" /></label><label className="field form-span"><span>New password</span><input disabled={busy} autoComplete="new-password" maxLength={1024} minLength={8} name="password" placeholder="Leave blank to keep stored secret" title="At least 8 characters" type="password" /></label></div><div className="form-actions"><button className="button primary" disabled={busy || squid.conflict} type="submit">Save settings</button></div>
+    </form>
   </article>
   <SquidRestrictions config={config} leases={leases} busy={busy} applyConfig={applyConfig} />
 </section>}
@@ -675,7 +688,10 @@ export default function DashboardSections({
       <div className="service-config-title"><span className="service-config-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round"><path d="M5 12.5a11 11 0 0 1 14 0M8.5 16a6 6 0 0 1 7 0M12 20h.01M2 9a16 16 0 0 1 20 0" /></svg></span><div><p>Radio controls</p><h3>Local wireless network</h3><span>Identity, spectrum and access policy in a single card.</span></div></div>
       <label className="service-toggle"><input checked={config.wifi.enabled} disabled={busy} type="checkbox" onChange={(e) => toggleWiFi(e.target.checked)} /><span><b>{config.wifi.enabled ? "Enabled" : "Disabled"}</b><small>Access point</small></span></label>
     </header>
-    <form onChange={trackFormEdits} className="settings-form" key={JSON.stringify({ ...config.wifi, enabled: undefined })} onSubmit={submitWiFi}><div className="form-grid two"><label className="field"><span>Radio interface</span><input disabled={busy} defaultValue={config.wifi.interface} name="interface" /></label><label className="field"><span>SSID</span><input disabled={busy} defaultValue={config.wifi.ssid} maxLength={32} name="ssid" required /></label><WiFiRadioFields disabled={busy} band={config.wifi.band} channel={config.wifi.channel} /><label className="field form-span"><span>New passphrase</span><input disabled={busy} autoComplete="new-password" maxLength={63} name="passphrase" placeholder="Leave blank to keep stored secret" title="12–63 UTF-8 bytes" type="password" /></label></div><label className="checkbox-row"><input disabled={busy} defaultChecked={config.wifi.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy} type="submit">Save settings</button></div></form>
+    <form onChange={wifi.onChange} className="settings-form" key={wifi.key} onSubmit={wifi.submit(submitWiFi)}>
+      {wifi.notice}
+      <div className="form-grid two"><label className="field"><span>Radio interface</span><input disabled={busy} defaultValue={wifi.value.interface} name="interface" /></label><label className="field"><span>SSID</span><input disabled={busy} defaultValue={wifi.value.ssid} maxLength={32} name="ssid" required /></label><WiFiRadioFields disabled={busy} band={wifi.value.band} channel={wifi.value.channel} /><label className="field form-span"><span>New passphrase</span><input disabled={busy} autoComplete="new-password" maxLength={63} name="passphrase" placeholder="Leave blank to keep stored secret" title="12–63 UTF-8 bytes" type="password" /></label></div><label className="checkbox-row"><input disabled={busy} defaultChecked={wifi.value.hide_ssid} name="hide_ssid" type="checkbox" /><span>Hide SSID</span></label><div className="form-actions"><button className="button primary" disabled={busy || wifi.conflict} type="submit">Save settings</button></div>
+    </form>
   </article>
 </section>}
 

@@ -208,3 +208,41 @@ test("a late firmware poll cannot revert a release channel or clear a check erro
   await expect(beta).toBeHidden();
   if (!isMobile) await expect(opener).toBeFocused();
 });
+
+for (const [section, field, draft, remote, update] of [
+  ["cloudflare", "domain", "draft.example.org", "new.example.org", (c: typeof CONFIG) => { c.cloudflare.domain = "new.example.org"; }],
+  ["wifi", "ssid", "Draft", "New", (c: typeof CONFIG) => { c.wifi.ssid = "New"; }],
+  ["squid", "username", "draft", "other", (c: typeof CONFIG) => { c.squid_proxy.username = "other"; }],
+  ["wireguard", "client_endpoint", "draft.example.org:1234", "new.example.org:1234", (c: typeof CONFIG) => { c.wg_client.endpoint = "new.example.org:1234"; }],
+  ["qos", "download_limit_mbps", "80", "90", (c: typeof CONFIG) => { c.qos.download_limit_mbps = 90; }],
+] as const) {
+  test(`a concurrent edit preserves the ${section} draft until explicitly reloaded`, async ({ page }) => {
+    await page.clock.install();
+    const state = await router(page);
+    await page.goto("/#" + section);
+    const input = page.locator(`input[name="${field}"]`);
+    const form = page.locator("form").filter({ has: input });
+    const original = await input.inputValue();
+    await input.fill(draft);
+    await expect(form).toHaveAttribute("data-unsaved", "true");
+    state.config.revision++;
+    update(state.config);
+    const reload = form.getByRole("button", { name: "Load current settings" });
+    await expect.poll(async () => {
+      await page.clock.fastForward(31000);
+      return reload.isVisible();
+    }).toBe(true);
+    await expect(input).toHaveValue(draft);
+    await expect(form.getByRole("alert")).toContainText("another session");
+    await expect(form.locator('button[type="submit"]')).toBeDisabled();
+    await reload.click();
+    await expect(input).toHaveValue(remote);
+    await expect(reload).toHaveCount(0);
+    state.config = { ...structuredClone(CONFIG), revision: state.config.revision + 1 };
+    await expect.poll(async () => {
+      await page.clock.fastForward(31000);
+      return input.inputValue();
+    }).toBe(original);
+    expect(state.writes).toHaveLength(0);
+  });
+}

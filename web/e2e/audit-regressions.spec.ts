@@ -410,6 +410,28 @@ function firmwareStatus(id: string, state: UpdateOperationState, running: string
 async function pauseBrowserClock(page: Page) {
   await page.clock.install({ time: new Date("2026-01-01T00:00:00Z") });
   await page.clock.pauseAt(new Date("2026-01-01T01:00:00Z"));
+  // Switching between idle and active starts another immediate request.
+  // Observe the timeout armed in useVisiblePolling's finally block after
+  // the firmware body has been consumed, including on a reloaded page.
+  await page.addInitScript(() => {
+    const json = Response.prototype.json;
+    Response.prototype.json = async function () {
+      const body = await json.call(this);
+      if (this.url.endsWith("/api/v1/firmware/status")) {
+        const timers: Window = window;
+        const schedule = timers.setTimeout;
+        timers.setTimeout = (handler, delay, ...args) => {
+          const timer = schedule(handler, delay, ...args);
+          if (delay === 3000 || delay === 60000) {
+            timers.setTimeout = schedule;
+            document.documentElement.dataset.firmwarePoll = String(delay);
+          }
+          return timer;
+        };
+      }
+      return body;
+    };
+  });
 }
 
 async function openUpdates(page: Page) {
@@ -424,6 +446,8 @@ async function openSection(page: Page, isMobile: boolean | undefined, hash: stri
 }
 
 async function advanceFirmwarePoll(page: Page, r: Awaited<ReturnType<typeof router>>, status: FirmwareStatus, interval: number, options: { expectReload?: boolean } = {}) {
+  await expect(page.locator("html")).toHaveAttribute("data-firmware-poll", String(interval));
+  await page.evaluate(() => { delete document.documentElement.dataset.firmwarePoll; });
   const prior = r.firmware.requests; r.firmware.status = status;
   await page.clock.runFor(interval);
   await expect.poll(() => r.firmware.requests).toBeGreaterThan(prior);
@@ -440,6 +464,7 @@ test("firmware initial historical success never reloads or clears a new upload d
   await page.locator('[name="manifest"]').setInputFiles({ name: "new.manifest.json", mimeType: "application/json", buffer: Buffer.from("{}") });
   await page.locator('[name="archive"]').setInputFiles({ name: "new.tar.gz", mimeType: "application/gzip", buffer: Buffer.from("test-only") });
   await page.clock.runFor(2000); expect(r.documents()).toBe(1);
+  await expect(page.locator("html")).toHaveAttribute("data-firmware-poll", "60000");
   const requests = r.firmware.requests; await page.clock.runFor(60000);
   await expect.poll(() => r.firmware.requests).toBeGreaterThan(requests);
   await page.clock.runFor(2000); expect(r.documents()).toBe(1);

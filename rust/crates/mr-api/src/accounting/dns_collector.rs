@@ -169,6 +169,7 @@ impl DNSCollector {
             if stop.is_triggered() {
                 if let Ok(settings) = (self.settings)()
                     && settings.enabled
+                    && self.finish_pending_clear().is_ok()
                 {
                     self.flush(Time::now(), &settings);
                 }
@@ -178,6 +179,11 @@ impl DNSCollector {
     }
 
     fn round(&self, stop: &crate::shutdown::Shutdown, rounds: &mut u64) {
+        if let Err(err) = self.finish_pending_clear() {
+            self.collection_error("DNS activity deletion is pending");
+            log::info!("[DNS] could not finish deleting history: {}", err);
+            return;
+        }
         let settings = match (self.settings)() {
             Ok(settings) => settings,
             // Unknown is not "disabled", which would delete the history: the
@@ -225,7 +231,7 @@ impl DNSCollector {
                 return;
             }
             let mut inner = self.inner();
-            if generation != inner.generation {
+            if generation != inner.generation || !matches!(self.store.pending_dns_clear(), Ok(None)) {
                 return;
             }
             add_locked(&mut inner, now, &drain);
@@ -334,6 +340,21 @@ impl DNSCollector {
             }
         }
         Err(errorf!("the DNS lookup backlog exceeded the round limit"))
+    }
+
+    /// Complete a durable disable even when recording was already re-enabled.
+    /// Serialize with flush, and invalidate any drain already in flight before
+    /// acknowledging the request. A failed step leaves the request for retry.
+    pub(crate) fn finish_pending_clear(&self) -> Result<()> {
+        let _write = self.write.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(generation) = self.store.pending_dns_clear()? else { return Ok(()) };
+        let waiting = self.discard_waiting(false);
+        self.reset_memory(Some(DNSCollectionStatus { state: "disabled".into(), ..Default::default() }));
+        let alerts = self.notify_clear();
+        self.store.clear_dns()?;
+        alerts?;
+        waiting?;
+        self.store.acknowledge_dns_clear(generation)
     }
 
     /// Deletes DNS activity at the operator's request: lookups still waiting
@@ -467,6 +488,68 @@ mod tests {
             let mut waiting = self.0.lock().unwrap();
             Ok(DNSDrain { enabled, lookups: waiting.pop().into_iter().collect(), more: !waiting.is_empty(), ..Default::default() })
         }
+    }
+
+    #[test]
+    fn dns_clear_is_atomic_with_settings_and_retried_after_restart() {
+        let dir = std::env::temp_dir().join(format!("mr-dns-clear-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let path = dir.to_str().unwrap();
+        let store = Arc::new(Store::open(path).unwrap());
+        let off = DNSSettings { enabled: false, ..RECORDING };
+        store.set_dns_settings(&RECORDING).unwrap();
+        let collector = DNSCollector::new(store.clone(), Arc::new(Never), Box::new(|| Ok(RECORDING)), None);
+        collector.add(Time::now(), &DNSDrain { enabled: true, lookups: vec![lookup("old.example")], ..Default::default() });
+        collector.flush(Time::now(), &RECORDING);
+        store.lock().execute_batch("CREATE TEMP TRIGGER reject_request BEFORE INSERT ON dns_clear BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+        assert!(store.set_dns_settings(&off).is_err());
+        assert_eq!(store.dns_settings().unwrap(), RECORDING);
+        assert!(store.has_dns_history().unwrap());
+        store.lock().execute_batch("DROP TRIGGER reject_request").unwrap();
+        store.set_dns_settings(&off).unwrap();
+        store.set_dns_settings(&RECORDING).unwrap();
+        store.lock().execute_batch("CREATE TEMP TRIGGER reject_delete BEFORE DELETE ON dns_daily BEGIN SELECT RAISE(ABORT, 'disk full'); END").unwrap();
+        assert!(collector.finish_pending_clear().is_err());
+        assert!(!store.dns_risk_settings().unwrap().0);
+        assert!(store.has_dns_history().unwrap());
+        drop((collector, store));
+        let store = Arc::new(Store::open(path).unwrap());
+        let queue = Arc::new(Queue(Mutex::new(vec![lookup("waiting.example")])));
+        let collector = DNSCollector::new(store.clone(), queue, Box::new(|| Ok(RECORDING)), None);
+        collector.round(&crate::shutdown::Shutdown::new(), &mut 0);
+        assert!(store.dns_risk_settings().unwrap().0);
+        assert!(!store.has_dns_history().unwrap());
+        assert!(collector.recent("", 10).is_empty());
+        drop((collector, store));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn disabling_between_rounds_discards_an_in_flight_drain() {
+        struct Paused(std::sync::Barrier, std::sync::Barrier);
+        impl DNSSource for Paused {
+            fn drain(&self, _: Instant, enabled: bool) -> Result<DNSDrain> {
+                if enabled {
+                    self.0.wait();
+                    self.1.wait();
+                }
+                Ok(DNSDrain { enabled, lookups: vec![lookup("before.example")], ..Default::default() })
+            }
+        }
+        let source = Arc::new(Paused(std::sync::Barrier::new(2), std::sync::Barrier::new(2)));
+        let (store, collector) = collector_with_history(source.clone(), Box::new(|| Ok(RECORDING)));
+        store.set_dns_settings(&RECORDING).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| collector.round(&crate::shutdown::Shutdown::new(), &mut 0));
+            source.0.wait();
+            store.set_dns_settings(&DNSSettings { enabled: false, ..RECORDING }).unwrap();
+            store.set_dns_settings(&RECORDING).unwrap();
+            let result = collector.finish_pending_clear();
+            source.1.wait();
+            result.unwrap();
+        });
+        collector.flush(Time::now(), &RECORDING);
+        assert!(collector.recent("", 10).is_empty());
+        assert!(!store.has_dns_history().unwrap());
     }
 
     #[test]

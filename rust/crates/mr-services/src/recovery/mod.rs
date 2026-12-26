@@ -22,6 +22,11 @@ pub struct Manager {
     pub store: Option<Arc<SQLiteStore>>,
 }
 
+pub struct LanRecovery {
+    pub snapshot: Snapshot,
+    pub removed: Vec<StaticLease>,
+}
+
 impl Manager {
     fn store(&self) -> Result<&SQLiteStore> {
         self.store.as_deref().ok_or_else(|| errorf!("recovery store is unavailable"))
@@ -33,7 +38,7 @@ impl Manager {
         store.recovery_reset_authentication(&hash, disable_totp)
     }
 
-    pub fn set_lan(&self, interface_name: &str, cidr: &str) -> Result<Snapshot> {
+    pub fn set_lan(&self, interface_name: &str, cidr: &str) -> Result<LanRecovery> {
         let current = self.latest()?;
         let parsed = net::parse_cidr(cidr.trim());
         let (ip, network) = match parsed {
@@ -47,9 +52,13 @@ impl Manager {
         if interface_name.trim().is_empty() || interface_name == current.wan.interface {
             return Err(errorf!("LAN interface must be non-empty and distinct from WAN"));
         }
-        let (start, end) = dhcp_range(&network, &ip);
         let old_network = normalized_network(&current.lan.cidr);
         let new_network = network.to_string();
+        let (start, end) = if old_network == new_network {
+            existing_pool(&current, &network, &ip).unwrap_or_else(|| dhcp_range(&network, &ip))
+        } else {
+            dhcp_range(&network, &ip)
+        };
         let mut next = current.clone();
         next.revision = current.next_revision()?;
         next.updated_at = Time::now_utc();
@@ -61,7 +70,8 @@ impl Manager {
         next.dhcp.range_end = uint32_ip(end).to_string();
         // Static assignments from the old subnet cannot be safely guessed into
         // the new space; keep only those already valid there.
-        next.dhcp.static_leases = filter_static_leases_for_recovery(&next.dhcp.static_leases, &network, &ip, start, end).into();
+        let (kept, removed) = filter_static_leases_for_recovery(&next.dhcp.static_leases, &network, &ip, start, end);
+        next.dhcp.static_leases = kept.into();
         // The API must trust the new LAN after recovery moves the address.
         next.trusted_networks = replace_network_entry(&next.trusted_networks, &old_network, &new_network, true).into();
         // Move exact old-LAN allowlist entries, but never grant new trust.
@@ -70,7 +80,8 @@ impl Manager {
         }
         next.validate().map_err(|e| wrapf("recovery LAN configuration is invalid", e))?;
         next.validate_scenario_safety().map_err(|e| wrapf("recovery LAN scenario is unsafe", e))?;
-        self.store()?.recovery_save_config(&current, &next, None, false)
+        let snapshot = self.store()?.recovery_save_config(&current, &next, None, false)?;
+        Ok(LanRecovery { snapshot, removed })
     }
 
     pub fn set_wan(&self, interface_name: &str) -> Result<Snapshot> {
@@ -175,18 +186,22 @@ fn uint32_ip(value: u32) -> IP {
     IP::from_bytes(&value.to_be_bytes())
 }
 
+fn existing_pool(cfg: &SystemConfig, network: &IPNet, gateway: &IP) -> Option<(u32, u32)> {
+    let start = ipv4_uint(&net::parse_ipv4(&cfg.dhcp.range_start)?)?;
+    let end = ipv4_uint(&net::parse_ipv4(&cfg.dhcp.range_end)?)?;
+    let valid =
+        start <= end && start > ipv4_uint(&network.ip)? && end < ipv4_uint(&network.ipv4_broadcast()?)? && !(start..=end).contains(&ipv4_uint(gateway)?);
+    valid.then_some((start, end))
+}
+
 /// Drops static assignments colliding with the new gateway or recovery pool
 /// instead of failing the whole recovery action.
-fn filter_static_leases_for_recovery(leases: &[StaticLease], network: &IPNet, gateway: &IP, start: u32, end: u32) -> Vec<StaticLease> {
-    leases
-        .iter()
-        .filter(|lease| {
-            let Some(ip) = net::parse_ipv4(lease.ip_address.trim()) else { return false };
-            let in_pool = ipv4_uint(&ip).is_some_and(|v| v >= start && v <= end);
-            network.contains(&ip) && !ip.equal(gateway) && !in_pool
-        })
-        .cloned()
-        .collect()
+fn filter_static_leases_for_recovery(leases: &[StaticLease], network: &IPNet, gateway: &IP, start: u32, end: u32) -> (Vec<StaticLease>, Vec<StaticLease>) {
+    leases.iter().cloned().partition(|lease| {
+        let Some(ip) = net::parse_ipv4(lease.ip_address.trim()) else { return false };
+        let in_pool = ipv4_uint(&ip).is_some_and(|v| v >= start && v <= end);
+        network.contains(&ip) && !ip.equal(&network.ip) && !ip.equal_opt(network.ipv4_broadcast().as_ref()) && !ip.equal(gateway) && !in_pool
+    })
 }
 
 /// A contiguous recovery pool of up to 101 addresses that never includes the
@@ -217,6 +232,32 @@ fn dhcp_range(network: &IPNet, gateway: &IP) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lan_recovery_preserves_a_valid_pool_and_reports_displaced_reservations() {
+        let dir = std::env::temp_dir().join(format!("mr-recovery-lan-{}-{}", std::process::id(), Time::now().unix_nano()));
+        let store = Arc::new(SQLiteStore::new(dir.to_str().unwrap()).unwrap());
+        let manager = Manager { store: Some(store.clone()) };
+        let mut cfg = manager.latest().unwrap();
+        let subnet = cfg.lan.ip_address.rsplit_once('.').unwrap().0.to_owned();
+        cfg.revision += 1;
+        cfg.dhcp.range_start = format!("{subnet}.20");
+        cfg.dhcp.range_end = format!("{subnet}.80");
+        cfg.dhcp.static_leases =
+            vec![StaticLease { id: "printer".into(), hostname: "printer".into(), mac: "02:00:00:00:00:08".into(), ip_address: format!("{subnet}.150") }].into();
+        store.save_config(&cfg).unwrap();
+        assert!(manager.set_lan("eth5", &cfg.lan.cidr).unwrap().removed.is_empty());
+        let changed = manager.latest().unwrap();
+        assert_eq!(changed.dhcp, cfg.dhcp);
+        assert_eq!(changed.lan.interface, "eth5");
+        let result = manager.set_lan("eth5", &format!("{subnet}.30/24")).unwrap();
+        assert!(manager.latest().unwrap().dhcp.static_leases.is_empty());
+        assert_eq!(&result.removed[..], &cfg.dhcp.static_leases[..]);
+        manager.restore_snapshot(&result.snapshot.id).unwrap();
+        assert_eq!(manager.latest().unwrap().dhcp, cfg.dhcp);
+        drop((manager, store));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 
     #[test]
     fn restore_latest_prefers_the_newer_revision_after_a_clock_correction() {

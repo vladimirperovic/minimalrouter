@@ -75,6 +75,13 @@ fn show_interfaces() {
     }
 }
 
+fn report_lan(change: recovery::LanRecovery) {
+    for lease in change.removed {
+        println!("Removed DHCP reservation: {} ({})", lease.ip_address, lease.mac);
+    }
+    println!("LAN stored. Undo snapshot: {}. Restart router services to reconcile.", change.snapshot.id);
+}
+
 fn list_snapshots() {
     match open_manager().list_snapshots() {
         Err(err) => println!("ERROR: {}", err),
@@ -149,8 +156,8 @@ fn run_command(command: &str, args: &[String]) {
             fs.string("interface", "", "Linux LAN interface name");
             fs.string("cidr", "", "LAN host address/prefix");
             let _ = fs.parse(args);
-            let snapshot = open_manager().set_lan(&fs.get("interface"), &fs.get("cidr")).unwrap_or_else(|e| fatal(e));
-            println!("LAN stored. Undo snapshot: {}. Restart router services to reconcile.", snapshot.id);
+            let change = open_manager().set_lan(&fs.get("interface"), &fs.get("cidr")).unwrap_or_else(|e| fatal(e));
+            report_lan(change);
         }
         "set-wan" => {
             let mut fs = flags("set-wan");
@@ -236,7 +243,7 @@ fn interactive_menu() {
             "3" => {
                 let Some(iface) = read_line("LAN interface: ") else { continue };
                 if let Some(cidr) = read_line("LAN CIDR (e.g. 192.168.1.1/24): ") {
-                    with_manager(|m| m.set_lan(&iface, &cidr).map(|s| println!("Saved; undo snapshot: {}", s.id)));
+                    with_manager(|m| m.set_lan(&iface, &cidr).map(report_lan));
                 }
             }
             "4" => {

@@ -127,8 +127,13 @@ sudo rc-service router-applyd restart
 sudo rc-service routerd restart
 ```
 
-Recovery LAN prefixes are limited to `/16` through `/24`, and the DHCP range is
-recalculated inside the new subnet.
+Recovery LAN prefixes are limited to `/16` through `/24`. Changing the adapter
+on the same subnet keeps the existing valid DHCP range and reservations.
+Changing the subnet or moving the gateway into the pool recalculates the range.
+Reservations outside the usable subnet or conflicting with the new gateway or
+pool are removed. Both console modes list each removed address and MAC and
+print the undo snapshot ID. Record that ID before restarting services. Restoring
+the snapshot restores the previous LAN interface as well as the reservations.
 
 After restart, wait for canonical reconciliation and verify that both the old and
 new management paths behave as expected before closing the console.
