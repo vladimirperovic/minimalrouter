@@ -20,7 +20,7 @@ const CONFIG = {
   trusted_networks: ["192.168.1.0/24"],
 };
 const SYSTEM = {
-  status: "Connected", version: "v0.1", revision: 42, update_trust_configured: true, recovery_required: false,
+  status: "Connected", version: "v0.6.0", revision: 42, update_trust_configured: true, recovery_required: false,
   runtime: { available: true, wan_connected: true, public_ip: "203.0.113.9", uptime_seconds: 90000, cpu_count: 2,
     cpu_load_percent: 4, memory_used_bytes: 1, memory_total_bytes: 2, disk_used_bytes: 1, disk_total_bytes: 2,
     storage: { available: true, total_bytes: 2, used_bytes: 1, free_bytes: 1, usage_percent: 25, level: "normal",
@@ -31,13 +31,6 @@ const HEALTH = { state: "healthy", headline: "ok", checks: [{ id: "dns_dhcp", la
 const GW_SUMMARY = { available: true, enabled: true, state: "healthy", link: { connected: true, interface: "ppp0" }, packet_loss_percent: 0, pppoe_uptime_seconds: 3600, reconnects_1h: 0, reconnects_24h: 0 };
 const GW_SETTINGS = { enabled: true, targets: ["1.1.1.1"], interval_seconds: 30 };
 
-// The dashboard reads several endpoints during one render. A 200 carrying a
-// body without the fields the render dereferences used to throw inside React and
-// unmount every page -- the operator lost the whole appliance UI because one
-// endpoint answered oddly. Each case below degrades exactly one endpoint.
-// Each entry: route glob -> healthy body. The chaos run replaces exactly one
-// with an empty object, which is what a truncated or older-firmware response
-// looks like to the browser: HTTP 200, valid JSON, missing fields.
 const ENDPOINTS: Array<[string, unknown]> = [
   ["**/api/v1/config", CONFIG],
   ["**/api/v1/system", SYSTEM],
@@ -54,6 +47,7 @@ const ENDPOINTS: Array<[string, unknown]> = [
 
 async function stub(page: Page, degraded: string | null) {
   const json = (route: any, body: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  await page.route("**/api/v1/**", (r) => json(r, {}));
   await page.route("**/api/v1/auth/session", (r) => json(r, { authenticated: true, csrf_token: "t" }));
   await page.route("**/api/v1/setup/status", (r) => json(r, { is_configured: true }));
   for (const [glob, body] of ENDPOINTS) {
@@ -61,7 +55,7 @@ async function stub(page: Page, degraded: string | null) {
   }
 }
 
-const SECTIONS = ["overview", "gateway", "network", "firewall", "security", "dns-filter", "qos", "wireguard", "cloudflare", "wifi", "traffic", "dns-activity", "squid", "recovery", "logs"];
+const SECTIONS = ["overview", "gateway", "network", "firewall", "security", "dns-filter", "qos", "wireguard", "cloudflare", "wifi", "traffic", "dns-activity", "squid", "recovery", "logs", "about"];
 
 test("WireGuard still shows the peer list when the public key or outbound client section is missing", async ({ page }) => {
   await stub(page, null);
@@ -70,10 +64,11 @@ test("WireGuard still shows the peer list when the public key or outbound client
     json: { ...CONFIG, wg_client: undefined, wireguard: { ...CONFIG.wireguard, peers: [peer] } },
   }));
   await page.goto("/#wireguard");
-  await expect(page.getByText("Public key unavailable")).toBeVisible();
-  await expect(page.getByText(/Outbound client settings are unavailable/)).toBeVisible();
-  await page.getByRole("button", { name: "More info" }).click();
-  await expect(page.getByRole("dialog")).toContainText("Legacy device");
+  await expect(page.getByText(/does not report the settings of an outbound tunnel/)).toBeVisible();
+  await page.getByRole("button", { name: "Manage Legacy device", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Legacy device" });
+  await expect(dialog).toContainText("Legacy device");
+  await expect(dialog).toContainText("Unavailable");
 });
 
 for (const [glob] of ENDPOINTS) {
@@ -98,9 +93,7 @@ test("every section renders without unmounting the app", async ({ page }) => {
   const broken: string[] = [];
   for (const id of SECTIONS) {
     await page.evaluate((s) => { window.location.hash = `#${s}`; }, id);
-    const link = page.locator(`a[href="#${id}"]`).first();
-    if (await link.count()) { await link.click({ force: true }).catch(() => undefined); }
-    await page.waitForTimeout(180);
+    await expect(page.locator(`#${id}`)).toBeVisible();
     const text = (await page.locator("body").innerText()).trim();
     if (text.length === 0) broken.push(id);
   }

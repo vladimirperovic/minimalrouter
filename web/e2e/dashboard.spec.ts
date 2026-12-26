@@ -31,15 +31,12 @@ test("opens DNS Filter and the visual Kids weekly scheduler", async ({ page, isM
   });
 
   await page.goto("/");
-  const dnsFilterLink = page.getByRole("link", { name: /DNS Filter/i });
-  if (isMobile) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
-  }
-  await expect(dnsFilterLink).toBeVisible();
-  await dnsFilterLink.click();
-  await expect(page.getByRole("heading", { name: "DNS protection & schedules" })).toBeVisible();
-  await page.getByRole("button", { name: "Add device profile" }).click();
-  await expect(page.getByRole("heading", { name: "Add device profile" })).toBeVisible();
+  const group = page.getByRole("navigation", { name: isMobile ? "Router places" : "Router sections" });
+  await group.locator('a[href="#firewall"]').first().click();
+  await page.locator('main nav a[href="#dns-filter"]').click();
+  await expect(page.locator("#dashboard-title")).toHaveText("DNS Filter");
+  await page.getByRole("button", { name: "Add a profile" }).click();
+  await expect(page.getByRole("dialog", { name: "Add a device profile" })).toBeVisible();
   await expect(page.getByRole("group", { name: "Allowed time" })).toBeVisible();
   await expect(page.getByLabel("Mon 19:00 allowed")).toHaveAttribute("aria-pressed", "true");
   await expect(page.getByLabel("Mon 18:00 blocked")).toHaveAttribute("aria-pressed", "false");

@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useRef, useState } from "react";
+import { Entry } from "../horizon/Entry";
+import { Field, Icon, Notice, Reading, Readings, State } from "../horizon/ui";
 import "./SetupWizard.css";
 
 interface SetupWizardProps {
   onComplete: () => void;
-  onClose?: () => void;
 }
 
 type InterfaceInfo = {
@@ -26,7 +27,7 @@ type InterfaceDiscovery = {
 const totalSteps = 5;
 const stepTitles = ["Welcome", "Interfaces", "PPPoE", "Security", "Review"];
 
-export default function SetupWizard({ onComplete, onClose }: SetupWizardProps) {
+export default function SetupWizard({ onComplete }: SetupWizardProps) {
   const [step, setStep] = useState(1);
   const [wanIf, setWanIf] = useState("eth0");
   const [lanIf, setLanIf] = useState("eth1");
@@ -74,18 +75,22 @@ export default function SetupWizard({ onComplete, onClose }: SetupWizardProps) {
     return () => { active = false; };
   }, []);
 
-  const options = useMemo<InterfaceInfo[]>(() => {
-    if (interfaces.length > 0) return interfaces;
-    return [
-      { name: wanIf, up: false, carrier: false, physical: false, default_route: false, score: 0 },
-      { name: lanIf, up: false, carrier: false, physical: false, default_route: false, score: 0 },
-    ].filter((item, index, items) => items.findIndex((candidate) => candidate.name === item.name) === index);
-  }, [interfaces, lanIf, wanIf]);
+  const heading = useRef<HTMLHeadingElement>(null);
+  useEffect(() => { heading.current?.focus(); }, [step]);
+  const manual = interfaces.length < 2;
+  function port(label: string, value: string, change: (name: string) => void) {
+    return <Field label={label}>{manual
+      ? <input value={value} onChange={event => change(event.target.value.trim())} required disabled={interfacesLoading} autoComplete="off" spellCheck={false} />
+      : <select value={value} onChange={event => change(event.target.value)} required>
+        {!interfaces.some(item => item.name === value) && <option value={value} disabled>Select a port</option>}
+        {interfaces.map(item => <option key={item.name} value={item.name}>{item.name}</option>)}
+      </select>}</Field>;
+  }
 
   const next = () => {
     setErrorMsg("");
     if (step === 2) {
-      if (!wanIf || !lanIf) {
+      if (interfacesLoading || !wanIf || !lanIf || (!manual && [wanIf, lanIf].some(name => !interfaces.some(item => item.name === name)))) {
         setErrorMsg("Select both a WAN and a LAN interface.");
         return;
       }
@@ -148,123 +153,67 @@ export default function SetupWizard({ onComplete, onClose }: SetupWizardProps) {
     }
   };
 
-  return (
-    <main className="setup-backdrop">
-      <section aria-labelledby="setup-title" aria-modal="true" className="setup-panel" role="dialog">
-        <header className="setup-header">
-          <div className="setup-brand"><span aria-hidden="true">M</span><strong>Minimal Router OS</strong></div>
-          {onClose && <button aria-label="Close setup" className="setup-close" onClick={onClose} type="button">✕</button>}
-        </header>
-
-        {step <= totalSteps && (
-          <div className="setup-progress">
-            <div className="setup-step-labels">
-              {stepTitles.map((title, index) => <span className={index + 1 === step ? "is-current" : ""} key={title}>{index + 1}. {title}</span>)}
-            </div>
-            <progress aria-label="Setup progress" max={totalSteps} value={step} />
-          </div>
-        )}
-
-        {errorMsg && <p className="setup-error" role="alert">{errorMsg}</p>}
-
-        {step === 1 && (
-          <div className="setup-page">
-            <p className="eyebrow">First-run installation</p>
-            <h1 id="setup-title">Welcome to your new router.</h1>
-            <p className="setup-lead">This wizard sets the WAN and LAN roles, an optional PPPoE connection, and administrator protection. You can review every choice before anything is applied.</p>
-            <div className="setup-feature-grid">
-              <article><span>Safe apply</span><strong>Snapshot and rollback</strong><p>Disruptive changes are verified and can be returned to the previous state.</p></article>
-              <article><span>Local recovery</span><strong>No default password</strong><p>The recovery console stays local and opens no network endpoint.</p></article>
-            </div>
-            <div className="setup-actions setup-actions-end"><button className="button primary" onClick={next} type="button">Start setup →</button></div>
-          </div>
-        )}
-
-        {step === 2 && (
-          <div className="setup-page">
-            <p className="eyebrow">Network interfaces</p>
-            <h1 id="setup-title">Confirm the WAN and LAN interfaces</h1>
-            <p className="setup-lead">The recommendation uses the physical interface, link state and any existing default route. Nothing is applied without your confirmation.</p>
-            {interfacesLoading ? <p className="setup-note">Discovering interfaces…</p> : null}
-            {interfaceWarnings.map((warning) => <p className="setup-warning" key={warning}>{warning}</p>)}
-            <div className="setup-interface-grid">
-              <label className="field"><span>WAN — internet</span><select onChange={(event) => setWanIf(event.target.value)} value={wanIf}>{options.map((item) => <option key={`wan-${item.name}`} value={item.name}>{item.name}</option>)}</select></label>
-              <label className="field"><span>LAN — local network</span><select onChange={(event) => setLanIf(event.target.value)} value={lanIf}>{options.map((item) => <option key={`lan-${item.name}`} value={item.name}>{item.name}</option>)}</select></label>
-            </div>
-            <div className="setup-interface-list">
-              {options.map((item) => (
-                <article className={(item.name === wanIf || item.name === lanIf) ? "is-selected" : ""} key={item.name}>
-                  <div><strong>{item.name}</strong><code>{item.mac_address || "MAC unavailable"}</code></div>
-                  <div className="setup-badges">
-                    {item.physical && <span>Physical</span>}
-                    {item.carrier && <span>Link</span>}
-                    {item.default_route && <span>Default route</span>}
-                    {item.name === wanIf && <span className="is-wan">WAN</span>}
-                    {item.name === lanIf && <span className="is-lan">LAN</span>}
-                  </div>
-                </article>
-              ))}
-            </div>
-            <p className="setup-note">LAN gateway after installation: <code>{lanIP}/24</code>. The LAN address can be changed safely later from the console.</p>
-            <div className="setup-actions"><button className="button secondary" onClick={previous} type="button">Back</button><button className="button primary" onClick={next} type="button">Continue →</button></div>
-          </div>
-        )}
-
-        {step === 3 && (
-          <div className="setup-page">
-            <p className="eyebrow">Internet connection</p>
-            <h1 id="setup-title">Enter your PPPoE credentials</h1>
-            <p className="setup-lead">Enter both credentials supplied by your ISP. For an isolated lab, leave both fields empty.</p>
-            <div className="setup-fields">
-              <label className="field"><span>PPPoE username</span><input autoComplete="username" onChange={(event) => setPppoeUser(event.target.value)} placeholder="user@isp.net" value={pppoeUser} /></label>
-              <label className="field"><span>PPPoE password</span><input autoComplete="current-password" onChange={(event) => setPppoePass(event.target.value)} type="password" value={pppoePass} /></label>
-            </div>
-            <div className="setup-actions"><button className="button secondary" onClick={previous} type="button">Back</button><button className="button primary" onClick={next} type="button">Continue →</button></div>
-          </div>
-        )}
-
-        {step === 4 && (
-          <div className="setup-page">
-            <p className="eyebrow">Router security</p>
-            <h1 id="setup-title">Create the administrator password</h1>
-            <p className="setup-lead">At least 12 characters. There is no factory password and no network fallback.</p>
-            <div className="setup-fields">
-              <label className="field"><span>Administrator password</span><input autoComplete="new-password" className={adminPass.length >= 12 ? "is-valid" : ""} onChange={(event) => setAdminPass(event.target.value)} type="password" value={adminPass} /></label>
-              <label className="field"><span>Confirm password</span><input autoComplete="new-password" className={adminPassConfirm !== "" && adminPassConfirm === adminPass ? "is-valid" : ""} onChange={(event) => setAdminPassConfirm(event.target.value)} type="password" value={adminPassConfirm} /></label>
-              <div className="setup-password-meter"><progress aria-label="Password minimum length" max={12} value={Math.min(adminPass.length, 12)} /><span>{adminPass.length >= 12 ? "✓ Minimum length met" : `${adminPass.length}/12 characters`}</span></div>
-            </div>
-            <div className="setup-actions"><button className="button secondary" onClick={previous} type="button">Back</button><button className="button primary" onClick={next} type="button">Review →</button></div>
-          </div>
-        )}
-
-        {step === 5 && (
-          <div className="setup-page">
-            <p className="eyebrow">Final confirmation</p>
-            <h1 id="setup-title">Review your setup</h1>
-            <div className="setup-review-grid">
-              <article><span>WAN</span><strong>{wanIf}</strong></article>
-              <article><span>LAN</span><strong>{lanIf}</strong></article>
-              <article><span>Internet</span><strong>{pppoeUser ? `PPPoE: ${pppoeUser}` : "PPPoE disabled"}</strong></article>
-              <article><span>LAN gateway</span><strong>{lanIP}/24</strong></article>
-              <article><span>DHCP</span><strong>192.168.1.100–192.168.1.200</strong></article>
-              <article><span>Recovery</span><strong>Local console</strong></article>
-            </div>
-            <p className="setup-warning">Confirm the cabling matches the roles you selected. A wrong choice can cut off access until you repair it on the console.</p>
-            <div className="setup-actions"><button className="button secondary" disabled={submitting} onClick={previous} type="button">Back</button><button className="button success" disabled={submitting} onClick={finish} type="button">{submitting ? "Applying…" : "Apply setup"}</button></div>
-          </div>
-        )}
-
-        {step === 6 && (
-          <div className="setup-page setup-success">
-            <span aria-hidden="true" className="setup-success-icon">✓</span>
-            <p className="eyebrow">Setup complete</p>
-            <h1 id="setup-title">The router is initialised.</h1>
-            <p className="setup-lead">Open the new management address and verify the displayed TLS fingerprint before signing in.</p>
-            <code>https://{lanIP}:8443</code>
-            <div className="setup-actions setup-actions-end"><button className="button primary" onClick={onComplete} type="button">Continue to sign-in</button></div>
-          </div>
-        )}
-      </section>
-    </main>
-  );
+  const titles = ["Welcome to your new router.", "Confirm the WAN and LAN interfaces", "Enter your PPPoE credentials",
+    "Create the administrator password", "Review your setup", "The router is initialised."];
+  return <Entry wide>
+    <section className="hz-setup hz-card" aria-labelledby="setup-title">
+      {step <= totalSteps && <div className="hz-setup-track">
+        <span>{step} / {totalSteps} · {stepTitles[step - 1]}</span>
+        <progress aria-label="Setup progress" max={totalSteps} value={step} />
+      </div>}
+      <h1 id="setup-title" ref={heading} tabIndex={-1}>{titles[step - 1]}</h1>
+      {step === 1 && <>
+        <p>Choose the internet and local ports, connect to your provider and protect the dashboard with a password.</p>
+        <Notice title="Nothing changes until you confirm.">You can review every choice before applying it. Keep the local console available during setup.</Notice>
+      </>}
+      {step === 2 && <>
+        {interfacesLoading ? <p role="status">Discovering interfaces…</p> : manual
+          ? <Notice tone="warning">Check both interface names at the local console and enter them below.</Notice>
+          : <p>Check the suggested ports against your cabling before continuing.</p>}
+        {interfaceWarnings.map(warning => <Notice tone="warning" key={warning}>{warning}</Notice>)}
+        <div className="hz-fields">
+          {port("WAN — internet", wanIf, setWanIf)}
+          {port("LAN — local network", lanIf, setLanIf)}
+        </div>
+        <ul className="hz-rows is-tight">{interfaces.map(item => <li key={item.name}>
+          <div><strong>{item.name}</strong><small>{item.mac_address || "MAC unavailable"}{item.physical && " · Physical"}{item.default_route && " · Default route"}</small></div>
+          <State tone={item.carrier ? "good" : "off"}>{item.carrier ? "Link" : "No link"}{item.name === wanIf && " · WAN"}{item.name === lanIf && " · LAN"}</State>
+        </li>)}</ul>
+        <p className="hz-hint">The local gateway will be <code>{lanIP}/24</code>.</p>
+      </>}
+      {step === 3 && <>
+        <p>Use the credentials from your internet provider. For an isolated lab, leave both fields empty.</p>
+        <div className="hz-fields">
+          <Field label="PPPoE username"><input autoComplete="username" onChange={event => setPppoeUser(event.target.value)} value={pppoeUser} /></Field>
+          <Field label="PPPoE password"><input autoComplete="current-password" onChange={event => setPppoePass(event.target.value)} type="password" value={pppoePass} /></Field>
+        </div>
+      </>}
+      {step === 4 && <>
+        <p>Choose at least 12 characters. There is no factory password. You can reset access at the local console.</p>
+        <div className="hz-fields">
+          <Field label="Administrator password"><input autoComplete="new-password" onChange={event => setAdminPass(event.target.value)} type="password" value={adminPass} /></Field>
+          <Field label="Confirm password"><input autoComplete="new-password" onChange={event => setAdminPassConfirm(event.target.value)} type="password" value={adminPassConfirm} /></Field>
+        </div>
+        <State tone={adminPass.length >= 12 ? "good" : "neutral"}>{adminPass.length >= 12 ? "Minimum length met" : `${adminPass.length}/12 characters`}</State>
+      </>}
+      {step === 5 && <>
+        <Readings label="Setup summary">
+          <Reading label="WAN">{wanIf}</Reading><Reading label="LAN">{lanIf}</Reading>
+          <Reading label="Internet">{pppoeUser ? `PPPoE · ${pppoeUser}` : "PPPoE disabled"}</Reading>
+          <Reading label="LAN gateway">{lanIP}/24</Reading><Reading label="DHCP">192.168.1.100–192.168.1.200</Reading><Reading label="Recovery">Local console</Reading>
+        </Readings>
+        <Notice tone="warning">Check the cables. If the two ports are reversed, you may need the local console to regain access.</Notice>
+      </>}
+      {step > totalSteps && <Notice tone="good" title={`https://${lanIP}:8443`}>Verify the TLS fingerprint at the console before signing in.</Notice>}
+      {errorMsg && <Notice tone="bad">{errorMsg}</Notice>}
+      <div className="hz-actions">
+        {step > 1 && step <= totalSteps && <button className="button secondary" disabled={submitting} type="button" onClick={previous}>Back</button>}
+        <button className="button primary" disabled={submitting || (step === 2 && interfacesLoading)} type="button"
+          onClick={step > totalSteps ? onComplete : step === totalSteps ? () => void finish() : next}>
+          {submitting ? "Applying…" : step === 1 ? "Start setup" : step === 4 ? "Review" : step === 5 ? "Apply setup" : step === 6 ? "Continue to sign-in" : "Continue"}
+          <Icon name="arrow" />
+        </button>
+      </div>
+    </section>
+  </Entry>;
 }

@@ -194,8 +194,13 @@ pub fn generate_client_config(
     }
     let _ = writeln!(buf, "AllowedIPs = {}", allowed.join(", "));
     buf.push_str("PersistentKeepalive = 25\n");
-    let png = qr_png(&buf).map_err(|e| wrapf("encode WireGuard QR", e))?;
-    Ok(ClientConfigBundle { config_text: buf, qr_code_data: format!("data:image/png;base64,{}", STANDARD.encode(png)) })
+    let qr_code_data = qr_data_url(&buf).map_err(|e| wrapf("encode WireGuard QR", e))?;
+    Ok(ClientConfigBundle { config_text: buf, qr_code_data })
+}
+
+/// A QR code as a PNG data URL. The text never leaves the appliance to be drawn.
+pub fn qr_data_url(text: &str) -> Result<String> {
+    Ok(format!("data:image/png;base64,{}", STANDARD.encode(qr_png(text)?)))
 }
 
 /// A medium error-correction QR code as a 1-bit PNG with an 8-pixel module

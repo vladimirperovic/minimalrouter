@@ -23,7 +23,7 @@ it("uses router time, follows cursors and reports history changes", async () => 
 
 it("never silently downloads a truncated or looping export", async () => {
   vi.mocked(apiFetch).mockResolvedValueOnce(Response.json({ events: [] }));
-  await expect(collectAuditHistory(EMPTY_AUDIT_FILTERS, new AbortController().signal)).rejects.toThrow("does not support complete");
+  await expect(collectAuditHistory(EMPTY_AUDIT_FILTERS, new AbortController().signal)).rejects.toThrow("did not send a complete answer");
   vi.mocked(apiFetch).mockImplementation(async () => Response.json({ events: [], generated_at: "2026-10-09T08:00:00Z", has_more: true, next_cursor: "repeat" }));
-  await expect(collectAuditHistory(EMPTY_AUDIT_FILTERS, new AbortController().signal)).rejects.toThrow("did not advance");
+  await expect(collectAuditHistory(EMPTY_AUDIT_FILTERS, new AbortController().signal)).rejects.toThrow("same part of the log twice");
 });

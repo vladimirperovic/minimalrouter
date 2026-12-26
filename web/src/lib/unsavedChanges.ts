@@ -22,11 +22,11 @@ export function trackFormEdits(event: FormEvent<HTMLFormElement>) {
 }
 
 export function hasUnsavedChanges() {
-  return Boolean(document.querySelector('.dashboard-main [data-unsaved="true"]'));
+  return Boolean(document.querySelector('[data-unsaved="true"]'));
 }
 
-export function confirmDiscard() {
-  return confirmAction("Leaving this page will discard your unsaved edits.", {
+export function confirmDiscard(message = "Leaving this page will discard your unsaved edits.") {
+  return confirmAction(message, {
     title: "Discard unsaved changes?", confirmLabel: "Discard changes", cancelLabel: "Keep editing", danger: true,
   });
 }

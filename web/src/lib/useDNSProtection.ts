@@ -67,6 +67,7 @@ export function useDNSProtection(enabled: boolean) {
   const refresh = useCallback(() => setRefreshKey(value => value + 1), []);
   useVisiblePolling(load, snapshot.pending || snapshot.status?.updating ? 3000 : 30000, enabled, String(refreshKey));
   const edit = (policy: DNSFilterPolicy) => publish({ draft: state.status && sameDNSPolicy(policy, state.status.policy) ? null : structuredClone(policy), error: "", notice: "" });
+  const dismiss = () => publish({ error: "", notice: "" });
   const discard = () => { if (!state.saving && !state.pending) publish({ draft: null, error: "", notice: "" }); };
   async function apply(kind: "policy" | "refresh") {
     if (state.saving || state.pending || state.status?.updating || !state.status || state.statusError || !enabled || state.status.blockers.length || (state.draft && state.draft.revision !== state.status.policy.revision)) return;
@@ -97,6 +98,6 @@ export function useDNSProtection(enabled: boolean) {
 
   const busy = snapshot.saving || Boolean(snapshot.pending) || Boolean(snapshot.status?.updating) || !enabled || !snapshot.status || Boolean(snapshot.statusError);
   const conflict = Boolean(snapshot.draft && snapshot.status && snapshot.draft.revision !== snapshot.status.policy.revision);
-  return { ...snapshot, policy: snapshot.draft ?? snapshot.status?.policy, busy, conflict, edit, discard, apply, refresh };
+  return { ...snapshot, policy: snapshot.draft ?? snapshot.status?.policy, busy, conflict, edit, dismiss, discard, apply, refresh };
 }
 export type DNSProtectionControl = ReturnType<typeof useDNSProtection>;

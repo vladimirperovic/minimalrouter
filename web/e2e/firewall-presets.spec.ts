@@ -2,10 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { CONFIG, SYSTEM, HEALTH, GW_SUMMARY, GW_SETTINGS } from "./fixtures/router";
 import { acceptConfirms } from "./fixtures/confirm";
 
-// A suggested rule is switched on by ticking it and pressing "Turn on". The
-// generic themed input rule once gave these bare checkboxes a 42px minimum
-// height and side padding, which left them zero pixels wide: nothing could be
-// ticked, so every "Turn on" stayed disabled in both designs.
+// Preset switches must remain visible and clickable before a review is opened.
 async function routerFixture(page: Page) {
   const config = structuredClone(CONFIG);
   const writes: Array<{ path: string; body: unknown }> = [];
@@ -33,7 +30,7 @@ async function routerFixture(page: Page) {
   return writes;
 }
 
-for (const design of ["noema", "studio"]) {
+for (const design of ["horizon", "silver"]) {
   test(`${design}: a suggested firewall rule can be ticked and turned on`, async ({ page }) => {
 
     await page.addInitScript((value) => localStorage.setItem("minimalrouter:design", value), design);
@@ -41,15 +38,17 @@ for (const design of ["noema", "studio"]) {
     await acceptConfirms(page);
     await page.goto("/#firewall");
 
-    const tick = page.getByRole("checkbox", { name: "Select Block Telnet" });
+    const tick = page.getByRole("switch", { name: "Block Telnet", exact: true });
+    await expect(tick).not.toBeChecked();
     const box = (await tick.boundingBox())!;
     expect(box.width).toBeGreaterThanOrEqual(14);
-    expect(box.height).toBeLessThanOrEqual(24);
-
-    const row = page.getByRole("article", { name: "Block Telnet", exact: true });
-    await expect(row.getByRole("button", { name: "Turn on" })).toBeDisabled();
-    await tick.check();
-    await row.getByRole("button", { name: "Turn on" }).click();
+    expect(box.height).toBeGreaterThanOrEqual(14);
+    const apply = page.getByRole("button", { name: "Review and apply" });
+    await expect(apply).toBeHidden();
+    await tick.click();
+    await expect(tick).toBeChecked();
+    expect(writes).toHaveLength(0);
+    await apply.click();
     await expect.poll(() => writes.length).toBe(1);
     const rules = (writes[0].body as { firewall: { custom_rules: Array<{ protocol: string; dst_port: number; action: string }> } }).firewall.custom_rules;
     expect(rules).toContainEqual(expect.objectContaining({ protocol: "tcp", dst_port: 23, action: "deny" }));

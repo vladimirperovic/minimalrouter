@@ -28,7 +28,7 @@ test("the confirmation banner clears itself after the router's automatic rollbac
     return route.fulfill({ json: responses[path] ?? {} });
   });
   await page.goto("/");
-  const banner = page.getByText(/awaiting confirmation/i);
+  const banner = page.getByRole("region", { name: "Pending network change" });
   await expect(banner).toBeVisible();
   rolledBack = true; // the router's deadline passes while the page stays open
   await expect(banner).toBeHidden({ timeout: 15_000 });
@@ -111,22 +111,26 @@ async function pendingChange(page: Page, outcome: "lan" | "success" | "stale" | 
 
 test("a provisional LAN address never appears saved after rollback", async ({ page }) => {
   const state = await pendingChange(page, "lan");
+  const edit = page.getByRole("button", { name: "Change Router address" });
+  await edit.click();
   const gateway = page.locator('input[name="lan_ip"]');
-  const save = page.getByRole("button", { name: "Save LAN", exact: true });
-  const form = page.locator("form").filter({ has: save });
+  const save = page.getByRole("button", { name: "Save address", exact: true });
+  const address = page.locator("#lan-address");
   await gateway.fill("192.168.1.2");
   await save.click();
   await page.getByRole("button", { name: "Apply changes" }).click();
   const undo = page.getByRole("button", { name: "Roll back now" });
   await expect(undo).toBeInViewport();
-  await expect(form.getByText("Saved", { exact: true })).toHaveCount(0);
-  await expect(save).toBeDisabled();
+  await expect(address).toContainText(CONFIG.lan.ip_address);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   await undo.click();
   await page.getByRole("button", { name: "Restore previous settings" }).click();
   await expect(page.getByText("Previous settings restored and verified.")).toBeVisible();
+  await edit.click();
   await expect(gateway).toHaveValue(CONFIG.lan.ip_address);
+  await gateway.fill("192.168.1.3");
   await expect(save).toBeEnabled();
-  await expect(form.getByText("Current configuration", { exact: true })).toBeVisible();
+  await expect(address).toContainText(CONFIG.lan.ip_address);
   expect(state.writes.map(write => write.path)).toEqual(["/api/v1/transactions/tx-lan/rollback"]);
 });
 
@@ -134,7 +138,7 @@ test("manual rollback uses router time, allows cancellation and verifies the tra
   const state = await pendingChange(page, "success");
   const banner = page.getByRole("region", { name: "Pending network change" });
   const undo = banner.getByRole("button", { name: "Roll back now" });
-  await expect(banner.getByRole("timer")).toHaveText(/^(60|5\d)s$/);
+  await expect(banner.getByRole("timer")).toHaveText(/^(60|5\d)$/);
   await expect(banner.getByRole("link")).toHaveAttribute("href", "https://192.168.1.2:8443/#network");
   await undo.click();
   await expect(banner.getByRole("link")).toHaveAttribute("href", "https://192.168.1.1:8443/#network");

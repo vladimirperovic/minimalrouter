@@ -1,13 +1,5 @@
-import type { FirewallCustomRule, RouterConfig } from "../api-types";
+import type { FirewallCustomRule, PortForwardRule, RouterConfig } from "../api-types";
 
-export type FirewallProps = {
-  config: RouterConfig;
-  busy: boolean;
-  applyConfig: (
-    mutate: (next: RouterConfig) => void,
-    success: string,
-  ) => Promise<boolean>;
-};
 export type FirewallStatus = {
   demo?: boolean;
   revision: number;
@@ -40,10 +32,60 @@ export function ruleScope(rule: FirewallCustomRule) {
 }
 export const scopeLabel = (rule: FirewallCustomRule) =>
   ({
-    router: "To router",
-    wan: "LAN → Internet",
-    all: "LAN → All routed networks",
+    router: "This router",
+    wan: "The Internet",
+    all: "Everything outside the local network",
   })[ruleScope(rule)];
+export const serviceLabel = (rule: { protocol: string; dst_port?: number }) =>
+  rule.protocol === "any"
+    ? "all traffic"
+    : rule.protocol === "icmp"
+      ? "ping (ICMP)"
+      : `${rule.protocol.toUpperCase()} port ${rule.dst_port || "?"}`;
+/** The rules in the order in which the router reads them. Until someone puts them in order, every block comes first. */
+export function rulesInOrder(config: RouterConfig): FirewallCustomRule[] {
+  const rules = config.firewall.custom_rules || [];
+  return config.firewall.rule_order === "listed"
+    ? rules
+    : [
+        ...rules.filter((r) => r.action === "deny"),
+        ...rules.filter((r) => r.action !== "deny"),
+      ];
+}
+/** Saves an order. From then on the first rule that matches decides. */
+export function setRuleOrder(config: RouterConfig, ids: string[]) {
+  const rules = rulesInOrder(config);
+  if (
+    rules.length !== ids.length ||
+    rules.some((rule) => !ids.includes(rule.id))
+  )
+    throw new Error(
+      "The rules changed in another session. Review the current list and set the order again.",
+    );
+  config.firewall.custom_rules = ids.map(
+    (id) => rules.find((rule) => rule.id === id)!,
+  );
+  config.firewall.rule_order = "listed";
+}
+/** An allow towards the Internet only matters above a block, so that is where it is put. */
+export function placeRule(config: RouterConfig, rule: FirewallCustomRule) {
+  const others = rulesInOrder(config).filter((item) => item.id !== rule.id);
+  if (rule.action === "allow" && rule.direction === "forward") {
+    config.firewall.custom_rules = [rule, ...others];
+    config.firewall.rule_order = "listed";
+  } else config.firewall.custom_rules = [...others, rule];
+}
+/** What a rule does, in one sentence. */
+export const ruleSentence = (rule: FirewallCustomRule, device = "") =>
+  `${rule.action === "deny" ? "Blocks" : "Allows"} ${serviceLabel(rule)} from ${
+    device || rule.src_ip || "every device on the local network"
+  } to ${
+    {
+      router: "this router",
+      wan: "the Internet",
+      all: "everything outside the local network, tunnels included",
+    }[ruleScope(rule)]
+  }.`;
 export const safeRuleName = (value: string) =>
   /^[\p{L}\p{N}][\p{L}\p{N} ._()/-]{0,63}$/u.test(value);
 function ipv4(value: string): number | null {
@@ -79,7 +121,7 @@ export function validLANSource(value: string, lan: string) {
 }
 export function validateRule(rule: FirewallCustomRule, config: RouterConfig) {
   if (!safeRuleName(rule.name))
-    return "Use 1–64 characters: letters, digits, spaces, . _ ( ) / or -. Start with a letter or digit.";
+    return "Give the rule a name of 1 to 64 characters: letters, digits, spaces and . _ ( ) / -. Start with a letter or digit.";
   if (!validLANSource(rule.src_ip || "", config.lan.cidr))
     return `Source must be an IPv4 address or subnet within ${config.lan.cidr}. Leave blank for all LAN devices.`;
   if (rule.direction === "input" && rule.action === "deny")
@@ -98,123 +140,147 @@ export function validateRule(rule: FirewallCustomRule, config: RouterConfig) {
     return "Destination port must be between 1 and 65535.";
   return "";
 }
+const transports = (protocol: string) =>
+  protocol === "both" ? ["tcp", "udp"] : [protocol];
+/** What is wrong with a forward, in one sentence, or an empty string. The same limits as on the router. */
+export function forwardProblem(rule: PortForwardRule, config: RouterConfig) {
+  if (!safeRuleName(rule.name))
+    return "Give the forward a name of 1 to 64 characters: letters, digits, spaces and . _ ( ) / -. Start with a letter or digit.";
+  if (
+    [rule.external_port, rule.internal_port].some(
+      (port) => !Number.isInteger(port) || port < 1 || port > 65535,
+    )
+  )
+    return "Ports must be between 1 and 65535.";
+  if ([config.system.https_port, 8443].includes(rule.external_port))
+    return `Port ${rule.external_port} belongs to this dashboard. Choose another tunnel port.`;
+  if (
+    !rule.internal_ip ||
+    rule.internal_ip.includes("/") ||
+    !validLANSource(rule.internal_ip, config.lan.cidr)
+  )
+    return `The device needs an address inside ${config.lan.cidr}.`;
+  const taken = (config.firewall.port_forwards || []).find(
+    (other) =>
+      other.id !== rule.id &&
+      other.external_port === rule.external_port &&
+      transports(other.protocol).some((item) =>
+        transports(rule.protocol).includes(item),
+      ),
+  );
+  if (taken) return `${taken.name} already uses tunnel port ${rule.external_port}.`;
+  if (rule.enabled && !config.wireguard.enabled)
+    return "Turn on WireGuard first. Forwards are reachable only through the tunnel.";
+  return "";
+}
 export type Preset = {
   id: string;
+  /** The name of the rule it creates. */
   title: string;
-  detail: string;
+  /** What is blocked, in a word or two. */
+  name: string;
+  note: string;
   caution?: string;
   protocol: "tcp" | "udp";
   protocols?: Array<"tcp" | "udp">;
   port: number;
   direction: "forward";
-  group: string;
 };
 export const PRESETS: readonly Preset[] = [
   {
     id: "smb",
     title: "Block Windows file sharing leaving the network",
-    detail:
-      "Block Internet-bound SMB. File sharing within the LAN and private tunnels is unaffected.",
+    name: "Windows file sharing",
+    note: "TCP 445. Sharing at home keeps working.",
     protocol: "tcp",
     port: 445,
     direction: "forward",
-    group: "Legacy services",
   },
   {
     id: "netbios",
     title: "Block outbound NetBIOS",
-    detail:
-      "Prevent UDP name-service traffic from being forwarded to the Internet. Local broadcasts are unaffected.",
+    name: "NetBIOS names",
+    note: "UDP 137. Name lookups of old Windows versions.",
     protocol: "udp",
     port: 137,
     direction: "forward",
-    group: "Legacy services",
   },
   {
     id: "telnet",
     title: "Block Telnet",
-    detail:
-      "Prevent unencrypted Telnet connections from LAN devices to the Internet.",
+    name: "Telnet",
+    note: "TCP 23. Remote control without encryption.",
     protocol: "tcp",
     port: 23,
     direction: "forward",
-    group: "Legacy services",
   },
   {
     id: "smtp",
     title: "Block direct outbound mail",
-    detail:
-      "Block direct SMTP on TCP 25. Authenticated mail submission on other ports is unaffected.",
-    caution: "Review this if you run a mail server.",
+    name: "Direct mail",
+    note: "TCP 25. Mail programs use other ports and keep working.",
+    caution: "Not if you run a mail server.",
     protocol: "tcp",
     port: 25,
     direction: "forward",
-    group: "Internet access",
   },
   {
     id: "ftp",
     title: "Block plain FTP",
-    detail:
-      "Block outbound FTP control connections on TCP 21. This does not identify FTP on other ports.",
+    name: "Plain FTP",
+    note: "TCP 21. File transfer without encryption.",
     protocol: "tcp",
     port: 21,
     direction: "forward",
-    group: "Legacy services",
   },
   {
     id: "rdp",
     title: "Block Remote Desktop leaving the network",
-    detail:
-      "Block Internet-bound RDP on TCP 3389. Private tunnel routes remain outside this preset.",
+    name: "Remote Desktop",
+    note: "TCP 3389. Through your tunnels it keeps working.",
     protocol: "tcp",
     port: 3389,
     direction: "forward",
-    group: "Internet access",
   },
   {
     id: "dns",
     title: "Block direct external DNS",
-    detail:
-      "Block both UDP and TCP 53 toward the Internet. Router DNS remains available; this does not block encrypted DNS or VPNs.",
-    caution:
-      "Devices with a fixed external resolver may lose DNS. This blocks traffic; it does not redirect it.",
+    name: "Other DNS servers",
+    note: "TCP and UDP 53. Devices have to ask this router.",
+    caution: "A device with a fixed DNS server of its own finds no names.",
     protocol: "udp",
     protocols: ["udp", "tcp"],
     port: 53,
     direction: "forward",
-    group: "DNS & transport",
   },
   {
     id: "dot",
     title: "Block DNS-over-TLS and DNS-over-QUIC",
-    detail:
-      "Block DNS-over-TLS (TCP 853) and DNS-over-QUIC (UDP 853) toward the Internet. DoH and VPNs are separate.",
+    name: "Encrypted DNS",
+    note: "TCP and UDP 853. DNS over HTTPS is not covered.",
     protocol: "tcp",
     protocols: ["tcp", "udp"],
     port: 853,
     direction: "forward",
-    group: "DNS & transport",
   },
   {
     id: "quic",
     title: "Block QUIC",
-    detail:
-      "Block UDP 443 toward the Internet. DNS-over-HTTPS over TCP 443 still works; this is not a complete encrypted-DNS control.",
-    caution: "Some applications may not support TCP fallback.",
+    name: "QUIC",
+    note: "UDP 443. Browsers switch to normal HTTPS.",
+    caution: "Some apps may not.",
     protocol: "udp",
     port: 443,
     direction: "forward",
-    group: "DNS & transport",
   },
   {
     id: "plex-relay",
     title: "Block outbound Plex service port",
-    detail:
-      "Block Internet destinations on TCP 32400. This port rule does not guarantee that Plex Relay or remote streaming is disabled.",
+    name: "Plex",
+    note: "TCP 32400. A relay may still get through.",
     protocol: "tcp",
     port: 32400,
     direction: "forward",
-    group: "Internet access",
   },
 ];
 export const ruleNameFor = (preset: Preset) => `${preset.title} (preset)`;
@@ -271,17 +337,29 @@ export function dnsEnforcementState(
 // Turning enforcement off pauses the owned rules, exactly like pausing the
 // presets on the Firewall page, so their ownership and history are kept.
 export function setDNSEnforcement(config: RouterConfig, enforced: boolean) {
-  const presets = dnsEnforcementPresets();
-  if (enforced) {
-    applyPresets(config, presets);
-    return;
-  }
+  setPresets(
+    config,
+    Object.fromEntries(DNS_ENFORCEMENT_PRESET_IDS.map((id) => [id, enforced])),
+  );
+}
+
+/** Turns suggestions on or off in one change. A suggestion that is turned off is paused, not deleted. */
+export function setPresets(
+  config: RouterConfig,
+  wanted: Record<string, boolean>,
+) {
+  applyPresets(
+    config,
+    PRESETS.filter((preset) => wanted[preset.id] === true),
+  );
   const rules = config.firewall.custom_rules || [];
-  const owned = new Set(
-    presets.flatMap((preset) => presetRules(rules, preset).map((r) => r.id)),
+  const paused = new Set(
+    PRESETS.filter((preset) => wanted[preset.id] === false).flatMap((preset) =>
+      presetRules(rules, preset).map((r) => r.id),
+    ),
   );
   config.firewall.custom_rules = rules.map((r) =>
-    owned.has(r.id) ? { ...r, enabled: false } : r,
+    paused.has(r.id) ? { ...r, enabled: false } : r,
   );
 }
 

@@ -1,162 +1,32 @@
-import { useState } from "react";
-import {
-  PRESETS,
-  applyPresets,
-  presetRules,
-  presetState,
-  type FirewallProps,
-  type Preset,
-} from "../lib/firewall";
-export { PRESETS, ruleNameFor } from "../lib/firewall";
+import { useState, type FormEvent } from "react";
+import { useRouter } from "../horizon/router";
+import { Changes, Section, Tile } from "../horizon/ui";
+import { PRESETS, presetState, setPresets } from "../lib/firewall";
 
-export default function FirewallPresets({
-  config,
-  busy,
-  applyConfig,
-}: FirewallProps) {
-  const [selected, setSelected] = useState<string[]>([]);
-  const rules = config.firewall.custom_rules || [];
-  async function enable(presets: readonly Preset[]) {
-    if (
-      await applyConfig(
-        (next) => applyPresets(next, presets),
-        "Firewall presets applied.",
-      )
-    )
-      setSelected((current) =>
-        current.filter((id) => !presets.some((p) => p.id === id)),
-      );
+/** Ready-made blocks. Several tiles can be switched before one review applies them together. */
+export default function FirewallPresets({ blocked }: { blocked: boolean }) {
+  const { config, locked, changePending, applyConfig } = useRouter();
+  const [wanted, setWanted] = useState<Record<string, boolean>>({});
+  const rules = config.firewall.custom_rules ?? [];
+  const busy = blocked || locked || changePending;
+  const states = new Map(PRESETS.map(preset => [preset.id, presetState(rules, preset)]));
+  // A choice that the router already follows is no longer a change.
+  const changes = Object.entries(wanted).filter(([id, on]) => states.get(id) !== (on ? "Active" : "Off"));
+
+  async function apply(event: FormEvent) {
+    event.preventDefault();
+    if (busy || changes.length === 0) return;
+    if (await applyConfig(next => setPresets(next, Object.fromEntries(changes)), changes.length === 1 ? "Suggested block applied." : "Suggested blocks applied.")) setWanted({});
   }
-  function disable(preset: Preset) {
-    void applyConfig((next) => {
-      const owned = new Set(
-        presetRules(next.firewall.custom_rules || [], preset).map((r) => r.id),
-      );
-      next.firewall.custom_rules = next.firewall.custom_rules.map((r) =>
-        owned.has(r.id) ? { ...r, enabled: false } : r,
-      );
-    }, "Preset paused.");
-  }
-  return (
-    <section className="fw-panel" aria-labelledby="fw-presets-title">
-      <header className="fw-panel-head">
-        <div>
-          <p className="fw-eyebrow">Choose your safeguards</p>
-          <h3 id="fw-presets-title">Suggested rules</h3>
-          <p>
-            Optional restrictions for LAN → Internet traffic. Private tunnel
-            routes stay outside these presets.
-          </p>
-        </div>
-        <span className="fw-badge">
-          {PRESETS.filter((p) => presetState(rules, p) === "Active").length} /{" "}
-          {PRESETS.length} active
-        </span>
-      </header>
-      <div className="fw-presets-grid">
-        {PRESETS.map((preset) => {
-          const state = presetState(rules, preset),
-            checked = selected.includes(preset.id);
-          return (
-            <article
-              className={`fw-preset ${state === "Active" ? "is-active" : ""} ${checked ? "is-selected" : ""}`}
-              key={preset.id}
-              aria-label={preset.title}
-            >
-              <div className="fw-preset-top">
-                <span className="fw-preset-symbol" aria-hidden="true">
-                  <svg
-                    viewBox="0 0 24 24"
-                    fill="none"
-                    stroke="currentColor"
-                    strokeWidth="1.4"
-                  >
-                    <rect x="3" y="4" width="7" height="7" rx="2" />
-                    <path d="M6.5 11v6h9M13 4h7M13 8h5M17 14l3 3-3 3" />
-                  </svg>
-                </span>
-                <span className="fw-eyebrow">{preset.group}</span>
-                <span
-                  className={`fw-badge ${state === "Active" ? "is-good" : state === "Modified" ? "is-warning" : ""}`}
-                >
-                  {state}
-                </span>
-              </div>
-              <h4>{preset.title}</h4>
-              <p>{preset.detail}</p>
-              {preset.caution && <p className="fw-caution">{preset.caution}</p>}
-              {state === "Modified" && (
-                <p className="fw-caution">
-                  The saved rule differs from this preset. Restore it to use the
-                  match and WAN scope shown here.
-                </p>
-              )}
-              <footer>
-                <code>
-                  {(preset.protocols || [preset.protocol])
-                    .join(" + ")
-                    .toUpperCase()}{" "}
-                  · {preset.port}
-                </code>
-                {state === "Active" ? (
-                  <button
-                    className="button secondary small"
-                    disabled={busy}
-                    onClick={() => disable(preset)}
-                  >
-                    Turn off
-                  </button>
-                ) : (
-                  <div className="fw-preset-actions">
-                    <label>
-                      <input
-                        type="checkbox"
-                        aria-label={`Select ${preset.title}`}
-                        checked={checked}
-                        disabled={busy}
-                        onChange={(e) =>
-                          setSelected((current) =>
-                            e.target.checked
-                              ? [...current, preset.id]
-                              : current.filter((id) => id !== preset.id),
-                          )
-                        }
-                      />
-                      <span>Select</span>
-                    </label>
-                    <button
-                      className="button secondary small"
-                      disabled={busy || !checked}
-                      onClick={() => void enable([preset])}
-                    >
-                      {state === "Modified" ? "Restore preset" : "Turn on"}
-                    </button>
-                  </div>
-                )}
-              </footer>
-            </article>
-          );
-        })}
-      </div>
-      <div className="fw-batch">
-        <div>
-          <strong>
-            {selected.length
-              ? `${selected.length} selected`
-              : "Apply several rules together"}
-          </strong>
-          <p>Review the whole batch before one configuration change.</p>
-        </div>
-        <button
-          className="button primary"
-          disabled={busy || !selected.length}
-          onClick={() =>
-            void enable(PRESETS.filter((p) => selected.includes(p.id)))
-          }
-        >
-          Review selected rules
-        </button>
-      </div>
-    </section>
-  );
+
+  return <Section id="firewall-suggestions" title="Suggested blocks" lead="What rarely has a reason to leave for the Internet. Your own network and tunnels are not affected.">
+    <form className="hz-form" data-unsaved={changes.length > 0} onSubmit={event => void apply(event)}>
+      <fieldset className="hz-tiles" disabled={busy}>{PRESETS.map(preset => {
+        const state = states.get(preset.id), choice = wanted[preset.id];
+        return <Tile key={preset.id} aria-label={preset.title} title={preset.name} checked={choice ?? state !== "Off"} onChange={event => setWanted({ ...wanted, [preset.id]: event.target.checked })}
+          note={preset.note} meta={state === "Modified" && choice === undefined ? "Changed by hand. Switch it off and on to restore it." : preset.caution} />;
+      })}</fieldset>
+      <Changes amount={changes.length} busy={busy} onUndo={() => setWanted({})} />
+    </form>
+  </Section>;
 }

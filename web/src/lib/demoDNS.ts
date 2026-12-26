@@ -7,6 +7,8 @@ let appliedAt = Math.floor(Date.now()/1000);
 let refreshedAt = appliedAt;
 const operations: DNSOperation[] = [];
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+export const demoPolicy = () => structuredClone(policy);
+export function restoreDemoPolicy(next: DNSFilterPolicy) { policy = { ...structuredClone(next), revision: policy.revision + 1 }; appliedAt = Math.floor(Date.now() / 1000); }
 type Config = Pick<RouterConfig, "revision" | "adguard" | "dhcp" | "dns">;
 
 function profileContext(config: Config, now: Date): DNSProfileStatus[] {
@@ -48,7 +50,10 @@ export function demoDNSRequest(url: URL, init: RequestInit, config: Config): Res
     const domain = String(input.domain ?? "").trim().toLowerCase();
     const exception = policy.exceptions.some(e => domain === e.domain || domain.endsWith(`.${e.domain}`));
     const local = config.dns.records.find(record => record.name === domain);
-    return json({ domain, exception, action: local ? "Local DNS record" : exception ? "Allow exception" : "Demo: no live catalog checked", healthy: false, policy_revision: policy.revision, config_revision: config.revision, checked_at: now.toISOString(), scope: "demo_policy", matches: [], layers: [{ source: "demo", action: "unverified", reason: local ? `Demonstration local address: ${local.ip}` : "Demo data only. Connect to an appliance to check real lists and resolver health." }], profile: context.profiles.find(profile => profile.ip_addresses.includes(input.device_ip)), demo: true });
+    return json({ domain, exception, action: local ? "Local DNS record" : exception ? "Allow exception" : "Demo: no live catalog checked", healthy: false, policy_revision: policy.revision, config_revision: config.revision, checked_at: now.toISOString(), scope: "demo_policy", matches: [], layers: [
+      ...(exception ? [{ source: "exception", action: "allow", reason: "An exception allows this domain and its subdomains through DNS lists; device schedules still apply." }] : []),
+      ...(local ? [{ source: "local_record", action: "local", reason: `Local address ${local.ip} takes precedence over DNS lists.` }] : []),
+      { source: "demo", action: "unverified", reason: "Demo data only. Connect to an appliance to check real lists and resolver health." }], profile: context.profiles.find(profile => profile.ip_addresses.includes(input.device_ip)), demo: true });
   }
   if (method === "PUT" || (method === "POST" && url.pathname.endsWith("/refresh"))) {
     const refresh = method === "POST";

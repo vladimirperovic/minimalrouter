@@ -10,7 +10,10 @@ export function useModalFocus(open: boolean, onClose: () => void) {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const focusable = () => Array.from(dialog.querySelectorAll<HTMLElement>('button:not(:disabled), a[href], input:not(:disabled), select:not(:disabled), textarea:not(:disabled), [tabindex]:not([tabindex="-1"])'))
       .filter(element => element.getClientRects().length > 0 && getComputedStyle(element).visibility !== "hidden");
-    const focusFirst = () => (focusable()[0] || dialog).focus();
+    // With a mouse the first field is ready to type in. On a phone that would open the keyboard over the window.
+    const field = () => window.matchMedia("(pointer: fine)").matches
+      ? dialog.querySelector<HTMLElement>('.hz-dialog-body :is(input:not([type="checkbox"], [type="radio"], [readonly]), select, textarea):not(:disabled)') : null;
+    const focusFirst = () => (field() ?? dialog).focus();
     // A native confirmation may be above this editor. It owns focus, Tab
     // and Escape until it closes, including on Safari.
     const covered = () => !!document.querySelector("dialog[open]");
@@ -34,7 +37,7 @@ export function useModalFocus(open: boolean, onClose: () => void) {
     return () => {
       document.removeEventListener("keydown", keydown);
       document.removeEventListener("focusin", contain);
-      if (previous?.isConnected) previous.focus();
+      if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, [open]);
   return ref;

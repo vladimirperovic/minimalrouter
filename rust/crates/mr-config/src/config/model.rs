@@ -327,6 +327,11 @@ pub struct FirewallConfig {
     pub custom_rules: List<FirewallRule>,
     #[serde(skip_serializing_if = "List::is_empty")]
     pub extra_lans: List<ExtraLANConfig>,
+    /// How `custom_rules` decide. Empty keeps the older reading, every block
+    /// before every allow; "listed" means top to bottom, first match decides.
+    /// Releases that do not know the field ignore it and block more, not less.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub rule_order: String,
 }
 
 /// An additional isolated LAN segment. Only hosts inside AllowFrom CIDRs may

@@ -6,13 +6,13 @@ This guide explains the appliance for people who do not need to know Linux netwo
 
 There are two recommended deployment paths.
 
-### Option A — v0.5.1 Golden ISO install
+### Option A — v0.6.0 Golden ISO install
 
 Use the Golden Appliance ISO when you want the cleanest, most repeatable AMD64/Proxmox deployment.
 
 1. Create a new blank VM in Proxmox using the profile in `INSTALLATION.md`.
 2. Attach two NICs with deliberate LAN and WAN bridge roles.
-3. Attach `minimalrouter-0.3.3-amd64.iso`, boot it, and let the verified Golden-image flasher install to the blank VM disk.
+3. Attach `minimalrouter-0.6.0-amd64.iso`, boot it, and let the verified Golden-image flasher install to the blank VM disk.
 4. After the automatic reboot, complete the installed **firstboot on the selected noVNC/tty1 or ttyS0 console**. Confirm WAN/LAN interfaces, optional PPPoE credentials, the Dashboard administrator password, and the recovery/root password there.
 5. Wait for firstboot to finish and for `routerd`/`router-applyd` to become ready. Do not configure a second competing network stack in Alpine.
 6. Open the dashboard from the trusted LAN side and verify the configuration collected during firstboot.
@@ -55,6 +55,11 @@ The agent can only perform actions in systems it is genuinely connected to; othe
 
 ## Overview
 
+Use the top navigation on a computer or the bottom tabs on a phone.
+Find settings searches page names and shortcuts locally. Under Appearance
+choose Horizon or Silver. System → About lists the running version, support
+links and services that can contact other systems.
+
 Use **Find settings** in the navigation menu or press **Ctrl+K** (**Command+K**
 on Mac). Search for a page or a task such as “VPN”, “backup” or “reservations”.
 Use the arrow keys to move through results, **Enter** to open one and **Escape**
@@ -77,9 +82,10 @@ reports a new status.
 
 **Overview** answers three questions: is the router healthy, is the Internet working, and which devices are present? CPU/RAM/traffic counters are operational indicators, not tuning targets. A short spike during boot, update, backup, DNS refresh, or diagnostics is normal.
 
-Select a name in **Top devices** or **Active devices** to open that IP in
-**LAN & DHCP**. Clear the search box to see the whole inventory. **View all
-devices** goes straight to the inventory with no filter.
+Select a name in **Traffic by device** or **Active devices** to open that device's
+window directly, where you can copy addresses, pause Internet access, reserve its IP
+or manage DNS exemptions without leaving the page. **All devices** goes straight to
+the full inventory under **LAN & DHCP**.
 
 The live bandwidth graph samples WAN counters every five seconds while the
 overview is visible. It uses the router's measurement times so a slow response
@@ -136,6 +142,13 @@ DNS alerts also link the last observed IPv4 address. Verify the current lease
 before pausing access, since another device may now have that address.
 
 ## Firewall
+
+Drag a forwarding rule by its handle or use the arrow controls to move it.
+Review the changes and apply once. An older configuration starts with all
+blocks above the allows. In a saved custom order the first matching rule
+decides whether later custom blocks apply. Put a narrow exception above a
+broader block. Device pauses, schedules, proxy restrictions, management
+protections and the built-in forwarding policy still apply.
 
 The firewall is stateful and default-deny on WAN. Unsolicited Internet traffic is not accepted just because a service exists on the router. Remote administration should use WireGuard rather than exposing the dashboard. Port forwards in the current secure profile are bound to the WireGuard server interface; arbitrary WAN/PPPoE DNAT is not exposed by the dashboard.
 

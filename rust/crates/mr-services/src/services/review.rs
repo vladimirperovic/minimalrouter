@@ -8,7 +8,9 @@ use time::{OffsetDateTime, SignedDuration, Weekday};
 
 use super::device_profiles::{active_managed_services, effective_day_windows};
 use super::nftables::{dns_exempt_from_rule, dns_exemption};
-use crate::config::{AccessWindow, FirewallConfig, FirewallRule, Revision, SystemConfig, equal_section, firewall_rule_scope};
+use crate::config::{
+    AccessWindow, FirewallConfig, FirewallRule, RULE_ORDER_LISTED, Revision, SystemConfig, equal_section, firewall_rule_scope, network_contains_network,
+};
 use crate::errorf;
 use crate::goish::errors::Result;
 use crate::goish::json::{self, List};
@@ -219,18 +221,20 @@ fn explain_verdict(cfg: &SystemConfig, flow: &FirewallFlow, result: &mut Firewal
             }
         }
     }
-    if src == "lan"
-        && let Some(rule) = cfg.firewall.custom_rules.iter().find(|r| {
-            r.enabled
-                && r.direction == "forward"
-                && r.action == "deny"
-                && firewall_rule_matches(r, flow)
-                && !dns_exempt_from_rule(cfg, r, &flow.source_ip)
-                && (firewall_rule_scope(r) == "all" || (dst == "wan" && cfg.wan.enabled))
-        })
-    {
+    let ordered = cfg.firewall.allows_above_blocks();
+    let deciding = cfg.firewall.forward_rules().into_iter().find(|r| {
+        src == "lan"
+            && firewall_rule_matches(r, flow)
+            && !dns_exempt_from_rule(cfg, r, &flow.source_ip)
+            && (firewall_rule_scope(r) == "all" || (dst == "wan" && cfg.wan.enabled))
+    });
+    if let Some(rule) = deciding.filter(|r| r.action == "deny") {
         result.rule_id = rule.id.clone();
-        return ("deny", "Matching custom deny runs before established connections and all custom allows.");
+        return if ordered {
+            ("deny", "Matching custom deny, the first of your rules that applies. It also ends established connections.")
+        } else {
+            ("deny", "Matching custom deny runs before established connections and all custom allows.")
+        };
     }
     if cfg.squid_proxy.enabled && cfg.squid_proxy.restricted_ips.iter().any(|ip| ip.enabled && ip.ip_address == flow.source_ip) {
         return ("deny", "Proxy restriction blocks direct forwarded traffic from this address.");
@@ -255,12 +259,13 @@ fn explain_verdict(cfg: &SystemConfig, flow: &FirewallFlow, result: &mut Firewal
         return ("deny", "The isolated-segment service ACL does not allow this flow.");
     }
     if dst == "wan" && cfg.wan.enabled && (src == "lan" || src == "wireguard") {
-        if src == "lan"
-            && let Some(rule) =
-                cfg.firewall.custom_rules.iter().find(|r| r.enabled && r.direction == "forward" && r.action == "allow" && firewall_rule_matches(r, flow))
-        {
+        if let Some(rule) = deciding {
             result.rule_id = rule.id.clone();
-            return ("allow", "Matching custom WAN allowance, after earlier restrictions. Default LAN-to-WAN egress also permits this path.");
+            return if ordered {
+                ("allow", "Matching custom WAN allowance, the first of your rules that applies. Blocks below it do not.")
+            } else {
+                ("allow", "Matching custom WAN allowance, after earlier restrictions. Default LAN-to-WAN egress also permits this path.")
+            };
         }
         return ("allow", "Default configured egress allows this source toward WAN, after earlier restrictions.");
     }
@@ -280,20 +285,49 @@ fn firewall_rule_matches(rule: &FirewallRule, flow: &FirewallFlow) -> bool {
     rule.protocol == "any" || (rule.protocol == flow.protocol && (rule.protocol == "icmp" || rule.dst_port == flow.port))
 }
 
+/// Whether `outer` includes every address of `inner`. Empty means the whole LAN.
+fn source_covers(outer: &str, inner: &str) -> bool {
+    let network = |value: &str| net::parse_cidr(value).or_else(|| net::parse_cidr(&format!("{value}/32"))).map(|(_, n)| n);
+    outer.is_empty() || network(outer).zip(network(inner)).is_some_and(|(outer, inner)| network_contains_network(&outer, &inner))
+}
+
+/// Whether the first rule leaves nothing for the second one to match.
+fn rule_covers(first: &FirewallRule, second: &FirewallRule) -> bool {
+    let (scope, inner) = (firewall_rule_scope(first), firewall_rule_scope(second));
+    first.direction == second.direction
+        && (first.protocol == "any" || (first.protocol == second.protocol && first.dst_port == second.dst_port))
+        && source_covers(&first.src_ip, &second.src_ip)
+        && (scope == inner || scope == "all")
+}
+
+/// Whether some connection to the Internet could match both rules.
+fn rules_meet(a: &FirewallRule, b: &FirewallRule) -> bool {
+    (a.protocol == "any" || b.protocol == "any" || (a.protocol == b.protocol && a.dst_port == b.dst_port))
+        && (source_covers(&a.src_ip, &b.src_ip) || source_covers(&b.src_ip, &a.src_ip))
+}
+
 pub fn firewall_warnings(cfg: &SystemConfig) -> Vec<String> {
     let mut out = Vec::new();
     let rules = &cfg.firewall.custom_rules;
+    let listed = cfg.firewall.rule_order == RULE_ORDER_LISTED;
     for (i, r) in rules.iter().enumerate() {
         if !r.enabled {
             continue;
         }
-        if r.direction == "forward" && r.action == "allow" {
+        if !listed && r.direction == "forward" && r.action == "allow" {
             out.push(format!("{}: WAN egress is already allowed by default; an allow cannot override an earlier deny or device schedule.", r.name));
         }
         if r.direction == "forward" && firewall_rule_scope(r) == "all" {
             out.push(format!("{}: applies to every routed destination from LAN, including tunnels and isolated segments.", r.name));
         }
-        if let Some(other) = rules[..i].iter().find(|o| {
+        if listed {
+            let mut blocks_below = rules[i + 1..].iter().filter(|o| o.enabled && o.direction == "forward" && o.action == "deny");
+            if let Some(above) = rules[..i].iter().find(|o| o.enabled && rule_covers(o, r)) {
+                out.push(format!("{}: never applies, because {} above it already decides the same traffic.", r.name, above.name));
+            } else if r.direction == "forward" && r.action == "allow" && !blocks_below.any(|o| rules_meet(r, o)) {
+                out.push(format!("{}: has no effect yet. The Internet is already allowed; an allow matters only above a block.", r.name));
+            }
+        } else if let Some(other) = rules[..i].iter().find(|o| {
             o.enabled
                 && o.direction == r.direction
                 && o.protocol == r.protocol
@@ -338,6 +372,18 @@ pub fn describe_firewall_changes(before: &FirewallConfig, after: &FirewallConfig
     for r in before.custom_rules.iter() {
         if old.contains_key(r.id.as_str()) {
             changes.push(format!("Remove {}", describe(r)));
+        }
+    }
+    // A new order changes no single rule, but it can change what they do.
+    if after.rule_order == RULE_ORDER_LISTED {
+        let (was, now) = (before.forward_rules(), after.forward_rules());
+        let shared = |list: &[&FirewallRule], other: &[&FirewallRule]| -> Vec<String> {
+            list.iter().filter(|r| other.iter().any(|o| o.id == r.id)).map(|r| r.id.clone()).collect()
+        };
+        if shared(&was, &now) != shared(&now, &was) {
+            let names: Vec<&str> = now.iter().take(12).map(|r| r.name.as_str()).collect();
+            let rest = if now.len() > names.len() { format!(" and {} more", now.len() - names.len()) } else { String::new() };
+            changes.push(format!("New rule order, the first match decides: {}{}", names.join(", "), rest));
         }
     }
     let mut pf: HashMap<&str, _> = before.port_forwards.iter().map(|r| (r.id.as_str(), r)).collect();

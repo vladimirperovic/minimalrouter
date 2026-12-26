@@ -36,6 +36,27 @@ export function ipv4NetworkOf(cidr: string): string | null {
   return parsed ? `${formatIPv4(parsed.network)}/${parsed.prefix}` : null;
 }
 
+const isIPv6 = (address: string): boolean => /^[0-9a-f:]{2,39}$/i.test(address) && (address.includes("::")
+  ? address.split("::").length === 2 && address.split(":").filter(Boolean).length < 8 && address.split(":").every(group => group.length <= 4)
+  : address.split(":").length === 8 && address.split(":").every(group => /^[0-9a-f]{1,4}$/i.test(group)));
+
+/** Why this network cannot join the trusted ones, or an empty string. The router still decides. */
+export function trustedNetworkProblem(value: string, trusted: string[]): string {
+  const [address, prefix = "", ...rest] = value.trim().split("/"), size = Number(prefix), wide = "This range is too wide to mean anything. Trust single networks instead.";
+  if (rest.length > 0 || !/^\d{1,3}$/.test(prefix)) return "Enter an address and the size of the network, for example 192.168.1.0/24.";
+  if (address.includes(":")) {
+    if (!isIPv6(address) || size > 128) return "This is not a valid IPv6 network.";
+    // Private IPv6 ranges may be as wide as their whole allocation.
+    if (size < (/^f[cd]/i.test(address) ? 7 : 16)) return wide;
+    return trusted.some(entry => entry.toLowerCase() === value.trim().toLowerCase()) ? `${value.trim()} is already trusted.` : "";
+  }
+  const network = parseIPv4Cidr(value);
+  if (!network) return "This is not a valid IPv4 network.";
+  if (size < 8 || network.network === 0) return wide;
+  const same = trusted.find(entry => ipv4NetworkOf(entry) === ipv4NetworkOf(value));
+  return same ? `${same} is already trusted.` : "";
+}
+
 /** True when one trusted IPv4 network contains the whole target network. */
 export function trustedNetworksCover(trusted: string[], target: string): boolean {
   const wanted = parseIPv4Cidr(target);

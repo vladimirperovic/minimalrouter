@@ -16,7 +16,7 @@ pub use backup::{BackupEncryption, BackupEnvelope, BackupPayload, decrypt_config
 pub use model::*;
 pub use offline::{OfflineConfig, validate_offline_candidate};
 pub use pfsense::{PfSenseImportReport, PfSenseInterfaceMapping, import_pfsense_xml, import_pfsense_xml_with_mapping};
-pub use policy::{equal_section, firewall_rule_scope, network_contains_network, requires_confirmation, validate_live_candidate};
+pub use policy::{RULE_ORDER_LISTED, equal_section, firewall_rule_scope, network_contains_network, requires_confirmation, validate_live_candidate};
 pub use profiles::SUPPORTED_PROFILE_SERVICES;
 pub use recovery_status::validate_snapshot_label;
 pub use store::set_mode;

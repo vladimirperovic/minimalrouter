@@ -646,6 +646,9 @@ impl SystemConfig {
             }
         }
 
+        if !c.firewall.rule_order.is_empty() && c.firewall.rule_order != super::policy::RULE_ORDER_LISTED {
+            errs.add("firewall.rule_order", "must be empty or listed");
+        }
         for (i, rule) in c.firewall.custom_rules.iter().enumerate() {
             if !rule.scope.is_empty() && rule.scope != "all" && rule.scope != "wan" {
                 errs.add(format!("firewall.custom_rules[{}].scope", i), "must be all or wan");

@@ -25,6 +25,26 @@ pub fn firewall_rule_scope(rule: &FirewallRule) -> &'static str {
     "all"
 }
 
+/// `FirewallConfig::rule_order` once the operator has put the rules in order.
+pub const RULE_ORDER_LISTED: &str = "listed";
+
+impl FirewallConfig {
+    /// Enabled rules for forwarded traffic, in the order in which they decide.
+    pub fn forward_rules(&self) -> Vec<&FirewallRule> {
+        let rules = |action: &'static str| self.custom_rules.iter().filter(move |r| r.enabled && r.direction == "forward" && r.action == action);
+        if self.rule_order == RULE_ORDER_LISTED {
+            return self.custom_rules.iter().filter(|r| r.enabled && r.direction == "forward" && matches!(r.action.as_str(), "allow" | "deny")).collect();
+        }
+        rules("deny").chain(rules("allow")).collect()
+    }
+
+    /// Whether an allow stands above a block and can be an exception from it.
+    /// Only then does the order change what the router does.
+    pub fn allows_above_blocks(&self) -> bool {
+        self.forward_rules().iter().skip_while(|r| r.action != "allow").any(|r| r.action == "deny")
+    }
+}
+
 /// Compares the persisted/API representation of configuration sections. nil
 /// and empty omitempty collections represent the same setting after a JSON
 /// round trip, and must not invent a runtime change.

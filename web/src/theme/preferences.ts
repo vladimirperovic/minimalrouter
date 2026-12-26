@@ -1,10 +1,18 @@
-export type DashboardDesign = "noema" | "studio";
+export const DASHBOARD_DESIGNS = [
+  { id: "horizon", name: "Horizon", note: "Mountains in colour" },
+  { id: "silver", name: "Silver", note: "White, metal and light" },
+] as const;
+export type DashboardDesign = (typeof DASHBOARD_DESIGNS)[number]["id"];
+export const DEFAULT_DESIGN: DashboardDesign = "horizon";
 export const DESIGN_STORAGE_KEY = "minimalrouter:design";
 export const THEME_STORAGE_KEY = "minimalrouter:theme";
 
+/** A palette that no longer exists, such as Noema or Studio, falls back to the default. */
 export function initialDesign(): DashboardDesign {
-  try { return localStorage.getItem(DESIGN_STORAGE_KEY) === "studio" ? "studio" : "noema"; }
-  catch { return "noema"; }
+  try {
+    const stored = localStorage.getItem(DESIGN_STORAGE_KEY);
+    return DASHBOARD_DESIGNS.find(design => design.id === stored)?.id ?? DEFAULT_DESIGN;
+  } catch { return DEFAULT_DESIGN; }
 }
 
 export function initialDark(): boolean {

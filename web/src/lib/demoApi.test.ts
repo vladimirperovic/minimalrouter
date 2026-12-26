@@ -3,9 +3,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 beforeEach(() => {
   vi.resetModules();
+  vi.stubEnv("VITE_DEMO_MODE", "true");
   vi.stubGlobal("window", { location: { origin: "https://router.test" } });
 });
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 it("advances demo WAN counters only for graph samples and omits the full inventory", async () => {
   const { demoApiFetch } = await import("./demoApi");
@@ -89,4 +90,22 @@ it("omits traffic history when accounting is disabled in the demo", async () => 
   expect(await (await demoApiFetch("/api/v1/accounting")).json()).toMatchObject({ enabled: false, months: [] });
   expect(await (await demoApiFetch("/api/v1/accounting/insights")).json()).toMatchObject({ enabled: false, devices: [], points: [], total_bytes: 0 });
   expect(await (await demoApiFetch("/api/v1/network/devices")).json()).toMatchObject({ activity: { enabled: false, devices: [] } });
+});
+
+it("keeps traffic on rollback and cannot resurrect it after confirmation", async () => {
+  const { demoApiFetch } = await import("./demoApi");
+  const read = async (path: string) => (await demoApiFetch("/api/v1/" + path)).json();
+  for (const decision of ["rollback", "confirm"]) {
+    const config = await read("config");
+    config.accounting.enabled = false;
+    config.system.management_access = "wireguard_only";
+    const trial = await (await demoApiFetch("/api/v1/config", { method: "PUT", body: JSON.stringify(config) })).json();
+    expect(trial.state).toBe("AwaitingConfirmation");
+    expect((await read("accounting")).months.length).toBeGreaterThan(0);
+    await demoApiFetch(`/api/v1/transactions/${trial.id}/${decision}`, { method: "POST" });
+  }
+  await demoApiFetch("/api/v1/config", { method: "PUT", body: JSON.stringify({ accounting: { enabled: true, retention_months: 13 } }) });
+  expect(await read("accounting")).toMatchObject({ enabled: true, months: [] });
+  expect(await read("accounting/insights")).toMatchObject({ enabled: true, devices: [], points: [], total_bytes: 0 });
+  expect(await read("network/devices")).toMatchObject({ activity: { enabled: true, devices: [] } });
 });

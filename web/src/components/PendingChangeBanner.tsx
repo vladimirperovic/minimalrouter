@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { PendingTransaction, RouterConfig } from "../api-types";
+import { Notice } from "../horizon/ui";
 import { managementURL } from "../lib/network";
 
 type Props = {
@@ -39,25 +40,19 @@ export default function PendingChangeBanner({ transaction, config, disabled, rec
   const canUndo = transaction.rollback_available === true && transaction.state === "AwaitingConfirmation";
   const reviewing = review && canUndo;
 
-  if (expiresAt === null) {
-    return <div className="dashboard-alert is-warning" role="status">
-      {transaction.state === "RecoveryRequired" ? "The saved change still needs runtime verification. Check recovery status." : "Confirmation deadline unavailable. Refresh the dashboard to check this change."}
-    </div>;
-  }
-  if (seconds === 0) {
-    return <div className="dashboard-alert is-warning" role="status">The confirmation window has closed. Checking rollback status…</div>;
-  }
+  if (expiresAt === null) return <Notice tone="warning">{transaction.state === "RecoveryRequired"
+    ? "The router still has to verify the saved change. Look at Recovery." : "The router did not say until when the change can be confirmed. Reload the dashboard."}</Notice>;
+  if (seconds === 0) return <Notice tone="warning">The time to confirm is over. Checking whether the previous settings are back.</Notice>;
 
-  return <div className="dashboard-alert is-warning pending-change" role="region" aria-label="Pending network change">
+  return <section className="hz-pending" aria-label="Pending network change">
+    <strong role="timer" aria-label={`${seconds} seconds until automatic rollback`}>{seconds}</strong>
     <div>
-      {recoveryRequired ? "The router could not verify the active configuration."
-        : reviewing ? "Discard this change and restore the previous settings? You may lose this connection."
-        : "A connectivity-critical change is awaiting confirmation."}
-      {" "}Automatic rollback in <strong role="timer">{seconds}s</strong>.
-      {reviewing && <span> If disconnected, reopen <a href={managementURL(config)}>{managementURL(config)}</a>.</span>}
-      {!reviewing && !recoveryRequired && candidate && <span> Open <a href={candidate}>the candidate dashboard address</a>, sign in if requested, then confirm access.</span>}
+      <h2>{recoveryRequired ? "The router could not verify the active configuration." : reviewing ? "Restore the previous settings?" : "Can you still reach the router?"}</h2>
+      <p>{reviewing ? <>This change is discarded and you may lose this connection. If disconnected, reopen <a href={managementURL(config)}>{managementURL(config)}</a>.</>
+        : <>The last change is on trial. Without your confirmation the previous settings return on their own in {seconds} s.
+          {!recoveryRequired && candidate && <> Open <a href={candidate}>{candidate}</a>, sign in if asked, and confirm access there.</>}</>}</p>
     </div>
-    {!recoveryRequired && <div className="pending-change-actions">
+    {!recoveryRequired && <div className="hz-actions">
       {reviewing ? <>
         <button type="button" className="button secondary" disabled={disabled} onClick={() => setReview(false)}>Cancel</button>
         <button type="button" className="button danger" disabled={disabled} onClick={() => resolve("rollback")}>Restore previous settings</button>
@@ -66,5 +61,5 @@ export default function PendingChangeBanner({ transaction, config, disabled, rec
         <button type="button" className="button primary" disabled={disabled} onClick={() => resolve("confirm")}>Confirm access</button>
       </>}
     </div>}
-  </div>;
+  </section>;
 }

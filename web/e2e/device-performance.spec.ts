@@ -28,16 +28,16 @@ test("search a large IP-sorted device list", async ({ page }, testInfo) => {
     return route.fulfill({ json: responses[path] ?? networkFixture(path, config, leases) ?? {} });
   });
   await page.goto("/#network");
-  const footer = page.locator(".net-device-footer");
-  await expect(footer).toContainText("512 matching devices");
+  const footer = page.locator("#network-devices .hz-toolbar [role=status]");
+  await expect(footer).toContainText("512 devices");
   await page.getByLabel("Sort devices").selectOption("ip");
-  await expect(page.locator(".net-device-row").first()).toContainText("192.168.0.2");
+  await expect(page.locator("#network-devices tbody tr").first()).toContainText("192.168.0.2");
   const search = page.getByLabel("Search devices");
   await search.fill("192.168.2.");
-  await expect(footer).toHaveText(/^12 matching devices/);
-  await expect(page.locator(".net-device-row")).toHaveCount(12);
+  await expect(footer).toHaveText(/^12 of 512 devices/);
+  await expect(page.locator("#network-devices tbody tr")).toHaveCount(12);
   await search.clear();
-  await expect(footer).toContainText("512 matching devices");
+  await expect(footer).toContainText("512 devices");
   if (!process.env.MEASURE_DEVICES) return;
 
   const timings = await search.evaluate(async (input: HTMLInputElement) => {
@@ -50,7 +50,8 @@ test("search a large IP-sorted device list", async ({ page }, testInfo) => {
         input.dispatchEvent(new Event("input", { bubbles: true }));
         await Promise.resolve();
         const count = term === "192.168.2." ? 12 : 512;
-        if (!document.querySelector(".net-device-footer")?.textContent?.startsWith(`${count} matching devices`)) {
+        const expected = term ? `${count} of 512 devices` : "512 devices";
+        if (!document.querySelector("#network-devices .hz-toolbar [role=status]")?.textContent?.startsWith(expected)) {
           throw new Error("Search did not commit before measurement");
         }
       }

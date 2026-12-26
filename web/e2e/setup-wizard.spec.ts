@@ -81,5 +81,12 @@ test("discovery failure still lets the operator name interfaces by hand", async 
   await expect(page.getByRole("heading", { name: /Welcome to your new router/ })).toBeVisible();
   await page.getByRole("button", { name: /Start setup/ }).click();
   await expect(page.getByRole("heading", { name: /Confirm the WAN and LAN interfaces/ })).toBeVisible();
+  await page.getByRole("textbox", { name: /WAN/ }).fill("enp1s0");
+  await page.getByRole("textbox", { name: /LAN/ }).fill("enp2s0");
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByRole("heading", { name: /PPPoE/ })).toBeVisible();
+  await page.getByRole("button", { name: "Back" }).click();
+  await expect(page.getByRole("textbox", { name: /WAN/ })).toHaveValue("enp1s0");
+  await expect(page.getByRole("textbox", { name: /LAN/ })).toHaveValue("enp2s0");
   expect(errors).toEqual([]);
 });

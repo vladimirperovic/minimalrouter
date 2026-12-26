@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RouterConfig } from "../api-types";
-import { PRESETS, ruleNameFor } from "./FirewallPresets";
+import { PRESETS, ruleNameFor } from "../lib/firewall";
 import { dnsEnforcementState, setDNSEnforcement } from "../lib/firewall";
 
 const withRules = (rules: RouterConfig["firewall"]["custom_rules"] = []) =>

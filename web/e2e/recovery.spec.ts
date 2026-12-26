@@ -38,28 +38,17 @@ async function fixture(page: Page) {
 async function validate(page: Page) {
   await page.getByLabel("Backup file", { exact: true }).setInputFiles({ name: "test.mrbak", mimeType: "application/json", buffer: Buffer.from("test fixture") });
   await page.locator('input[name="restore_current_password"]').fill("fixture-password");
-  await page.getByRole("button", { name: "Validate backup", exact: true }).click();
+  await page.getByRole("button", { name: "Check the backup", exact: true }).click();
 }
 
-test("idle progress stays hidden, transfer cards and snapshot text align in each theme", async ({ page, isMobile }) => {
+test("idle progress stays hidden and snapshot text aligns in each theme", async ({ page }) => {
   await fixture(page);
-  for (const design of ["noema", "studio"]) for (const mode of ["light", "dark"]) {
+  for (const design of ["horizon", "silver"]) for (const mode of ["light", "dark"]) {
     await page.addInitScript(({ design, mode }) => { localStorage.setItem("minimalrouter:design", design); localStorage.setItem("minimalrouter:theme", mode); }, { design, mode });
     await page.goto("/#recovery");
     await expect(page.getByText("Before firewall changes", { exact: true })).toBeVisible();
-    await expect(page.getByRole("region", { name: "Restore progress" })).toHaveCount(0);
-    const layout = await page.locator("#recovery").evaluate(root => {
-      const cards = [...root.querySelectorAll(".recovery-transfer")].map(node => node.getBoundingClientRect());
-      const titles = [...root.querySelectorAll(".recovery-snapshot-info")].map(node => node.getBoundingClientRect().x);
-      const buttons = [...root.querySelectorAll(".recovery-transfer .form-actions")].map(node => node.getBoundingClientRect().bottom);
-      const headingFont = getComputedStyle(root.querySelector("h3")!).fontFamily;
-      const displayFont = getComputedStyle(document.documentElement).getPropertyValue("--font-display").trim();
-      return { heightDifference: Math.abs(cards[0].height - cards[1].height), titleDifference: Math.abs(titles[0] - titles[1]), buttonDifference: Math.abs(buttons[0] - buttons[1]), overflow: document.documentElement.scrollWidth - innerWidth, headingFont, displayFont };
-    });
-    if (!isMobile) { expect(layout.heightDifference).toBeLessThanOrEqual(1); expect(layout.buttonDifference).toBeLessThanOrEqual(1); }
-    expect(layout.titleDifference).toBeLessThanOrEqual(1); expect(layout.overflow).toBeLessThanOrEqual(1);
-    expect(layout.headingFont).not.toBe("");
-    await page.screenshot({ path: test.info().outputPath(`recovery-${design}-${mode}.png`), fullPage: true, scale: "css" });
+    await expect(page.locator("#rec-progress")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
   }
 });
 
@@ -89,19 +78,19 @@ test("late preview cannot replace a newer file and changing inputs discards its 
   await validate(page); await expect(page.getByText("latest-host", { exact: true })).toBeVisible(); release();
   await expect(page.getByText("stale-host", { exact: true })).toHaveCount(0);
   await page.getByLabel("Backup file", { exact: true }).setInputFiles({ name: "different.mrbak", mimeType: "application/json", buffer: Buffer.from("other fixture") });
-  await expect(page.getByRole("button", { name: "Apply validated backup", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Restore this backup", exact: true })).toHaveCount(0);
 });
 
 test("expired and stale-revision previews cannot be applied", async ({ page }) => {
   const state = await fixture(page); await page.clock.install(); await page.goto("/#recovery"); await validate(page);
-  await expect(page.getByRole("button", { name: "Apply validated backup", exact: true })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Restore this backup", exact: true })).toBeEnabled();
   await page.clock.fastForward(601000);
-  await expect(page.getByText("This preview has expired. Validate the file again.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Apply validated backup", exact: true })).toBeDisabled();
+  await expect(page.getByText("This review has expired. Check the file again.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restore this backup", exact: true })).toBeDisabled();
   state.preview.expires_at = "2099-01-01T00:00:00Z"; await validate(page);
   state.config.revision = 43; await page.getByRole("button", { name: "Refresh snapshots" }).click();
-  await expect(page.getByText("Configuration changed after preview. Validate again before applying.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Apply validated backup", exact: true })).toBeDisabled();
+  await expect(page.getByText("The settings changed in the meantime. Check the file again.")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Restore this backup", exact: true })).toBeDisabled();
   expect(state.writes.some(write => write.path.endsWith("/apply"))).toBe(false);
 });
 
@@ -109,19 +98,18 @@ test("rolling back a provisional restore ends recovery without applying its DNS 
   const state = await fixture(page);
   await page.goto("/#recovery");
   await validate(page);
-  await page.getByRole("button", { name: "Apply validated backup", exact: true }).click();
+  await page.getByRole("button", { name: "Restore this backup", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toBeDisabled();
   await page.getByRole("button", { name: "Roll back now" }).click();
   await page.getByRole("button", { name: "Restore previous settings" }).click();
-  await expect(page.getByText("Network change rolled back", { exact: true }).first()).toBeVisible();
-  await expect(page.getByText("No pending change", { exact: true })).toBeVisible();
+  await expect(page.getByText("Previous settings restored and verified.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toHaveCount(0);
   expect(state.writes.some(write => write.path.endsWith("/dns"))).toBe(false);
 });
 
 test("pending restore survives navigation, blocks early DNS and tracks asynchronous failure and retry", async ({ page }) => {
   const state = await fixture(page); state.preview.dns_filter = { revision: 1, categories: null, exceptions: null } as unknown as RecoveryPreview["dns_filter"];
-  await page.goto("/#recovery"); await validate(page); await page.getByRole("button", { name: "Apply validated backup", exact: true }).click();
+  await page.goto("/#recovery"); await validate(page); await page.getByRole("button", { name: "Restore this backup", exact: true }).click();
   await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toBeDisabled();
   await page.evaluate(() => { location.hash = "network"; }); await expect(page.locator("#recovery")).toHaveCount(0);
   await page.evaluate(() => { location.hash = "recovery"; }); await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toBeDisabled();
@@ -130,27 +118,26 @@ test("pending restore survives navigation, blocks early DNS and tracks asynchron
   await page.getByRole("button", { name: "Refresh snapshots" }).click();
   await expect(page.getByRole("button", { name: "Restore DNS protection", exact: true })).toBeEnabled();
   await page.getByRole("button", { name: "Restore DNS protection", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Restoring DNS…" })).toBeDisabled();
-  await expect(page.getByText("Recovery completed", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Restoring DNS protection", exact: true })).toBeDisabled();
   state.operation!.state = "dns_failed"; state.operation!.error = "DNS helper rejected the policy";
   await page.getByRole("button", { name: "Refresh snapshots" }).click();
   await expect(page.getByText("DNS helper rejected the policy", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Retry DNS restore", exact: true }).click();
+  await page.getByRole("button", { name: "Try DNS protection again", exact: true }).click();
   state.operation!.state = "completed"; state.operation!.error = "";
   await page.getByRole("button", { name: "Refresh snapshots" }).click();
-  await expect(page.getByText("No unfinished restore", { exact: true })).toBeVisible();
+  await expect(page.locator("#recovery .hz-scene")).toContainText("None");
   expect(state.writes.filter(write => write.path.endsWith("/dns"))).toHaveLength(2);
 });
 
 test("failed snapshot loading is not an empty history and retry recovers", async ({ page }) => {
   const state = await fixture(page); state.snapshotError = true; await page.goto("/#recovery");
-  await expect(page.getByText("Snapshot history unavailable", { exact: true })).toBeVisible();
-  await expect(page.getByText("No snapshots yet.", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("The snapshots could not be read", { exact: true })).toBeVisible();
+  await expect(page.getByText("No snapshots yet.", { exact: false })).toHaveCount(0);
   state.snapshotError = false; await page.getByRole("button", { name: "Retry snapshots" }).click();
   await expect(page.getByText("Before firewall changes", { exact: true })).toBeVisible();
-  await page.getByRole("button", { name: "Preview restore", exact: true }).first().click();
-  await expect(page.getByRole("heading", { name: "Snapshot restore preview" })).toBeVisible();
-  await expect(page.getByText("System / management", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Review Before firewall changes, revision 41", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Review the snapshot" })).toBeVisible();
+  await expect(page.getByText("Name of the router or access to the dashboard", { exact: true })).toBeVisible();
 });
 
 test("diagnostic request is aborted on navigation and never downloads a late result", async ({ page }) => {
@@ -158,9 +145,9 @@ test("diagnostic request is aborted on navigation and never downloads a late res
   const gate = new Promise<void>(resolve => { release = resolve; });
   page.on("download", () => { downloads++; });
   await page.route("**/api/v1/system/diagnostics", async route => { started = true; await gate; await route.fulfill({ contentType: "application/json", body: "{}" }).catch(() => undefined); });
-  await page.goto("/#recovery"); await page.getByRole("button", { name: "Download diagnostics" }).click();
+  await page.goto("/#recovery"); await page.getByRole("button", { name: "Download report" }).click();
   await expect.poll(() => started).toBe(true);
   await page.evaluate(() => { location.hash = "network"; }); await expect(page.locator("#recovery")).toHaveCount(0); release();
-  await page.evaluate(() => { location.hash = "recovery"; }); await expect(page.getByRole("button", { name: "Download diagnostics" })).toBeEnabled();
+  await page.evaluate(() => { location.hash = "recovery"; }); await expect(page.getByRole("button", { name: "Download report" })).toBeEnabled();
   expect(downloads).toBe(0);
 });

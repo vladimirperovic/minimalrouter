@@ -26,8 +26,8 @@
     "amd64",
     "arm64"
   ],
-  "bootstrap_change_acknowledged_version": "0.5.1",
-  "bootstrap_change_reason": "v0.5.1 changes all three bootstrap programs: router-update can stage a version again after a power loss, router-recovery chooses the last good snapshot by revision, and the shared store and generators linked into router-setup changed (durable TOTP replay protection, audit order, dashboard firewall rules, DNS cache size). Appliances at or below v0.5.0 require the full signed installer once; keep the runtime byte-identity check.",
+  "bootstrap_change_acknowledged_version": "0.6.0",
+  "bootstrap_change_reason": "Since v0.5.0, router-update handles interrupted staging, router-recovery preserves valid LAN reservations and reports removals, and router-setup links updated configuration storage and firewall generators. Traffic deletion markers and ordered forwarding rules change shared code. Existing appliances, including v0.5.1 development builds, need the full signed installer once. The runtime byte-identity check remains mandatory.",
   "requires_full_installer_from": "0.5.0",
   "deterministic_bootstrap_since": "0.1.7",
   "deterministic_bootstrap_note": [
