@@ -399,14 +399,19 @@ fn handle_service_action_connection(stream: std::os::unix::net::UnixStream) {
     respond(actions::handle_service_action(&mut guarded, &request));
 }
 
-/// PPPoE recreates ppp0 on every reconnect, removing its qdiscs; the ip-up
-/// hook signals this helper, which reapplies QoS under the apply lock.
+/// Reconciliation can bring up PPPoE and trigger ip-up before it returns.
+/// Queue SIGUSR1 now, but keep startup single-threaded through confinement
+/// and recovery. The consumer takes the normal apply lock once ready.
 #[cfg(unix)]
-fn spawn_qos_signal_handler() {
-    let Ok(mut signals) = signal_hook::iterator::Signals::new([signal_hook::consts::SIGUSR1]) else {
-        log::warn!("reapply-qos signal handler unavailable");
-        return;
-    };
+fn reconcile_with_qos_signals(reconcile: impl FnOnce()) -> std::io::Result<signal_hook::iterator::Signals> {
+    let signals = signal_hook::iterator::Signals::new([signal_hook::consts::SIGUSR1])?;
+    reconcile();
+    Ok(signals)
+}
+
+/// PPPoE recreates ppp0 on every reconnect, removing its qdiscs.
+#[cfg(unix)]
+fn spawn_qos_signal_handler(mut signals: signal_hook::iterator::Signals) {
     std::thread::spawn(move || {
         for _ in signals.forever() {
             let _guard = lock_apply();
@@ -432,7 +437,10 @@ pub fn main() {
         log::info!("deprecated --reapply-qos invocation ignored; install the signal-based PPP hook");
         return;
     }
-    startup::run_if_requested();
+    let signals = reconcile_with_qos_signals(startup::run_if_requested).unwrap_or_else(|err| {
+        log::error!("register reapply-qos signal before startup: {}", err);
+        std::process::exit(1);
+    });
     if let Err(err) = acquire_daemon_guard() {
         log::error!("applyd offline migration admission failed: {}", err);
         std::process::exit(1);
@@ -445,7 +453,7 @@ pub fn main() {
         log::error!("recover interrupted DNS filter activation: {}", err);
         std::process::exit(1);
     }
-    spawn_qos_signal_handler();
+    spawn_qos_signal_handler(signals);
     log::info!("Starting Minimal Router OS router-applyd (privileged execution helper)");
     if let Err(err) = std::fs::create_dir_all(SOCKET_DIR) {
         log::error!("create socket directory: {}", err);
@@ -490,6 +498,28 @@ pub fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn early_pppoe_signal_survives_reconciliation() {
+        use signal_hook::consts::SIGUSR1;
+        // A regression must only kill the isolated child, never the test runner.
+        const CHILD: &str = "MR_TEST_EARLY_PPPOE_SIGNAL";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", std::thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+        let mut signals = reconcile_with_qos_signals(|| signal_hook::low_level::raise(SIGUSR1).unwrap()).unwrap();
+        assert_eq!(signals.pending().collect::<Vec<_>>(), [SIGUSR1]);
+        signal_hook::low_level::raise(SIGUSR1).unwrap();
+        assert_eq!(signals.pending().collect::<Vec<_>>(), [SIGUSR1]);
+    }
 
     #[test]
     fn confirmation_mode_rules() {

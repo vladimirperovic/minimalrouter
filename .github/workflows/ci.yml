@@ -219,6 +219,16 @@ jobs:
       - name: Run the workspace tests, including the Unix-only tests
         working-directory: rust
         run: cargo test --workspace --locked
+      - name: Verify the offline migration worker credential drop
+        working-directory: rust
+        run: |
+          binary=$(cargo test -p mr-core --lib --locked --no-run --message-format=json |
+            jq -er 'select(.executable != null) | .executable')
+          docker run --rm --network none --read-only --group-add 1234 \
+            --cap-drop ALL --cap-add SETUID --cap-add SETGID \
+            -v "$binary:/worker-test:ro" ubuntu:24.04 /worker-test \
+            --ignored --exact sys::tests::migration_worker_drops_ids_and_groups_before_exec |
+            grep '1 passed'
       - name: Upload API contract case results
         if: always()
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1

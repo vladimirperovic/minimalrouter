@@ -15,8 +15,8 @@
     "in the same pull request and document the one-time installer step - never relax the",
     "byte-identity check to make a release pass."
   ],
-  "bootstrap_baseline_ref": "v0.5.0",
-  "bootstrap_baseline_version": "0.5.0",
+  "bootstrap_baseline_ref": "v0.6.0",
+  "bootstrap_baseline_version": "0.6.0",
   "bootstrap_commands": [
     "router-update",
     "router-recovery",
@@ -26,9 +26,9 @@
     "amd64",
     "arm64"
   ],
-  "bootstrap_change_acknowledged_version": "0.6.0",
-  "bootstrap_change_reason": "Since v0.5.0, router-update handles interrupted staging, router-recovery preserves valid LAN reservations and reports removals, and router-setup links updated configuration storage and firewall generators. Traffic deletion markers and ordered forwarding rules change shared code. Existing appliances, including v0.5.1 development builds, need the full signed installer once. The runtime byte-identity check remains mandatory.",
-  "requires_full_installer_from": "0.5.0",
+  "bootstrap_change_acknowledged_version": "0.6.1",
+  "bootstrap_change_reason": "router-recovery changes how the offline database worker drops privileges. Existing appliances including v0.6.0 need the full signed distribution installer once. The runtime byte-identity check remains mandatory.",
+  "requires_full_installer_from": "0.6.0",
   "deterministic_bootstrap_since": "0.1.7",
   "deterministic_bootstrap_note": [
     "Releases up to and including v0.1.6 were built without -buildvcs=false, so Go stamped the",

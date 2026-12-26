@@ -5,14 +5,14 @@ evidence, lab evidence and real owner-Proxmox/ISP evidence are kept separate.
 Per-release history is in [`CHANGELOG.md`](../CHANGELOG.md); older dated reports
 are in the git history.
 
-## Release line: v0.6.0 candidate
+## Release line: v0.6.1 candidate
 
-The [v0.6.0 candidate](releases/v0.6.0.md) combines the dashboard redesign,
-ordered forwarding rules, recovery changes and history deletion fixes.
-Local tests use synthetic data. The previous candidate's qualification
-does not transfer. Before publication, run all
-[release checks](RELEASE_PROCESS.md) on the final commit, including the
-full Appliance ISO workflow and the unfiltered Lab using that ISO.
+The [v0.6.1 candidate](releases/v0.6.1.md) fixes offline migration and
+early PPPoE notifications during startup. Qualification of the
+[published v0.6.0 release](https://github.com/vladimirperovic/minimalrouter/releases/tag/v0.6.0)
+does not transfer. Before publication, run all [release checks](RELEASE_PROCESS.md)
+on the final commit, including the full Appliance ISO workflow and the
+unfiltered Lab using that ISO.
 
 ## Earlier v0.5.1 candidate
 
@@ -353,7 +353,7 @@ Every v0.3.3-or-earlier appliance needs the full signed distribution installer
 for the Rust bootstrap transition. It does not upgrade the existing Alpine
 branch or kernel. Moving to the new Golden OS uses a blank replacement disk;
 existing OS installations need a separate vendor kernel update and reboot.
-See [installation](INSTALLATION.md#upgrading-to-v060).
+See [installation](INSTALLATION.md#upgrading-to-v061).
 
 The QEMU lab uses synthetic credentials, network namespaces and disposable
 disks. It does not establish owner-ISP PPPoE compatibility, physical NIC

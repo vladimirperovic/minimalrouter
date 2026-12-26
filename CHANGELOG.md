@@ -1,6 +1,16 @@
 # Changelog
 
-## [0.6.0] — candidate
+## [0.6.1] — candidate
+
+- Queue early PPPoE notifications until startup completes. A fast connection
+  could terminate `router-applyd` repeatedly before it registered for SIGUSR1.
+- Fix `router-recovery migrate-config` failing with “Operation not permitted”
+  after dropping privileges. The database worker still rejects supplementary
+  groups and inherited capabilities.
+- Existing appliances, including v0.6.0, require the full signed distribution
+  installer once because the recovery program lives outside the update slots.
+
+## [0.6.0] — 2026-12-26
 
 - Replace Noema and Studio with Horizon and Silver. The dashboard has six
   navigation groups, a searchable set of sixteen pages, an About page and

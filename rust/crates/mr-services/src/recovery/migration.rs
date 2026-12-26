@@ -172,7 +172,6 @@ mod linux {
     use crate::recovery::guard::{MIGRATION_DIRECTORY, OFFLINE_LOCK_PATH, acquire_offline_lock, require_daemons_stopped, secure_directory};
     use sha2::{Digest, Sha256};
     use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
-    use std::os::unix::process::CommandExt;
     use std::path::{Path, PathBuf};
     use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
     use std::time::Duration;
@@ -243,10 +242,8 @@ mod linux {
                 .current_dir("/")
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
-                .uid(uid)
-                .gid(gid);
-            crate::sys::clear_groups_on_exec(&mut command);
+                .stderr(Stdio::null());
+            crate::sys::drop_worker_credentials(&mut command, uid, gid);
             let mut child = command.spawn()?;
             let mut worker = Worker { input: child.stdin.take(), output: child.stdout.take(), child, closed: false };
             if let Err(err) = worker.call(&WorkerRequest { operation: "open".into(), directory: dir.into(), ..Default::default() }) {
