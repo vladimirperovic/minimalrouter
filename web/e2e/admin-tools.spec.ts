@@ -24,7 +24,9 @@ async function stubDashboard(page: Page) {
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-  await page.route("**/api/v1/auth/session", (route) => json(route, { authenticated: true, csrf_token: "test" }));
+  await page.route("**/api/v1/**", route => json(route, {}));
+  await page.route("**/api/v1/recovery/status", route => json(route, { revision: 42, generated_at: new Date().toISOString(), retention: {} }));
+  await page.route("**/api/v1/auth/session", route => json(route, { authenticated: true, csrf_token: "test", totp_enabled: false }));
   await page.route("**/api/v1/config", (route) => json(route, CONFIG));
   await page.route("**/api/v1/system", (route) => json(route, {
     status: "Connected",
@@ -53,25 +55,26 @@ async function stubDashboard(page: Page) {
 }
 
 async function openSection(page: Page, isMobile: boolean | undefined, name: string) {
-  if (isMobile) {
-    await page.getByRole("button", { name: "Open navigation" }).click();
+  if (name === "Security" || !page.url().endsWith("#security")) {
+    const nav = page.getByRole("navigation", { name: isMobile ? "Router places" : "Router sections" });
+    await nav.locator('a[href="#security"]').first().click();
   }
-  await page.getByRole("link", { name }).click();
+  if (name === "Recovery") await page.locator('main nav a[href="#recovery"]').click();
 }
 
 test("Security owns TOTP while Recovery owns backup, migration and diagnostics", async ({ page, isMobile }) => {
   await stubDashboard(page);
   await page.goto("/");
   await openSection(page, isMobile, "Security");
-  await expect(page.getByRole("heading", { name: "Two-factor authentication" })).toBeVisible();
-  await expect(page.getByRole("article", { name: "Recovery tools" })).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Two-factor sign-in" })).toBeVisible();
+  await expect(page.locator("#rec-backup")).toBeHidden();
 
   await openSection(page, isMobile, "Recovery");
-  await expect(page.getByRole("article", { name: "Recovery tools" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Download diagnostics" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Export encrypted backup" })).toBeVisible();
-  await page.getByText("Migrate from pfSense config.xml").click();
-  await expect(page.getByRole("button", { name: "Preview pfSense migration" })).toBeVisible();
+  await expect(page.locator("#rec-backup")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download report" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Download backup" })).toBeVisible();
+  await page.getByText("Coming from pfSense").click();
+  await expect(page.getByRole("button", { name: "Check the pfSense file" })).toBeVisible();
 });
 
 test("TOTP enrollment uses password-gated preview before enable", async ({ page, isMobile }) => {
@@ -88,11 +91,13 @@ test("TOTP enrollment uses password-gated preview before enable", async ({ page,
 
   await page.goto("/");
   await openSection(page, isMobile, "Security");
-  const panel = page.locator('[aria-labelledby="totp-settings-title"]');
+  const panel = page.locator("#sec-two-factor");
+  await panel.getByRole("button", { name: "Set up two-factor sign-in" }).click();
+  await expect(panel.getByText("JBSWY3DPEHPK3PXP")).toHaveCount(0);
   await panel.locator('input[name="current_password"]').fill("test-password");
-  await panel.getByRole("button", { name: "Start 2FA enrollment" }).click();
-  await expect(panel.locator('input[readonly]').first()).toHaveValue("JBSWY3DPEHPK3PXP");
-  await expect(panel.getByRole("button", { name: "Verify and enable 2FA" })).toBeVisible();
+  await panel.getByRole("button", { name: "Continue" }).click();
+  await expect(panel.getByText("JBSWY3DPEHPK3PXP", { exact: true })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Turn on" })).toBeVisible();
 });
 
 test("pfSense migration is previewed with warnings before apply", async ({ page, isMobile }) => {
@@ -117,14 +122,14 @@ test("pfSense migration is previewed with warnings before apply", async ({ page,
   await page.goto("/");
   await openSection(page, isMobile, "Recovery");
   const panel = page.locator("#recovery");
-  await panel.getByText("Migrate from pfSense config.xml").click();
+  await panel.getByText("Coming from pfSense").click();
   await panel.locator('input[name="pfsense_xml"]').setInputFiles({
     name: "config.xml",
     mimeType: "application/xml",
     buffer: Buffer.from("<pfsense><version>23.09</version></pfsense>"),
   });
-  await panel.getByRole("button", { name: "Preview pfSense migration" }).click();
+  await panel.getByRole("button", { name: "Check the pfSense file" }).click();
   await expect(panel.getByText(/Imported NAT rule as disabled/)).toBeVisible();
   await expect(panel.getByText("VLANs")).toBeVisible();
-  await expect(panel.getByRole("button", { name: "Apply pfSense migration" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: "Take over these settings" })).toBeVisible();
 });

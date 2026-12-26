@@ -16,10 +16,11 @@ test("Firewall history tolerates missing details and ignores unrelated events", 
     { id: "login", timestamp: new Date().toISOString(), event_type: "auth.login_succeeded", details: {} },
   ] } }));
   await page.goto("/#firewall");
-  await page.locator(".fw-history > summary").click();
-  await expect(page.locator(".fw-history article")).toHaveCount(1);
-  await expect(page.locator(".fw-history article")).toContainText("Recorded");
-  await expect(page.locator(".fw-history article")).toContainText("Unknown");
+  await page.getByRole("button", { name: "Show changes Last change", exact: true }).click();
+  const list = page.getByRole("list", { name: "Firewall changes" });
+  await expect(list.locator("> li")).toHaveCount(1);
+  await expect(list).toContainText("Recorded");
+  await expect(list).toContainText("unknown");
 });
 
 async function fixture(page: Page) {
@@ -151,11 +152,9 @@ test("DNS preset adds TCP and UDP together; a renamed or altered preset cannot s
 }) => {
   const state = await fixture(page);
   await page.goto("/#firewall");
-  await page
-    .getByRole("checkbox", { name: "Select Block direct external DNS" })
-    .check();
-  await page.getByRole("checkbox", { name: "Select Block Telnet" }).check();
-  await page.getByRole("button", { name: "Review selected rules" }).click();
+  await page.getByRole("switch", { name: "Block direct external DNS", exact: true }).click();
+  await page.getByRole("switch", { name: "Block Telnet", exact: true }).click();
+  await page.getByRole("button", { name: "Review and apply" }).click();
   await expect.poll(() => state.writes.length).toBe(1);
   expect(state.preview).toHaveLength(1);
   const rules = state.writes[0].firewall.custom_rules;
@@ -171,17 +170,13 @@ test("DNS preset adds TCP and UDP together; a renamed or altered preset cannot s
   expect(rules.find((r) => r.id === "manual")).toEqual(
     expect.objectContaining({ dst_port: 53, protocol: "udp", enabled: true }),
   );
-  const dns = page.getByRole("article", {
-    name: "Block direct external DNS",
-    exact: true,
-  });
-  await expect(dns.locator(".fw-badge")).toHaveText("Active");
+  await expect(page.getByRole("switch", { name: "Block direct external DNS", exact: true })).toBeChecked();
   state.config.firewall.custom_rules.find(
     (r) => r.preset_id === "dns",
   )!.action = "allow";
   state.config.revision++;
   await page.reload();
-  await expect(dns.locator(".fw-badge")).toHaveText("Modified");
+  await expect(page.locator("#firewall-suggestions")).toContainText("Changed by hand. Switch it off and on to restore it.");
 });
 
 test("saved history survives delayed collection; hidden Firewall stops polling without another system request", async ({
@@ -191,36 +186,26 @@ test("saved history survives delayed collection; hidden Firewall stops polling w
   await page.clock.install();
   const state = await fixture(page);
   await page.goto("/#firewall");
-  await expect(page.locator(".fw-activity")).toContainText(
-    "Saved history is still shown",
-  );
-  await expect(
-    page.locator(".fw-chart .insights-bar-column").first(),
-  ).toHaveAttribute("aria-label", /23 blocked packets/);
-  expect(
-    await page
-      .locator(".fw-chart rect")
-      .first()
-      .evaluate((e) => e.getBoundingClientRect().height),
-  ).toBeGreaterThan(10);
-  await expect(page.locator(".fw-chart .is-gap")).toHaveCount(1);
-  const bars = page.locator(".fw-chart .insights-bar-column");
-  await expect(bars.first()).toHaveRole("img");
-  await bars.first().press("ArrowRight");
-  await expect(bars.nth(1)).toBeFocused();
-  await bars.nth(1).press("Home");
-  await expect(bars.first()).toBeFocused();
+  await page.locator("#firewall-activity button").click();
+  const dialog = page.getByRole("dialog", { name: "Packets in the last 24 hours" });
+  await expect(dialog).toContainText("Counting is delayed.");
+  const slider = dialog.getByRole("slider", { name: "Blocked packets, last 24 hours" });
+  await expect(slider).toBeVisible();
+  await slider.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuetext", /Blocked 23/);
+  await slider.press("ArrowRight");
+  await expect(slider).toHaveAttribute("aria-valuetext", /Not measured/);
+  await slider.press("Home");
+  await expect(slider).toHaveAttribute("aria-valuetext", /Blocked 23/);
   expect(state.systemReads).toBe(1);
-  await page.getByRole("button", { name: /Allowed packets/ }).click();
-  await expect(
-    page.locator(".fw-chart .insights-bar-column").first(),
-  ).toHaveAttribute("aria-label", /1K allowed packets/);
-  if (isMobile)
-    await page
-      .getByRole("button", { name: "Open navigation", exact: true })
-      .click();
-  await page.locator('.dashboard-navigation a[href="#overview"]').click();
-  await expect(page.locator(".fw-workspace")).toHaveCount(0);
+  await dialog.getByRole("button", { name: "Allowed", exact: true }).click();
+  const allowedSlider = dialog.getByRole("slider", { name: "Allowed packets, last 24 hours" });
+  await allowedSlider.press("Home");
+  await expect(allowedSlider).toHaveAttribute("aria-valuetext", /Allowed 1K/);
+  await page.keyboard.press("Escape");
+  const nav = page.getByRole("navigation", { name: isMobile ? "Router places" : "Router sections" });
+  await nav.locator('a[href="#overview"]').first().click();
+  await expect(page.locator("#firewall")).toHaveCount(0);
   const reads = state.firewallReads;
   await page.clock.fastForward(65000);
   expect(state.firewallReads).toBe(reads);
@@ -255,21 +240,20 @@ test("edited flow input invalidates a late result", async ({ page }) => {
       .catch(() => {});
   };
   await page.goto("/#firewall");
-  const form = page.locator(".fw-check-form");
-  await form.getByLabel("Source IP", { exact: true }).fill("192.168.1.50");
-  await form.getByLabel("Destination IP", { exact: true }).fill("1.1.1.1");
-  await form.getByLabel("Destination port", { exact: true }).fill("443");
-  await form.getByRole("button", { name: "Explain connection" }).click();
+  await page.locator("#connection-check button").click();
+  const dialog = page.getByRole("dialog", { name: "Check a connection" });
+  await dialog.getByLabel("Source IP", { exact: true }).fill("192.168.1.50");
+  await dialog.getByLabel("Destination IP", { exact: true }).fill("1.1.1.1");
+  await dialog.getByLabel("Destination port", { exact: true }).fill("443");
+  await dialog.getByRole("button", { name: "Explain connection" }).click();
   await expect.poll(() => first).toBe(true);
-  await form.getByLabel("Source IP", { exact: true }).fill("192.168.1.51");
-  await form.getByRole("button", { name: "Explain connection" }).click();
-  await expect(page.locator(".fw-flow-result")).toContainText(
-    "Current flow result",
-  );
+  await dialog.getByLabel("Source IP", { exact: true }).fill("192.168.1.51");
+  await dialog.getByRole("button", { name: "Explain connection" }).click();
+  await expect(dialog.locator(".hz-verdict")).toContainText("Current flow result");
   release();
-  await expect(page.locator(".fw-flow-result")).not.toContainText("OLD RESULT");
-  await form.getByLabel("Destination IP", { exact: true }).fill("8.8.8.8");
-  await expect(page.locator(".fw-flow-result")).toHaveCount(0);
+  await expect(dialog.locator(".hz-verdict")).not.toContainText("OLD RESULT");
+  await dialog.getByLabel("Destination IP", { exact: true }).fill("8.8.8.8");
+  await expect(dialog.locator(".hz-verdict")).toHaveCount(0);
 });
 
 test("editor rejects unsafe input and stale edits; tunnel writes preserve concurrent rules", async ({
@@ -277,34 +261,27 @@ test("editor rejects unsafe input and stale edits; tunnel writes preserve concur
 }) => {
   const state = await fixture(page);
   await page.goto("/#firewall");
-  await page.getByRole("button", { name: "+ Add rule" }).click();
+  await page.getByRole("button", { name: "Add a rule", exact: true }).click();
   let form = page.getByRole("form", { name: "New firewall rule" });
-  await form
-    .getByRole("combobox", { name: "Direction", exact: true })
-    .selectOption("input");
-  await expect(
-    form
-      .getByRole("combobox", { name: "Action", exact: true })
-      .locator('option[value="deny"]'),
-  ).toHaveJSProperty("disabled", true);
-  await expect(
-    form.getByRole("combobox", { name: "Action", exact: true }),
-  ).toHaveValue("allow");
+  // Under Block (deny), targeting the router itself is unavailable so an operator cannot lock themselves out.
+  const to = form.getByRole("combobox", { name: "To", exact: true });
+  await expect(to).toBeVisible();
+  await expect(to.locator('option[value="router"]')).toHaveCount(0);
+  await form.getByLabel("Allow", { exact: true }).check();
+  await expect(to.locator('option[value="router"]')).toHaveCount(1);
   await form.getByRole("button", { name: "Cancel", exact: true }).click();
-  await page
-    .getByRole("button", { name: "Edit Block external DNS", exact: true })
-    .click();
+
+  await page.getByRole("button", { name: "Edit Block external DNS", exact: true }).click();
   form = page.getByRole("form", { name: "Edit firewall rule" });
   await form.getByLabel("Rule name", { exact: true }).fill("Changed locally");
   state.config.firewall.custom_rules[0].name = "Changed elsewhere";
   state.config.revision++;
   await form.getByRole("button", { name: "Review rule" }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: "changed in another session" }),
-  ).toBeVisible();
+  await expect(page.getByRole("alert").filter({ hasText: "changed in another session" })).toBeVisible();
   expect(state.writes).toHaveLength(0);
-  await page.locator(".fw-forwards > summary").click();
-  const forwards = page.locator(".classic-port-forwards");
+  await form.getByRole("button", { name: "Cancel", exact: true }).click();
+
+  const forwards = page.locator("#tunnel-forwards");
   await expect(forwards).toContainText("10.77.0.1:8080");
   const concurrent = {
     id: "concurrent",
@@ -317,17 +294,13 @@ test("editor rejects unsafe input and stale edits; tunnel writes preserve concur
   };
   state.config.firewall.port_forwards.push(concurrent);
   state.config.revision++;
-  await forwards
-    .getByLabel("Rule name", { exact: true })
-    .fill("New tunnel route");
-  await forwards.getByLabel("Tunnel port", { exact: true }).fill("8081");
-  await forwards
-    .getByLabel("LAN destination", { exact: true })
-    .fill("192.168.1.31");
-  await forwards.getByLabel("Service port", { exact: true }).fill("81");
-  await forwards
-    .getByRole("button", { name: "Add tunnel rule", exact: true })
-    .click();
+  await forwards.getByRole("button", { name: "Add a forward", exact: true }).click();
+  const pfDialog = page.getByRole("dialog", { name: "Add a tunnel forward" });
+  await pfDialog.getByLabel("Rule name", { exact: true }).fill("New tunnel route");
+  await pfDialog.getByLabel("Tunnel port", { exact: true }).fill("8081");
+  await pfDialog.getByLabel("LAN destination", { exact: true }).fill("192.168.1.31");
+  await pfDialog.getByLabel("Service port", { exact: true }).fill("81");
+  await pfDialog.getByRole("button", { name: "Add forward", exact: true }).click();
   await expect.poll(() => state.writes.length).toBe(1);
   expect(state.writes[0].firewall.port_forwards).toContainEqual(concurrent);
 });
@@ -336,33 +309,27 @@ test("apply in progress disables changes", async ({ page }) => {
   const state = await fixture(page);
   state.applyInProgress = true;
   await page.goto("/#firewall");
-  await expect(page.getByRole("button", { name: "+ Add rule" })).toBeDisabled();
-  await expect(
-    page.getByRole("button", { name: "Pause Block external DNS", exact: true }),
-  ).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Add a rule", exact: true })).toBeDisabled();
+  await expect(page.getByRole("switch", { name: "Rule Block external DNS", exact: true })).toBeDisabled();
 });
 
-for (const design of ["noema", "studio"])
+for (const design of ["horizon", "silver"])
   test(`${design}: readable responsive rules and shared heading fonts`, async ({
     page,
-  }, testInfo) => {
+  }) => {
     await page.addInitScript(
       (value) => localStorage.setItem("minimalrouter:design", value),
       design,
     );
     await fixture(page);
     await page.goto("/#firewall");
-    await expect(
-      page.getByRole("heading", { name: "Custom rules", exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Rules", exact: true })).toBeVisible();
     const errors: string[] = [];
     page.on("pageerror", (error) => errors.push(error.message));
     expect(
-      await page
-        .locator(".fw-workspace")
-        .evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
+      await page.locator("#firewall").evaluate((e) => e.scrollWidth <= e.clientWidth + 1),
     ).toBe(true);
-    for (const selector of [".fw-rule", ".fw-preset"]) {
+    for (const selector of ["#firewall-rules .hz-order > li", "#firewall-suggestions .hz-tile"]) {
       const bounds = await page
         .locator(selector)
         .evaluateAll((nodes) =>
@@ -372,38 +339,9 @@ for (const design of ["noema", "studio"])
         expect(box.scroll).toBeLessThanOrEqual(box.width + 1);
     }
     const font = await page
-      .locator(".fw-workspace h3")
+      .locator("#firewall h2")
       .first()
-      .evaluate((e) => ({
-        family: getComputedStyle(e).fontFamily,
-        token: getComputedStyle(e).getPropertyValue("--font-display").trim(),
-        weight: getComputedStyle(e).fontWeight,
-      }));
-    expect(font.family).toContain(design === "noema" ? "Palatino" : "Inter");
-    expect(font.weight).toBe(design === "noema" ? "400" : "600");
-    const facts = await page
-      .locator(".fw-hero-facts dd")
-      .evaluateAll((nodes) =>
-        nodes.map((node) => ({
-          family: getComputedStyle(node).fontFamily,
-          size: parseFloat(getComputedStyle(node).fontSize),
-          transform: getComputedStyle(node).textTransform,
-        })),
-      );
-    for (const fact of facts) {
-      expect(fact.family).toBe(font.family);
-      expect(fact.size).toBeLessThanOrEqual(20);
-      expect(fact.transform).toBe("none");
-    }
-    await page
-      .locator(".fw-rule-list")
-      .screenshot({ path: testInfo.outputPath("custom-rules.png") });
-    await page
-      .locator(".fw-presets-grid")
-      .screenshot({ path: testInfo.outputPath("suggested-rules.png") });
-    await page.screenshot({
-      path: testInfo.outputPath("firewall.png"),
-      fullPage: true,
-    });
+      .evaluate((e) => getComputedStyle(e).fontFamily);
+    expect(font).toContain(design === "horizon" ? "Geologica" : "Inter");
     expect(errors).toEqual([]);
   });

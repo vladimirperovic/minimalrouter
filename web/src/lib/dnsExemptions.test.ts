@@ -24,7 +24,7 @@ describe("DNS exemptions", () => {
 
   it("explains why a device cannot be exempted", () => {
     expect(exemptionBlocker(config(), laptop)).toBe("");
-    expect(exemptionBlocker(config(), { ...laptop, reserved: false })).toBe("Needs a DHCP reservation first");
+    expect(exemptionBlocker(config(), { ...laptop, reserved: false })).toBe("Needs a fixed address first");
     expect(exemptionBlocker(config({ device_profiles: [{ ip_addresses: [laptop.ip] }] }), laptop)).toMatch(/device profile/);
     const full = Array.from({ length: MAX_DNS_EXEMPTIONS }, (_, index) => ({ ip_address: `192.168.1.${100 + index}`, hostname: "" }));
     expect(exemptionBlocker(config({ exempt_devices: full }), laptop)).toMatch(/Limit of 32/);

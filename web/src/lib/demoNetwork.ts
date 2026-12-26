@@ -29,6 +29,7 @@ export function demoNetworkRequest(
   init: RequestInit,
   config: RouterConfig,
   leases: Lease[],
+  trafficHistoryCleared: boolean,
 ): Response | null {
   const path = url.pathname,
     method = init.method || "GET";
@@ -45,10 +46,10 @@ export function demoNetworkRequest(
   };
   if (path === "/api/v1/system/interfaces")
     return json({
-      interfaces: [config.wan.interface, config.lan.interface].map((name) => ({
+      interfaces: [config.wan.interface, config.lan.interface, "eth2", "eth3", "wlan0"].map((name) => ({
         name,
-        up: true,
-        carrier: true,
+        up: name !== "eth3",
+        carrier: name !== "eth3",
         carrier_known: true,
         physical: true,
       })),
@@ -98,7 +99,7 @@ export function demoNetworkRequest(
       activity: {
         available: true,
         enabled: config.accounting?.enabled,
-        devices: !config.accounting?.enabled ? [] : demoMonthlyDevices(leases).map(item => ({
+        devices: !config.accounting?.enabled || trafficHistoryCleared ? [] : demoMonthlyDevices(leases).map(item => ({
           address: item.address,
           last_seen_epoch: item.last_seen_epoch,
           month_bytes: item.total_bytes,

@@ -1,3 +1,5 @@
+import type { Tone } from "../horizon/ui";
+
 export type DDNSRuntime = { running: boolean; hostname?: string; last_update_epoch?: number; last_ip?: string; resolved_ip?: string; in_sync?: boolean };
 
 export type DDNSState = "disabled" | "unknown" | "stopped" | "running" | "in-sync" | "mismatch";
@@ -26,22 +28,15 @@ export const ddnsStateLabel: Record<DDNSState, string> = {
   mismatch: "Public DNS differs",
 };
 
-/** Overview chip tone: a published mismatch or a stopped service is a warning. */
-export function ddnsChipTone(state: DDNSState): string {
-  if (state === "disabled") return "is-off";
-  if (state === "mismatch" || state === "stopped") return "is-warning";
-  return state === "unknown" ? "is-info" : "is-good";
-}
-
-/** DDNS page status chip tone. */
-export function ddnsHeroTone(state: DDNSState): string {
-  if (state === "disabled") return "is-off";
-  if (state === "mismatch" || state === "stopped") return "is-warning";
-  return state === "unknown" ? "is-info" : "";
+/** A published mismatch or a stopped service is a warning; an unread state is never green. */
+export function ddnsTone(state: DDNSState): Tone {
+  if (state === "disabled") return "off";
+  if (state === "mismatch" || state === "stopped") return "warning";
+  return state === "unknown" ? "neutral" : "good";
 }
 
 /** The note under the registered address: what public DNS answers for it. */
 export function ddnsPublicNote(ddns: DDNSRuntime | undefined): string {
-  if (!ddns?.resolved_ip) return "last sent · public DNS not verified yet";
-  return ddns.in_sync ? "last sent · public DNS matches" : `last sent · public DNS shows ${ddns.resolved_ip}`;
+  if (!ddns?.resolved_ip) return "Last sent. Public DNS is not verified yet.";
+  return ddns.in_sync ? "Last sent. Public DNS matches." : `Last sent. Public DNS shows ${ddns.resolved_ip}.`;
 }

@@ -234,6 +234,12 @@ fn samples() -> Vec<Sample> {
         wan_on(c);
         c.firewall.custom_rules = custom_rules_lan_mgmt();
     });
+    // Allows stand above blocks here, so the operator's order gets its own chain.
+    add("custom_rules_in_order", &|c| {
+        wan_on(c);
+        c.firewall.custom_rules = custom_rules_lan_mgmt();
+        c.firewall.rule_order = "listed".into();
+    });
     add("wg_client_outbound", &|c| {
         wan_on(c);
         wg_client_on(c);
@@ -1185,6 +1191,11 @@ fn positive_controls_rules_exist_where_expected() {
     assert!(
         chains("everything_on_lan_mgmt").iter().any(|c| c.name == "device_profiles" && !c.rules.is_empty()),
         "device_profiles chain missing from the everything sample"
+    );
+
+    assert!(
+        chains("custom_rules_in_order").iter().any(|c| c.name == "custom_forward" && c.rules.len() == 4),
+        "custom_forward chain missing from the ordered sample"
     );
 
     // Disabled custom rules render nothing.

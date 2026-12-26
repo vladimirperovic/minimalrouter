@@ -1,18 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 
-/*
- * The dashboard had exactly one end-to-end test (the DNS Filter scheduler) and
- * three unit tests for a pure helper. Nothing exercised the Overview, which is
- * where every "always green" defect lived: a hardcoded DNS chip, a resource note
- * that read "within normal operating range" at 99% disk, a notification bell
- * that always reported no alerts, and an appliance-health API the UI never
- * called at all.
- *
- * These tests stub the API so each check drives one specific rendering decision.
- * They assert the honest-reporting rules from DESIGN.md: missing data is shown
- * as unavailable, never simulated, and degraded state is never shown as healthy.
- */
-
 const CONFIG = {
   revision: 42,
   updated_at: new Date().toISOString(),
@@ -36,7 +23,7 @@ const CONFIG = {
 function systemStatus(overrides: Record<string, unknown> = {}) {
   return {
     status: "Connected",
-    version: "v0.1-alpha",
+    version: "v0.6.0-beta",
     revision: 42,
     update_trust_configured: true,
     recovery_required: false,
@@ -90,7 +77,6 @@ async function stubApi(page: Page, options: {
   const json = (route: Route, body: unknown, status = 200) =>
     route.fulfill({ status, contentType: "application/json", body: JSON.stringify(body) });
 
-  // Unrelated panels must not reach a local router during this isolated test.
   await page.route("**/api/v1/**", route => json(route, {}, 503));
   await page.route("**/api/v1/auth/session", (route) => json(route, { authenticated: true, csrf_token: "test" }));
   await page.route("**/api/v1/setup/status", (route) => json(route, { first_run: false }));
@@ -114,13 +100,13 @@ async function stubApi(page: Page, options: {
   });
 }
 
-test("Overview renders the appliance health banner from /api/v1/health", async ({ page }) => {
+test("Overview renders the appliance health checks from /api/v1/health", async ({ page }) => {
   await stubApi(page);
   await page.goto("/");
-  const banner = page.getByRole("region", { name: "Appliance health", exact: true });
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText("All systems normal");
-  await expect(banner).toContainText("2 checks passing");
+  const section = page.getByRole("region", { name: "Health checks", exact: true });
+  await expect(section).toBeVisible();
+  await expect(section).toContainText("All systems normal");
+  await expect(section).toContainText("All 2 checks pass");
 });
 
 test("boot activity retries an unavailable capture, follows live progress and stops when complete", async ({ page }) => {
@@ -133,19 +119,19 @@ test("boot activity retries an unavailable capture, follows live progress and st
     return route.fulfill({ json: { boots: [{ id: "latest", completed: requests >= 3, readiness: {} }] } });
   });
   await page.goto("/");
-  const boot = page.getByRole("region", { name: "Boot activity" });
-  await expect(boot).toContainText("Startup activity is unavailable");
+  const boot = page.locator("#boot-activity");
+  await expect(boot).toContainText("Start-up readings are unavailable.");
   await page.clock.fastForward(10_000);
   expect(requests).toBe(1);
   await page.clock.fastForward(21_000);
-  await expect(boot).toContainText("Live");
+  await expect(boot).toContainText("Starting now");
   await page.clock.fastForward(3100);
-  await expect(boot).toContainText("Last boot");
+  await expect(boot).toContainText("Finished");
   await page.clock.fastForward(60_000);
   expect(requests).toBe(3);
 });
 
-test("a degraded DNS check turns the DNS chip away from green", async ({ page }) => {
+test("a degraded DNS check turns the DNS service away from green", async ({ page }) => {
   await stubApi(page, {
     healthBody: health("degraded", [
       { id: "dns_dhcp", label: "DNS and DHCP", state: "degraded", summary: "dnsmasq is not responding" },
@@ -153,48 +139,33 @@ test("a degraded DNS check turns the DNS chip away from green", async ({ page })
     ]),
   });
   await page.goto("/");
-  const chip = page.locator(".overview-service-chip", { hasText: "DNS" }).first();
-  await expect(chip).toBeVisible();
-  await expect(chip).not.toHaveClass(/is-good/);
-  await expect(page.getByRole("region", { name: "Appliance health", exact: true })).toContainText("Degraded");
-  await expect(page.locator(".overview-status-hero")).not.toHaveClass(/is-good/);
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Online with warnings");
-  await expect(page.locator(".overview-masthead")).not.toContainText("operating normally");
-});
-
-test("service chips keep one height when WireGuard and DHCP carry a count", async ({ page }) => {
-  await stubApi(page);
-  await page.goto("/");
-  const chips = page.locator(".overview-service-ribbon .overview-service-chip:visible");
-  await expect(chips.filter({ hasText: /^WireGuard/ }).locator("b")).toBeVisible();
-  await expect(chips.filter({ hasText: /^DHCP/ }).locator("b")).toBeVisible();
-  const heights = await chips.evaluateAll((nodes) => nodes.map((node) => Math.round(node.getBoundingClientRect().height)));
-  expect(new Set(heights).size, `chip heights ${heights.join(", ")}`).toBe(1);
+  const dnsRow = page.getByRole("list", { name: "Router service status" }).locator("li", { hasText: /^DNS/ }).first();
+  await expect(dnsRow).toBeVisible();
+  await expect(dnsRow.locator(".hz-state")).not.toHaveClass(/is-good/);
+  await expect(page.getByRole("region", { name: "Health checks", exact: true })).toContainText("Degraded");
+  await expect(page.locator("#dashboard-title")).toContainText("Online");
+  await expect(page.locator("#overview .hz-scene")).toContainText("One check needs attention.");
 });
 
 test("an unreachable health endpoint reports unknown rather than healthy", async ({ page }) => {
   await stubApi(page, { healthStatus: 503 });
   await page.goto("/");
-  const banner = page.getByRole("region", { name: "Appliance health", exact: true });
+  const banner = page.getByRole("region", { name: "Health checks", exact: true });
   await expect(banner).toContainText("Appliance health unavailable");
   await expect(banner).not.toContainText("All systems normal");
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Online · checks unavailable");
+  await expect(page.locator("#dashboard-title")).toContainText("Online");
+  await expect(page.locator("#overview .hz-scene")).toContainText("Some checks could not be read");
 });
 
-// A 200 response is not proof of a readable body. A payload without `checks`
-// used to reach the render as health.checks === undefined, throw inside React,
-// and unmount the entire dashboard -- the user lost every page, not just the
-// health banner, because one endpoint answered oddly.
 test("a health payload without checks reads as unavailable and never blanks the dashboard", async ({ page }) => {
   const pageErrors: string[] = [];
   page.on("pageerror", (error) => pageErrors.push(error.message));
   await stubApi(page, { healthBody: { state: "healthy", headline: "Aggregate state: healthy" } });
   await page.goto("/");
-  const banner = page.getByRole("region", { name: "Appliance health", exact: true });
+  const banner = page.getByRole("region", { name: "Health checks", exact: true });
   await expect(banner).toContainText("Appliance health unavailable");
   await expect(banner).not.toContainText("All systems normal");
-  // The rest of the shell must survive: the router is still configurable.
-  await expect(page.locator(".dashboard-app")).toBeVisible();
+  await expect(page.locator(".hz-app")).toBeVisible();
   expect(pageErrors).toEqual([]);
 });
 
@@ -219,12 +190,10 @@ test("critical storage pressure is surfaced before saves start failing", async (
   });
   await page.goto("/");
   await expect(page.getByText(/Storage critical/)).toBeVisible();
-  await expect(page.locator(".overview-service-chip", { hasText: /Storage 95/ })).toBeVisible();
-  // The resource note must not still claim everything is normal.
-  await expect(page.locator(".overview-resource-note")).not.toContainText("Within normal operating range");
+  await expect(page.getByRole("list", { name: "Router service status" })).toContainText("95% used");
 });
 
-test("recovery state is shown and the notification bell reports real alerts", async ({ page, isMobile }) => {
+test("recovery state is shown and the notification bell reports real alerts", async ({ page }) => {
   await stubApi(page, {
     system: systemStatus({ recovery_required: true, recovery_reason: "boot reconciliation was not verified" }),
     healthBody: health("recovery_required", [
@@ -233,26 +202,21 @@ test("recovery state is shown and the notification bell reports real alerts", as
     ]),
   });
   await page.goto("/");
-  // Assert the banner rather than the first match for the text: the topbar pill
-  // also says "Recovery required" but is display:none below 760px, so matching
-  // it first made this check depend on the viewport.
-  await expect(page.getByRole("region", { name: "Appliance health", exact: true })).toContainText("Recovery required");
-  // The topbar bell is hidden below 760px, where the health banner asserted
-  // above is the alert surface, so only the desktop layout has a bell to check.
-  if (!isMobile) {
-    const bell = page.getByRole("button", { name: /Notifications/ });
-    await expect(bell).toHaveAttribute("aria-label", /Recovery required/);
-    await expect(bell).not.toHaveAttribute("aria-label", /No active appliance alerts/);
-  }
+  await expect(page.getByRole("region", { name: "Health checks", exact: true })).toContainText("Recovery required");
+  const bell = page.getByRole("button", { name: /Notifications/ });
+  await bell.click();
+  await expect(page.getByRole("status", { name: "Notifications" })).toContainText("Recovery required");
 });
 
 test("healthy checks verify the hero and a disabled firewall does not imply a disconnected WAN", async ({ page }) => {
   await stubApi(page);
   await page.goto("/");
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Online and verified");
+  await expect(page.locator("#dashboard-title")).toContainText("Online");
+  await expect(page.locator("#overview .hz-scene")).toContainText("The connection, the firewall and every health check are in order.");
   await page.route("**/api/v1/config", route => route.fulfill({ json: { ...CONFIG, firewall: { ...CONFIG.firewall, stateful_firewall: false } } }));
   await page.reload();
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Online with warnings");
+  await expect(page.locator("#dashboard-title")).toContainText("Online");
+  await expect(page.locator("#overview .hz-scene")).toContainText("The connection works, but the firewall is off.");
 });
 
 test("availability shows measured coverage and clears stale results after a failed refresh", async ({ page }) => {
@@ -262,13 +226,13 @@ test("availability shows measured coverage and clears stale results after a fail
   await page.route("**/api/v1/gateway/insights", route => route.fulfill({ status: failed ? 503 : 200,
     json: { available: true, sampled_hours: 3, uptime_percent: 98.75, outages: 1 } }));
   await page.goto("/");
-  const row = page.locator(".overview-availability-row");
-  await expect(row).toContainText("98.75%");
-  await expect(row).toContainText("3h sampled · 1 outage");
+  const facts = page.locator("#overview .hz-facts");
+  await expect(facts).toContainText("98.75%");
+  await expect(facts).toContainText("3h sampled, 1 outage");
   failed = true;
   await page.clock.fastForward(31_000);
-  await expect(row).toContainText("Unavailable");
-  await expect(row).not.toContainText("98.75%");
+  await expect(facts).toContainText("Unavailable");
+  await expect(facts).not.toContainText("98.75%");
 });
 
 test("malformed availability cannot crash the overview", async ({ page }) => {
@@ -277,8 +241,8 @@ test("malformed availability cannot crash the overview", async ({ page }) => {
   await stubApi(page);
   await page.route("**/api/v1/gateway/insights", route => route.fulfill({ json: { available: true, sampled_hours: 24 } }));
   await page.goto("/");
-  await expect(page.locator(".overview-availability-row")).toContainText("Unavailable");
-  await expect(page.locator(".overview-masthead h2")).toBeVisible();
+  await expect(page.locator("#overview .hz-facts")).toContainText("Unavailable");
+  await expect(page.locator("#dashboard-title")).toBeVisible();
   expect(errors).toEqual([]);
 });
 
@@ -287,21 +251,20 @@ test("missing telemetry is unavailable rather than zero usage or zero loss", asy
   await page.route("**/api/v1/gateway/summary", route => route.fulfill({ status: 503, json: {} }));
   await page.route("**/api/v1/gateway/history**", route => route.fulfill({ status: 503, json: {} }));
   await page.goto("/");
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Checking connection");
-  await expect(page.locator(".overview-bandwidth-panel")).toContainText("Bandwidth telemetry unavailable");
-  await expect(page.locator(".overview-resources-panel")).not.toContainText("0.00%");
-  await expect(page.locator(".overview-resources-panel progress")).toHaveCount(0);
-  await expect(page.locator(".overview-resource-note")).toContainText("Resource telemetry unavailable");
-  await expect(page.locator(".overview-loss-band")).toContainText("Unavailable");
-  await expect(page.locator(".overview-quality-panel")).toContainText("Gateway history unavailable");
+  await expect(page.locator("#dashboard-title")).toContainText("Checking the connection");
+  await expect(page.getByRole("region", { name: "Connection", exact: true })).toContainText("Bandwidth readings are unavailable.");
+  await expect(page.getByRole("region", { name: "This router", exact: true })).toContainText("Resource readings are unavailable.");
+  await expect(page.getByRole("region", { name: "This router", exact: true }).locator("progress")).toHaveCount(0);
+  await expect(page.locator("#overview .hz-facts")).toContainText("Unavailable");
+  await expect(page.getByRole("region", { name: "Connection", exact: true })).toContainText("Gateway history is unavailable.");
 });
 
 async function openBandwidthPanel(page: Page) {
   const initial = page.waitForEvent("requestfinished", request => request.url().endsWith("/system?view=bandwidth"));
   await page.goto("/");
   await initial;
-  const panel = page.locator(".overview-bandwidth-panel");
-  await expect(panel).toContainText("Collecting live samples");
+  const panel = page.getByRole("region", { name: "Connection", exact: true });
+  await expect(panel).toContainText("Collecting live samples.");
   return panel;
 }
 
@@ -317,11 +280,10 @@ test("bandwidth uses router sample intervals even when response times vary", asy
   time = 4000;
   bytes = 5_000_000;
   await page.clock.runFor(5000);
-  await expect(panel).toContainText("10.0 Mbps ↓");
+  await expect(page.locator("#overview .hz-scene")).toContainText("10.0");
   time = 0;
   await page.clock.runFor(5000);
-  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
-  await expect(panel).toContainText("Collecting live samples");
+  await expect(panel).toContainText("Collecting live samples.");
 });
 
 test("bandwidth uses decimal Mbps, clears failed samples and resets after counter rollover", async ({ page }) => {
@@ -339,38 +301,36 @@ test("bandwidth uses decimal Mbps, clears failed samples and resets after counte
   await page.route("**/api/v1/system?view=bandwidth", route => route.fulfill({ status: fail ? 503 : 200,
     json: { runtime: { available: true, counter_interface: source, rx_bytes: bytes, tx_bytes: bytes / 2 } } }));
   const panel = await openBandwidthPanel(page);
-  await expect(page.locator(".overview-masthead h2")).toHaveText("Online and verified");
+  await expect(page.locator("#dashboard-title")).toContainText("Online");
+  await expect(page.locator("#overview .hz-scene")).toContainText("The connection, the firewall and every health check are in order.");
   bytes += 5_000_000;
   await page.clock.runFor(5_000);
-  await expect(panel).toContainText("8.0 Mbps ↓");
-  await expect(panel).toContainText("4.0 Mbps ↑");
+  await expect(page.locator("#overview .hz-scene")).toContainText("8.0");
+  await expect(page.locator("#overview .hz-scene")).toContainText("4.0");
   expect(fullRequests).toBe(1);
   fail = true;
   await page.clock.runFor(5_000);
-  await expect(panel).toContainText("Bandwidth telemetry unavailable");
-  await expect(panel).not.toContainText("8.0 Mbps");
+  await expect(panel).toContainText("Bandwidth readings are unavailable.");
+  await expect(page.locator("#overview .hz-scene")).not.toContainText("8.0");
   fail = false;
   bytes = 100;
   await page.clock.runFor(5_000);
-  await expect(panel).toContainText("Collecting live samples");
+  await expect(panel).toContainText("Collecting live samples.");
   bytes += 5_000_000;
   await page.clock.runFor(5_000);
-  await expect(panel).toContainText("8.0 Mbps ↓");
+  await expect(page.locator("#overview .hz-scene")).toContainText("8.0");
   bytes = 500_000_000;
   source = "eth0";
   await page.clock.runFor(5_000);
-  // The graph still says "Collecting" with one valid rate. Wait for the
-  // numeric readout to reset before advancing the clock to the next sample.
-  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
-  await expect(panel).toContainText("Collecting live samples");
+  await expect(panel).toContainText("Collecting live samples.");
   bytes += 5_000_000;
   await page.clock.runFor(5_000);
-  await expect(panel).toContainText("8.0 Mbps ↓");
+  await expect(page.locator("#overview .hz-scene")).toContainText("8.0");
   bytes = 0;
   await page.clock.runFor(5_000);
-  await expect(panel.locator(".overview-bandwidth-now strong").first()).toHaveText("Collecting");
-  await expect(panel).toContainText("Collecting live samples");
-  await expect(panel).not.toContainText("0.0 Mbps");
+  await expect(panel).toContainText("Collecting live samples.");
+  await expect(page.locator('#overview .hz-scene [aria-label="Live speed"]')).toHaveCount(0);
+  await expect(page.locator("#overview .hz-scene")).toContainText("Measuring the live speed");
 });
 
 test("Overview speed test is manual, prevents duplicate requests and keeps the previous result on failure", async ({ page }) => {
@@ -388,7 +348,7 @@ test("Overview speed test is manual, prevents duplicate requests and keeps the p
     } else await route.fulfill({ status: 409, contentType: "text/plain", body: "A speed test is already running." });
   });
   await page.goto("/");
-  const tile = page.locator(".overview-speed-test");
+  const tile = page.locator(".hz-speed");
   await expect(tile.getByRole("button", { name: "Measure speed" })).toBeEnabled();
   expect(calls).toBe(0);
   await tile.getByRole("button", { name: "Measure speed" }).click();
@@ -410,14 +370,13 @@ test("invalid speed measurements are rejected and a disconnected WAN disables me
   await stubApi(page);
   await page.route("**/api/v1/qos/speedtest**", route => route.fulfill({ json: { download_mbps: -1, upload_mbps: 0 } }));
   await page.goto("/");
-  const tile = page.locator(".overview-speed-test");
+  const tile = page.locator(".hz-speed");
   await tile.getByRole("button", { name: "Measure speed" }).click();
   await expect(tile.getByRole("alert")).toContainText("No valid speed measurement");
   await expect(tile.locator("dd[aria-live]")).toHaveText("Not measured");
   await page.route("**/api/v1/gateway/summary", route => route.fulfill({ json: { available: true, state: "offline", link: { connected: false } } }));
   await page.reload();
   await expect(tile.getByRole("button", { name: "Measure speed" })).toBeDisabled();
-  await expect(tile).toContainText("Connect WAN to measure.");
 });
 
 test("navigating away aborts an in-flight Overview speed test", async ({ page }) => {
@@ -439,30 +398,30 @@ async function enableTraffic(page: Page) {
 
 const TRAFFIC = {
   available: true, enabled: true, period: "today", collected_at: new Date().toISOString(),
-  points: [{ samples: 1 }],
+  points: [{ start: new Date().toISOString(), samples: 1, rx_bytes: 4_000_000, tx_bytes: 2_000_100, total_bytes: 6_000_100 }],
+  total_bytes: 6_000_100, rx_bytes: 4_000_000, tx_bytes: 2_000_100,
   devices: [
-    { hostname: "Small device", address: "192.0.2.1", total_bytes: 100 },
-    { hostname: "Second device", address: "192.0.2.2", total_bytes: 2_000_000 },
-    { hostname: "Top device", address: "192.0.2.3", total_bytes: 3_000_000 },
-    { hostname: "Third device", address: "192.0.2.4", total_bytes: 1_000_000 },
+    { hostname: "Small device", address: "192.0.2.1", rx_bytes: 100, tx_bytes: 0, total_bytes: 100 },
+    { hostname: "Second device", address: "192.0.2.2", rx_bytes: 2_000_000, tx_bytes: 0, total_bytes: 2_000_000 },
+    { hostname: "Top device", address: "192.0.2.3", rx_bytes: 3_000_000, tx_bytes: 0, total_bytes: 3_000_000 },
+    { hostname: "Third device", address: "192.0.2.4", rx_bytes: 1_000_000, tx_bytes: 0, total_bytes: 1_000_000 },
   ],
 };
 
-test("top traffic consumers sort measured bytes, show only three and clear failed refreshes", async ({ page }) => {
+test("top traffic consumers sort measured bytes and clear failed refreshes", async ({ page }) => {
   await page.clock.install();
   await stubApi(page);
   await enableTraffic(page);
   let failed = false;
-  await page.route("**/api/v1/accounting/insights?period=today", route => route.fulfill({ status: failed ? 503 : 200, json: TRAFFIC }));
+  await page.route("**/api/v1/accounting/insights**", route => route.fulfill({ status: failed ? 503 : 200, json: TRAFFIC }));
   await page.goto("/");
-  const panel = page.getByRole("region", { name: "Top traffic consumers" });
-  await expect(panel.locator("li")).toHaveCount(3);
-  await expect(panel.locator("li span")).toHaveText(["Top device", "Second device", "Third device"]);
-  await expect(panel).toContainText("Today · UTC");
+  const panel = page.getByRole("region", { name: "Traffic by device", exact: true });
+  await expect(panel.locator("li")).toHaveCount(4);
+  await expect(panel.locator("li button")).toHaveText(["Top device", "Second device", "Third device", "Small device"]);
   await expect(panel.getByRole("link", { name: "All traffic" })).toHaveAttribute("href", "#traffic");
   failed = true;
-  await page.clock.fastForward(31_000);
-  await expect(panel).toContainText("Traffic usage unavailable.");
+  await page.clock.fastForward(61_000);
+  await expect(panel).toContainText("Traffic usage is unavailable.");
   await expect(panel.locator("li")).toHaveCount(0);
 });
 
@@ -471,23 +430,23 @@ test("disabled accounting does not poll or fabricate top consumers", async ({ pa
   let calls = 0;
   await page.route("**/api/v1/accounting/insights**", route => { calls++; return route.fulfill({ json: TRAFFIC }); });
   await page.goto("/");
-  const panel = page.getByRole("region", { name: "Top traffic consumers" });
-  await expect(panel).toContainText("Accounting is off");
-  await expect(panel.getByRole("link", { name: "Enable accounting" })).toHaveAttribute("href", "#traffic");
+  const panel = page.getByRole("region", { name: "Traffic by device", exact: true });
+  await expect(panel).toContainText("Traffic accounting is off.");
+  await expect(panel.getByRole("link", { name: "Turn on accounting" })).toHaveAttribute("href", "#traffic");
   expect(calls).toBe(0);
 });
 
 test("empty history and delayed collection remain explicit", async ({ page }) => {
   await stubApi(page);
   await enableTraffic(page);
-  await page.route("**/api/v1/accounting/insights**", route => route.fulfill({ json: { ...TRAFFIC, points: [] } }));
+  await page.route("**/api/v1/accounting/insights**", route => route.fulfill({ json: { ...TRAFFIC, points: [], devices: [] } }));
   await page.goto("/");
-  const panel = page.getByRole("region", { name: "Top traffic consumers" });
-  await expect(panel).toContainText("Waiting for traffic samples.");
+  const panel = page.getByRole("region", { name: "Traffic by device", exact: true });
+  await expect(panel).toContainText("Waiting for the first traffic sample.");
   await expect(panel.locator("li")).toHaveCount(0);
   await page.route("**/api/v1/accounting/insights**", route => route.fulfill({ json: { ...TRAFFIC, collected_at: "2020-01-01T00:00:00Z" } }));
   await page.reload();
-  await expect(panel).toContainText("Collection delayed");
+  await expect(panel).toContainText("Collection is delayed.");
 });
 
 test("warnings link directly to the matching settings and update warning opens the update dialog", async ({ page }) => {
@@ -498,13 +457,13 @@ test("warnings link directly to the matching settings and update warning opens t
     { id: "update", label: "Updates", state: "warning", summary: "Update staged" },
   ]) });
   await page.goto("/");
-  const banner = page.getByRole("region", { name: "Appliance health", exact: true });
-  await expect(banner.getByRole("link", { name: "Encrypted backup → Recovery" })).toHaveAttribute("href", "#recovery");
-  await expect(banner.getByRole("link", { name: "WireGuard → WireGuard" })).toHaveAttribute("href", "#wireguard");
-  await banner.getByRole("button", { name: "Updates → Updates", exact: true }).click();
+  const banner = page.getByRole("region", { name: "Health checks", exact: true });
+  await expect(banner.getByRole("link", { name: /Encrypted backup/ })).toHaveAttribute("href", "#recovery");
+  await expect(banner.getByRole("link", { name: /WireGuard/ })).toHaveAttribute("href", "#wireguard");
+  await banner.getByRole("button", { name: /Updates/ }).click();
   await expect(page.getByRole("dialog", { name: "Software update" })).toBeVisible();
-  await page.getByRole("dialog").getByLabel("Close", { exact: true }).click();
-  await banner.getByRole("link", { name: "DNS and DHCP → LAN & DHCP" }).click();
+  await page.keyboard.press("Escape");
+  await banner.getByRole("link", { name: /DNS and DHCP/ }).click();
   await expect(page).toHaveURL(/#network$/);
-  await expect(page.getByRole("heading", { name: "LAN & DHCP", exact: true, level: 2 })).toBeVisible();
+  await expect(page.locator("#network")).toBeVisible();
 });

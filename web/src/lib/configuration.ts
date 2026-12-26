@@ -1,8 +1,8 @@
 import { useSyncExternalStore } from "react";
 import type { PendingTransaction, RouterConfig } from "../api-types";
 import { apiFetch, responseError } from "./api";
+import { reviewOf, type ChangePreview } from "./changeReview";
 import { confirmAction } from "./confirmAction";
-import { isDemoMode } from "./demoApi";
 
 const REQUIRED_CONFIG_SECTIONS = [
   "wan", "lan", "dhcp", "firewall", "wireguard",
@@ -44,7 +44,7 @@ export type ConfigApplyResult = { cancelled: true } | { cancelled: false; transa
 
 export async function previewAndApplyConfig(candidate: RouterConfig): Promise<ConfigApplyResult> {
   const body = JSON.stringify(candidate);
-  if (!isDemoMode && !await confirmConfigChange(body)) return { cancelled: true };
+  if (!await confirmConfigChange(body)) return { cancelled: true };
   const response = await apiFetch("/api/v1/config", { method: "PUT", body });
   if (!response.ok) throw new Error(await responseError(response, `Configuration apply failed (${response.status})`));
   const transaction = await response.json() as PendingTransaction;
@@ -66,45 +66,14 @@ export async function publishAppliedTransaction(transaction: PendingTransaction)
   return refreshError;
 }
 
-type ChangePreview = {
-  changes?: string[];
-  risk?: string;
-  requires_confirmation?: boolean;
-  rollback_seconds?: number;
-  expected_interruption?: string;
-  error?: string;
-  firewall_changes?: string[];
-  firewall_warnings?: string[];
-  network_changes?: string[];
-  network_warnings?: string[];
-};
-
 async function confirmConfigChange(body: string): Promise<boolean> {
-  const response = await apiFetch("/api/v1/config/preview", {
-    method: "POST",
-    body,
+  const response = await apiFetch("/api/v1/config/preview", { method: "POST", body });
+  const preview = (await response.json().catch(() => ({}))) as ChangePreview & { error?: string };
+  if (!response.ok) throw new Error(preview.error || `Change preview failed (${response.status})`);
+  const { risk, tone, changes, warnings, expect } = reviewOf(preview);
+  if (changes.length === 0) return confirmAction("These are the settings the router already uses.", { title: "Nothing would change", confirmLabel: "Save anyway" });
+  return confirmAction(expect, {
+    title: changes.length === 1 ? "Apply this change?" : "Apply these changes?", confirmLabel: "Apply changes", state: { tone, text: risk },
+    details: [{ items: changes }, ...(warnings.length ? [{ title: "Good to know", items: warnings }] : [])],
   });
-  const preview = (await response.json().catch(() => ({}))) as ChangePreview;
-  if (!response.ok) {
-    throw new Error(preview.error || `Change preview failed (${response.status})`);
-  }
-  const changes = Array.isArray(preview.changes) && preview.changes.length > 0
-    ? preview.changes.map((item) => `• ${item}`).join("\n")
-    : "• No effective configuration changes";
-  const risk = String(preview.risk || "unknown").toUpperCase();
-  const rollback = preview.requires_confirmation
-    ? `Automatic rollback: ARMED (${preview.rollback_seconds || 90}s unless confirmed)`
-    : "Automatic rollback: not required for this change";
-  const message = [
-    changes,
-    ...(preview.network_changes?.length ? ["", "Network changes", ...preview.network_changes.map(item => `• ${item}`)] : []),
-    ...(preview.network_warnings?.length ? ["", "Network review", ...preview.network_warnings.map(item => `• ${item}`)] : []),
-    ...(preview.firewall_changes?.length ? ["", "Firewall changes", ...preview.firewall_changes.map(item => `• ${item}`)] : []),
-    ...(preview.firewall_warnings?.length ? ["", "Review", ...preview.firewall_warnings.map(item => `• ${item}`)] : []),
-    "",
-    `Risk: ${risk}`,
-    preview.expected_interruption || "Affected services may restart briefly.",
-    rollback,
-  ].join("\n");
-  return confirmAction(message, { title: "Smart Change Preview", confirmLabel: "Apply changes" });
 }

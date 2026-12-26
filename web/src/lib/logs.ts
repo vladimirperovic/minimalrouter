@@ -1,3 +1,5 @@
+import type { StorageStatus } from "../api-types";
+
 export type AuditCategory = "all" | "security" | "configuration" | "network" | "recovery";
 export const AUDIT_CATEGORIES: AuditCategory[] = ["all", "security", "configuration", "network", "recovery"];
 export type AuditEvent = { id: string; event_type: string; actor: string; timestamp: string; category?: Exclude<AuditCategory, "all">; details?: Record<string, string> | null };
@@ -9,8 +11,8 @@ export type AuditPage = {
   oldest_at?: string; newest_at?: string; generated_at?: string; notice?: string;
 };
 
-export function auditQuery(filters: AuditFilters, cursor: string) {
-  const query = new URLSearchParams({ limit: "100" });
+export function auditQuery(filters: AuditFilters, cursor: string, limit = 50) {
+  const query = new URLSearchParams({ limit: String(limit) });
   for (const [key, value] of Object.entries(filters)) {
     if (!value.trim() || (key === "category" && value === "all")) continue;
     const date = key === "since" || key === "until" ? new Date(value) : null;
@@ -20,10 +22,8 @@ export function auditQuery(filters: AuditFilters, cursor: string) {
   return query.toString();
 }
 
-export function auditDetails(details?: Record<string, string> | null) {
-  const entries = Object.entries(details ?? {}).filter(([, value]) => value !== "");
-  return entries.length ? entries.map(([key, value]) => `${key}: ${value}`).join(" · ") : "Recorded";
-}
+/** Everything the router wrote next to an event. */
+export const auditDetails = (details?: Record<string, string> | null) => Object.entries(details ?? {}).filter(([, value]) => value !== "");
 
 export type BootSample = { offset_seconds: number; cpu_percent: number; memory_used_mb: number; memory_total_mb: number };
 export type Boot = {
@@ -34,10 +34,44 @@ export type Boot = {
   samples?: BootSample[] | null; sample_count?: number; last_sample?: BootSample;
 };
 
+/** The starts as they go into a saved copy of the log. */
+export type StartupDiagnostics = {
+  summaries: Boot[]; selected_boot: Boot | null; selected_boot_id: string | null; samples_state: "none" | "loading" | "ready" | "unavailable";
+  storage_now: StorageStatus | null; collected_at: string | null; errors: string[];
+};
+
 export function bootStatus(boot: Boot) {
   const status = boot.status ?? boot.completion_reason;
   if (["ready", "timeout", "interrupted", "capturing"].includes(status ?? "")) return status!;
   return boot.completed ? "unknown" : "capturing";
+}
+
+const milestones = [
+  { key: "management_seconds", kind: "management", label: "Dashboard", done: "Accepts connections", waiting: "Applying the settings" },
+  { key: "pppoe_seconds", kind: "pppoe", label: "Internet line", done: "The PPPoE connection is there", waiting: "Connecting to the provider" },
+  { key: "dns_seconds", kind: "dns", label: "DNS", done: "A name was looked up", waiting: "Waiting for the resolver" },
+  { key: "internet_seconds", kind: "internet", label: "Internet", done: "A server answered on port 443", waiting: "Trying to reach a server" },
+  { key: "wireguard_seconds", kind: "wireguard", label: "WireGuard", done: "The tunnel is open, no device was checked", waiting: "Waiting for the tunnel" },
+] as const;
+
+const notes: Record<string, [label: string, detail: string]> = {
+  "Canonical configuration reconciled": ["Settings", "The stored settings are in force"],
+  "Management process started": ["Router service", "Started"],
+  "Management process restarted": ["Router service", "Started once more"],
+  "No uplink configured at boot; DNS and Internet milestones do not apply": ["Internet line", "None is set up, so DNS and Internet were not awaited"],
+};
+
+export type StartRow = { label: string; detail: string; seconds?: number; state: "done" | "active" | "waiting" };
+
+/** What a start reached and when, in that order. What was expected but never came stands at the end. */
+export function startRows(boot: Boot, expected: readonly string[] = boot.expected ?? [], withNotes = false): StartRow[] {
+  const capturing = bootStatus(boot) === "capturing";
+  const rows: StartRow[] = [{ label: "System", detail: "The router started", seconds: 0, state: "done" }];
+  if (withNotes) for (const { offset_seconds: seconds, kind, message } of boot.events ?? []) rows.push({ label: notes[message]?.[0] ?? kind, detail: notes[message]?.[1] ?? message, seconds, state: "done" });
+  for (const { key, label, done } of milestones) { const seconds = boot.readiness?.[key]; if (seconds !== undefined) rows.push({ label, detail: done, seconds, state: "done" }); }
+  rows.sort((a, b) => a.seconds! - b.seconds!);
+  for (const { key, kind, label, waiting } of milestones) if (boot.readiness?.[key] === undefined && expected.includes(kind)) rows.push({ label, detail: capturing ? waiting : "Not reached while the start was recorded", state: capturing ? "active" : "waiting" });
+  return rows;
 }
 
 export function downloadLogs(value: unknown, name: string) {

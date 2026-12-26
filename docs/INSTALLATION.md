@@ -4,7 +4,7 @@ The preferred AMD64/x86-64 path is the Golden Appliance ISO described first. Adv
 
 This is the preferred AMD64/x86-64 first-install path for Proxmox/KVM.
 
-The v0.5.1 ISO is **not a traditional Alpine installer**. It contains a complete,
+The v0.6.0 ISO is **not a traditional Alpine installer**. It contains a complete,
 CI-built bootable MinimalRouter disk image plus a tiny live flasher. The user VM
 does not install packages, build an initramfs, partition a target filesystem or
 rerun the MinimalRouter installer.
@@ -12,10 +12,10 @@ rerun the MinimalRouter installer.
 For the architecture and rebuild rules, read
 [`GOLDEN-IMAGE.md`](GOLDEN-IMAGE.md).
 
-## Upgrading to v0.5.1
+## Upgrading to v0.6.0
 
-**From v0.5.0 or earlier:** run the **full signed distribution installer once**.
-v0.5.1 changes code used by the installed updater and recovery/setup tools, and
+Upgrades from any earlier release or a development build of v0.5.1 require the **full signed distribution installer once**.
+v0.6.0 changes code used by the installed updater and recovery/setup tools, and
 the dashboard A/B updater refuses a release that replaces those. Keep signature,
 architecture, version-floor and runtime-layout checks enabled. Later releases
 install from the dashboard again unless their notes say otherwise. On a router that
@@ -24,7 +24,7 @@ is part of the appliance.
 
 There are two separate changes: the application and the operating-system kernel.
 
-- **New Golden installation:** the v0.5.1 AMD64 ISO supplies Alpine 3.25 and
+- **New Golden installation:** the v0.6.0 AMD64 ISO supplies Alpine 3.25 and
   Linux 7.3 with the CVE-2026-98432 fix. Install on a blank replacement disk/VM,
   complete firstboot, then restore an encrypted configuration backup and verify
   networking before switching the production links. The flasher deliberately
@@ -63,17 +63,17 @@ References: [Linux CVE record](https://www.cve.org/CVERecord?id=CVE-2026-98432),
 
 ## Release assets
 
-After publication, download from the v0.5.1 GitHub release:
+After publication, download from the v0.6.0 GitHub release:
 
 ```text
-minimalrouter-0.5.1-amd64.iso
-minimalrouter-0.5.1-amd64.iso.sha256
+minimalrouter-0.6.0-amd64.iso
+minimalrouter-0.6.0-amd64.iso.sha256
 ```
 
 Verify before use:
 
 ```sh
-sha256sum -c minimalrouter-0.5.1-amd64.iso.sha256
+sha256sum -c minimalrouter-0.6.0-amd64.iso.sha256
 ```
 
 The release also publishes `SHA256SUMS`, signed AMD64/ARM64 manifests, SPDX SBOMs
@@ -83,7 +83,7 @@ and GitHub attestations for the tested artifacts.
 
 Use a QEMU/KVM VM, not LXC:
 
-- **Firmware:** SeaBIOS for the required v0.5.1 installed-disk CI qualification
+- **Firmware:** SeaBIOS for the required v0.6.0 installed-disk CI qualification
 - **CPU:** 1 vCPU or more
 - **RAM:** 1 GiB or more
 - **Disk:** one virtual disk, 8 GiB or larger; VirtIO Block is the exact CI target
@@ -104,7 +104,7 @@ Do not put the candidate LAN on the same broadcast domain as another active DHCP
 server.
 
 The ISO media itself contains BIOS and UEFI boot metadata. However, the Golden
-disk image installed by v0.5.1 requires end-to-end qualification as an MBR +
+disk image installed by v0.6.0 requires end-to-end qualification as an MBR +
 ExtLinux + SeaBIOS appliance. Do not treat installer-media UEFI bootability as
 proof of an installed UEFI target.
 
@@ -359,7 +359,7 @@ Golden disk** currently uses an MBR partition table and ExtLinux and is qualifie
 end-to-end on SeaBIOS. UEFI installed-disk support must be tested separately
 before it is documented as supported.
 
-Minimal Router v0.5.1 remains a controlled Beta pilot, not an unattended
+Minimal Router v0.6.0 remains a controlled Beta pilot, not an unattended
 pfSense/OpenWrt replacement.
 
 ## Alternative: signed distribution archive on an existing Alpine system
@@ -421,9 +421,9 @@ The rule is not saved. A restart, or the next change applied from the dashboard,
 removes it. Keep console access and a backup available, because this can replace
 the kernel.
 
-> **Install v0.5.1 first.** On a router installed from the ISO of v0.5.0 or
+> **Install v0.6.0 first.** On a router installed from the ISO of v0.5.0 or
 > earlier, a kernel update replaces the boot loader and the router does not
-> start again. The v0.5.1 installer prevents that. Update Alpine only after it.
+> start again. The v0.6.0 installer prevents that. Update Alpine only after it.
 
 ### Interface ownership
 

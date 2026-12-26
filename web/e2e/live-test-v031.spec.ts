@@ -30,13 +30,14 @@ async function router(page: Page) {
 test("an untrusted WireGuard network is called out and can be trusted after confirmation", async ({ page }) => {
   const r = await router(page);
   await page.goto("/#security");
-  const notice = page.locator(".trusted-networks-notice");
+  const notice = page.locator("#sec-trusted .hz-notice");
   await expect(notice).toContainText("10.8.0.0/24");
   await notice.getByRole("button", { name: "Trust WireGuard network" }).click();
 
   // L1: the in-page confirmation is centred, not pinned to the top-left corner.
   const dialog = page.locator("dialog[data-mr-confirm][open]");
   await expect(dialog).toBeVisible();
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   const box = await dialog.boundingBox();
   const viewport = page.viewportSize()!;
   expect(box).not.toBeNull();

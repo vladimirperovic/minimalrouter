@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { demoApiFetch, isDemoMode } from "./demoApi";
+
+export const isDemoMode = import.meta.env.VITE_DEMO_MODE === "true";
 
 let csrfToken = "";
 let readOnly = false;
@@ -137,7 +138,11 @@ export async function apiFetch(
     init = { method: input.method, headers: input.headers, signal: input.signal, cache: input.cache, ...init };
   }
   if (init.signal?.aborted) throw init.signal.reason || new DOMException("Request aborted", "AbortError");
-  if (isDemoMode) return demoApiFetch(input, init);
+  // Keep the dashboard on the appliance free of sample data and demo state.
+  if (isDemoMode) {
+    const { demoApiFetch } = await import("./demoApi");
+    return demoApiFetch(input, init);
+  }
 
   const method = (init.method ?? "GET").toUpperCase();
   const mutating = !["GET", "HEAD", "OPTIONS"].includes(method);

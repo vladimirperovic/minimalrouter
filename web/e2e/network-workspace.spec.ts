@@ -8,7 +8,7 @@ import {
   GW_SETTINGS,
 } from "./fixtures/router";
 import { networkFixture } from "./fixtures/network";
-import { dismissConfirms } from "./fixtures/confirm";
+import { acceptConfirms, dismissConfirms } from "./fixtures/confirm";
 
 async function setup(page: Page) {
   const config = structuredClone(CONFIG) as RouterConfig;
@@ -96,7 +96,7 @@ async function setup(page: Page) {
   return state;
 }
 
-test("monthly totals, recent traffic and new addresses follow the router's inventory", async ({ page }, testInfo) => {
+test("monthly totals, recent traffic and new addresses follow the router's inventory", async ({ page }) => {
   const state = await setup(page);
   state.config.accounting = { enabled: true, retention_months: 13 };
   const now = Date.parse("2026-10-01T00:02:00Z") / 1000;
@@ -110,43 +110,23 @@ test("monthly totals, recent traffic and new addresses follow the router's inven
     ] },
   } }));
   await page.goto("/#network");
-  const card = page.locator(".net-devices");
-  const rows = card.locator(".net-device-row");
+  const card = page.locator("#network-devices");
+  const rows = card.locator("tbody tr");
   await expect(rows).toHaveCount(2);
   await card.getByLabel("Sort devices").selectOption("traffic");
-  await expect(rows.first()).toContainText("4.0 MB this month at this IP");
-  await expect(rows.first()).toContainText("No current lease");
-  await expect(rows.first().getByText(/Traffic sampled/)).toHaveCount(1);
-  await expect(rows.first().getByRole("button", { name: "Pause Internet" })).toBeDisabled();
-  await expect(rows.last()).toContainText("2 KB this month at this IP");
-  await expect(rows.last()).toContainText("New IP this month");
-  await expect(rows.last().getByTitle("Traffic in last 10 min")).toHaveText("Recent");
-  await expect(rows.first().getByTitle("Traffic in last 10 min")).toHaveCount(0);
-  const geometry = await card.evaluate(element => {
-    const boxes = (selector: string) => Array.from(element.querySelectorAll(selector), item => {
-      const { x, y, width, height } = item.getBoundingClientRect();
-      return { x, y, width, height };
-    });
-    return {
-      statuses: boxes(".net-device-state"),
-      pauses: boxes(".net-device-actions .device-pause-control > button"),
-      controls: boxes(".net-device-toolbar :is(input,select,button)"),
-      actions: boxes(".net-device-row:last-child .net-device-actions button"),
-      width: element.clientWidth,
-    };
-  });
-  expect(geometry.statuses[0].x).toBeCloseTo(geometry.statuses[1].x, 0);
-  expect(geometry.pauses[0].x).toBeCloseTo(geometry.pauses[1].x, 0);
-  for (const control of geometry.controls) expect(control.height).toBeCloseTo(geometry.controls[0].height, 0);
-  if (geometry.width >= 930) {
-    for (const action of geometry.actions) expect(action.y).toBeCloseTo(geometry.actions[0].y, 0);
-    for (const control of geometry.controls) expect(control.y).toBeCloseTo(geometry.controls[0].y, 0);
-  }
-  // Capture the whole card with the sticky header at the top of the document.
-  await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
-  const clip = await card.boundingBox();
-  expect(clip).not.toBeNull();
-  await page.screenshot({ path: testInfo.outputPath("monthly-traffic.png"), scale: "css", fullPage: true, clip: clip! });
+  await expect(rows.first()).toContainText("4.0 MB");
+  await expect(rows.first()).toContainText("None now");
+  await expect(rows.first()).toContainText("History");
+  await expect(rows.last()).toContainText("2 KB");
+  await expect(rows.last()).toContainText("Active");
+  await expect(rows.last()).toContainText("New this month");
+
+  // History-only device cannot be paused inside its device window.
+  await rows.first().locator("button.hz-row-open").click();
+  const historyDialog = page.getByRole("dialog");
+  await expect(historyDialog.getByRole("button", { name: "Pause for 15 min" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+
   const filter = card.getByLabel("Filter devices");
   for (const value of ["recent", "new"]) {
     await filter.selectOption(value);
@@ -154,24 +134,22 @@ test("monthly totals, recent traffic and new addresses follow the router's inven
     await expect(rows).toContainText("test-tablet");
   }
   available = false;
-  await card.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(card).toContainText("Traffic data unavailable");
+  await page.evaluate(() => { window.dispatchEvent(new Event("minimalrouter:devices-changed")); });
+  await expect(card).toContainText("Traffic per device is unavailable right now.");
   await expect(card.locator('option[value="seen"]')).toHaveJSProperty("disabled", true);
   await expect(rows).toHaveCount(0);
   await card.getByRole("button", { name: "Clear filters" }).click();
   await expect(filter).toHaveValue("all");
   await expect(card.getByRole("searchbox")).toBeFocused();
   await expect(rows).toHaveCount(1);
-  await expect(rows).not.toContainText("this month");
-  expect(state.requests.some(request => request.includes("/accounting"))).toBe(false);
+  // Device inventory monthly totals come from /network/devices, never /accounting/monthly or /accounting/devices.
+  expect(state.requests.some(request => request.includes("/accounting/monthly") || request.includes("/accounting/devices"))).toBe(false);
   expect(state.writes).toHaveLength(0);
 });
 
-test("Find settings supports keyboard navigation and the device shortcut without writing configuration", async ({ page, isMobile }) => {
+test("Find settings supports keyboard navigation and the device shortcut without writing configuration", async ({ page }) => {
   const state = await setup(page);
   await page.goto("/#network");
-  const menu = page.getByRole("button", { name: "Open navigation" });
-  if (isMobile) await menu.click();
   const trigger = page.getByRole("button", { name: "Find settings" });
   await trigger.click();
   const dialog = page.getByRole("dialog", { name: "Find settings" });
@@ -195,13 +173,12 @@ test("Find settings supports keyboard navigation and the device shortcut without
   await expect(search).toHaveValue("");
   await search.fill("system health");
   await search.press("Enter");
-  await expect(page.locator("#dashboard-title")).toHaveText("Overview");
-  await expect(page.locator('.dashboard-navigation [aria-current="page"]')).toHaveAttribute("href", "#overview");
+  await expect(page.locator("#overview")).toBeVisible();
   await page.keyboard.press("Control+k");
   await search.fill("reservations");
   await search.press("Enter");
-  await expect(page.locator("#network-devices-title")).toBeFocused();
-  await expect(page.locator("#network-devices-title")).toBeInViewport();
+  await expect(page.locator("#network-devices h2")).toBeFocused();
+  await expect(page.locator("#network-devices h2")).toBeInViewport();
   await expect(page).toHaveURL(/#network$/);
   expect(state.writes).toHaveLength(0);
 });
@@ -209,7 +186,7 @@ test("Find settings supports keyboard navigation and the device shortcut without
 test("search opens appearance and account controls without changing preferences or signing out", async ({ page }) => {
   const state = await setup(page);
   await page.goto("/#network");
-  await expect(page.locator("#network-devices-title")).toBeAttached();
+  await expect(page.locator("#network-devices")).toBeAttached();
   const search = page.getByRole("searchbox", { name: "Search pages and settings" });
   await page.keyboard.press("Control+k");
   await search.fill("dark mode");
@@ -220,7 +197,7 @@ test("search opens appearance and account controls without changing preferences 
   await page.keyboard.press("Control+k");
   await search.fill("sign out");
   await search.press("Enter");
-  await expect(page.getByRole("button", { name: "Change password" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Change password" })).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByRole("button", { name: "Sign out" })).toBeHidden();
   expect(state.requests.filter(path => path.startsWith("POST"))).toEqual([]);
@@ -237,48 +214,32 @@ test("copy addresses locally and handle denied clipboard permission", async ({ p
     });
   });
   await page.goto("/#network");
-  const row = page.locator(".net-device-row");
-  await row.getByRole("button", { name: "Copy IP 192.168.1.150" }).click();
+  await page.locator("#network-devices tbody tr button.hz-row-open").click();
+  const dialog = page.getByRole("dialog", { name: "test-tablet" });
+  await dialog.getByRole("button", { name: "Copy IP 192.168.1.150" }).click();
   await expect(page.locator("body")).toHaveAttribute("data-copied", "192.168.1.150");
-  await expect(row).toContainText("Copied");
-  await row.getByRole("button", { name: "Copy MAC 02:00:00:00:00:50" }).click();
-  await expect(row).toContainText("copy it manually");
+  await expect(dialog).toContainText("Copied");
+  await dialog.getByRole("button", { name: "Copy MAC 02:00:00:00:00:50" }).click();
   expect(await page.evaluate(() => window.getSelection()?.toString())).toBe("02:00:00:00:00:50");
-  await expect(row).toContainText("02:00:00:00:00:50");
+  await expect(dialog).toContainText("02:00:00:00:00:50");
   expect(state.writes).toHaveLength(0);
 });
 
-test("top traffic opens the exact device without putting its IP in history", async ({ page, isMobile }) => {
+test("top traffic opens the exact device window without putting its IP in history", async ({ page }) => {
   const state = await setup(page);
   state.config.accounting = { enabled: true, retention_months: 13 };
   const address = "192.168.1.15";
   state.leases.push({ ...state.leases[0], hostname: "printer", ip_address: address, mac: "02:00:00:00:00:15" });
-  await page.route("**/api/v1/accounting/insights?period=today", route => route.fulfill({ json: {
-    available: true, enabled: true, period: "today", points: [{ samples: 1 }],
-    collected_at: new Date().toISOString(), devices: [{ hostname: "printer", address, total_bytes: 4096 }],
+  await page.route("**/api/v1/accounting/insights**", route => route.fulfill({ json: {
+    available: true, enabled: true, period: "today", points: [{ samples: 1, rx_bytes: 2048, tx_bytes: 2048, total_bytes: 4096 }],
+    collected_at: new Date().toISOString(), total_bytes: 4096, rx_bytes: 2048, tx_bytes: 2048,
+    devices: [{ hostname: "printer", address, rx_bytes: 2048, tx_bytes: 2048, total_bytes: 4096 }],
   } }));
   await page.goto("/#overview");
-  await page.getByRole("link", { name: "printer", exact: true }).click();
-  await expect(page).toHaveURL(/\/#network$/);
-  await expect(page.getByRole("heading", { name: "Devices & reservations" })).toBeInViewport();
-  const input = page.getByLabel("Search devices", { exact: true });
-  await expect(input).toHaveValue(address);
-  await expect(page.locator(".net-device-identity strong")).toHaveText(["printer"]);
-  if (isMobile) await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.locator('.dashboard-navigation a[href="#network"]').click();
-  await expect(input).toHaveValue("");
-  await expect(page.locator(".net-device-row")).toHaveCount(2);
-  await input.fill(address);
-  await expect(page.locator(".net-device-row")).toHaveCount(2);
-  await page.getByLabel("Filter devices").selectOption("reserved");
-  await page.keyboard.press("Control+k");
-  await page.getByRole("searchbox", { name: "Search pages and settings" }).fill("reservations");
-  await page.keyboard.press("Enter");
-  await expect(input).toHaveValue("");
-  await expect(page.getByLabel("Filter devices")).toHaveValue("all");
-  await expect(page.locator("#network-devices-title")).toBeFocused();
-  await page.goBack();
+  await page.getByRole("button", { name: "printer", exact: true }).click();
+  await expect(page.getByRole("dialog", { name: "printer" })).toBeVisible();
   await expect(page).toHaveURL(/\/#overview$/);
+  expect(page.url()).not.toContain(address);
   expect(state.writes).toHaveLength(0);
 });
 
@@ -288,17 +249,19 @@ test("a conflicting reservation is searchable by the observed MAC and cannot be 
     id: "reserved", hostname: "reserved-host", ip_address: state.leases[0].ip_address, mac: "02:00:00:00:00:51",
   }];
   await page.goto("/#network");
-  const card = page.locator(".net-devices");
+  const card = page.locator("#network-devices");
   await card.getByLabel("Filter devices").selectOption("conflict");
   await card.getByLabel("Search devices").fill(state.leases[0].mac);
-  await expect(card).toContainText("Address conflict");
+  await expect(card).toContainText("Address conflict with 02:00:00:00:00:50");
   await expect(card).toContainText("reserved-host");
-  await expect(card).toContainText("Observed lease belongs to 02:00:00:00:00:50");
-  await expect(card.getByRole("button", { name: "Pause Internet" })).toBeDisabled();
-  await expect(card.getByRole("button", { name: "Wake" })).toHaveCount(0);
+  await card.locator("tbody tr button.hz-row-open").click();
+  const dialog = page.getByRole("dialog", { name: "reserved-host" });
+  await expect(dialog.getByRole("button", { name: "Pause for 15 min" })).toBeDisabled();
+  await expect(dialog.getByRole("button", { name: /Wake/ })).toHaveCount(0);
+  await page.keyboard.press("Escape");
   state.unavailableLeases = true;
-  await card.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(card).toContainText("Previously observed lease");
+  await page.evaluate(() => { window.dispatchEvent(new Event("minimalrouter:devices-changed")); });
+  await expect(card).toContainText("unavailable or incomplete");
   expect(state.writes).toHaveLength(0);
 });
 
@@ -307,26 +270,19 @@ test("LAN draft detects a concurrent edit and never overwrites it with a fresh r
 }) => {
   const state = await setup(page);
   await page.goto("/#network");
-  await page.locator('[name="dns_record_ip_0"]').fill("192.168.1.21");
+  await page.locator("#local-names button.hz-setting-open").click();
+  const dialog = page.getByRole("dialog", { name: "Local names" });
+  await dialog.locator('[name="dns_record_ip_0"]').fill("192.168.1.21");
   state.config.dns!.records[0].ip = "192.168.1.22";
   state.config.revision++;
-  await page.getByRole("button", { name: "Save records", exact: true }).click();
+  await dialog.getByRole("button", { name: "Save names", exact: true }).click();
   await expect(
-    page
-      .getByText(
-        "These settings changed in another session. Your draft is kept.",
-        { exact: false },
-      )
-      .first(),
+    dialog.getByText("These settings changed in another session. Your draft is kept.", { exact: false }),
   ).toBeVisible();
-  await expect(page.locator('[name="dns_record_ip_0"]')).toHaveValue(
-    "192.168.1.21",
-  );
+  await expect(dialog.locator('[name="dns_record_ip_0"]')).toHaveValue("192.168.1.21");
   expect(state.writes).toHaveLength(0);
-  await page.getByRole("button", { name: "Load current settings" }).click();
-  await expect(page.locator('[name="dns_record_ip_0"]')).toHaveValue(
-    "192.168.1.22",
-  );
+  await dialog.getByRole("button", { name: "Load current settings" }).click();
+  await expect(dialog.locator('[name="dns_record_ip_0"]')).toHaveValue("192.168.1.22");
 });
 
 test("network polling stops while hidden and retains explicitly stale lease observations", async ({
@@ -335,86 +291,51 @@ test("network polling stops while hidden and retains explicitly stale lease obse
   await page.clock.install();
   const state = await setup(page);
   await page.goto("/#network");
-  await expect(page.locator(".net-device-row")).toContainText("test-tablet");
+  await expect(page.locator("#network-devices tbody tr")).toContainText("test-tablet");
   const before = state.requests.filter((item) =>
     item.includes("network/devices"),
   ).length;
   await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: true,
-    });
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "hidden",
-    });
+    Object.defineProperty(document, "hidden", { configurable: true, value: true });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "hidden" });
     document.dispatchEvent(new Event("visibilitychange"));
   });
   await page.clock.fastForward(90000);
-  expect(
-    state.requests.filter((item) => item.includes("network/devices")),
-  ).toHaveLength(before);
+  expect(state.requests.filter((item) => item.includes("network/devices"))).toHaveLength(before);
   state.unavailableLeases = true;
   await page.evaluate(() => {
-    Object.defineProperty(document, "hidden", {
-      configurable: true,
-      value: false,
-    });
-    Object.defineProperty(document, "visibilityState", {
-      configurable: true,
-      value: "visible",
-    });
+    Object.defineProperty(document, "hidden", { configurable: true, value: false });
+    Object.defineProperty(document, "visibilityState", { configurable: true, value: "visible" });
     document.dispatchEvent(new Event("visibilitychange"));
   });
-  await expect(page.locator(".net-device-row")).toContainText(
-    "Previously observed lease",
-  );
-  await expect(page.locator(".net-device-row")).toContainText("test-tablet");
-  expect(state.requests.some((item) => item.includes("/accounting"))).toBe(
-    false,
-  );
-  await page.evaluate(() => {
-    location.hash = "firewall";
-  });
+  await expect(page.locator("#network-devices")).toContainText("unavailable or incomplete");
+  await expect(page.locator("#network-devices tbody tr")).toContainText("test-tablet");
+  expect(state.requests.some((item) => item.includes("/accounting"))).toBe(false);
+  await page.evaluate(() => { location.hash = "firewall"; });
   await expect(page.locator("#network")).toHaveCount(0);
-  const after = state.requests.filter((item) =>
-    item.includes("network/devices"),
-  ).length;
+  const after = state.requests.filter((item) => item.includes("network/devices")).length;
   await page.clock.fastForward(90000);
-  expect(
-    state.requests.filter((item) => item.includes("network/devices")),
-  ).toHaveLength(after);
+  expect(state.requests.filter((item) => item.includes("network/devices"))).toHaveLength(after);
 });
 
-test("pause controls distinguish loading, dismiss without a write and restore keyboard focus", async ({ page }) => {
+test("pause controls distinguish loading and pause cleanly inside DeviceWindow", async ({ page }) => {
   const state = await setup(page);
   let release!: () => void;
-  state.heldPause = new Promise<void>(resolve => { release = resolve; });
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/api/v1/devices/pauses", async route => {
+    await gate;
+    await route.fulfill({ json: { pauses: [...state.pauses] } }).catch(() => {});
+  });
   await page.goto("/#network");
-  const card = page.locator(".net-devices");
-  await expect(card.locator(".net-device-row")).toHaveCount(1);
-  await expect(card.getByRole("button", { name: "Pause Internet" })).toBeDisabled();
-  await expect(card).not.toContainText("pause state unavailable");
+  await page.locator("#network-devices tbody tr button.hz-row-open").click();
+  const dialog = page.getByRole("dialog", { name: "test-tablet" });
+  await expect(dialog.getByRole("button", { name: "Pause for 1 hour" })).toBeDisabled();
+  await expect(dialog).not.toContainText("The state could not be read");
   release();
-  const button = card.getByRole("button", { name: "Pause Internet" });
-  const menu = card.getByRole("group", { name: "Pause duration" });
-  await button.click();
-  await expect(menu).toBeVisible();
-  await expect(menu).not.toHaveCSS("background-color", "rgba(0, 0, 0, 0)");
-  await menu.getByRole("button", { name: "1 hour" }).focus();
-  await page.keyboard.press("Escape");
-  await expect(menu).toBeHidden();
-  await expect(button).toBeFocused();
-  await button.click();
-  await card.getByRole("heading").click();
-  await expect(menu).toBeHidden();
-  await button.click();
-  await card.getByRole("searchbox").focus();
-  await expect(menu).toBeHidden();
-  expect(state.requests.filter(path => path.startsWith("POST"))).toEqual([]);
-  await button.click();
-  await menu.getByRole("button", { name: "1 hour" }).click();
-  await expect(card.getByRole("button", { name: "Resume" })).toBeFocused();
+  const pauseBtn = dialog.getByRole("button", { name: "Pause for 1 hour" });
+  await expect(pauseBtn).toBeEnabled();
+  await pauseBtn.click();
+  await expect(dialog.getByRole("button", { name: "Resume" })).toBeVisible();
 });
 
 test("late pause reads cannot undo a newer operation and Wake failures are visible", async ({
@@ -423,33 +344,20 @@ test("late pause reads cannot undo a newer operation and Wake failures are visib
   await page.clock.install();
   const state = await setup(page);
   await page.goto("/#network");
-  await expect(
-    page.getByRole("button", { name: "Pause Internet", exact: true }),
-  ).toBeEnabled();
+  await page.locator("#network-devices tbody tr button.hz-row-open").click();
+  const dialog = page.getByRole("dialog", { name: "test-tablet" });
+  await expect(dialog.getByRole("button", { name: "Pause until resumed" })).toBeEnabled();
   let release!: () => void;
-  state.heldPause = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+  state.heldPause = new Promise<void>((resolve) => { release = resolve; });
   await page.clock.fastForward(31000);
-  await expect.poll(() => state.pauseReads).toBe(2);
-  await page
-    .getByRole("button", { name: "Pause Internet", exact: true })
-    .click();
-  await page
-    .getByRole("button", { name: "Until resumed", exact: true })
-    .click();
-  await expect(
-    page.getByRole("button", { name: "Resume", exact: true }),
-  ).toBeVisible();
+  await expect.poll(() => state.pauseReads).toBeGreaterThanOrEqual(2);
+  await dialog.getByRole("button", { name: "Pause until resumed" }).click();
+  await expect(dialog.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
   release();
-  await expect(
-    page.getByRole("button", { name: "Resume", exact: true }),
-  ).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Resume", exact: true })).toBeVisible();
   state.failed = "/api/v1/network/wol";
-  await page.getByRole("button", { name: "Wake", exact: true }).click();
-  await expect(page.getByRole("alert")).toContainText(
-    "Test service unavailable",
-  );
+  await dialog.getByRole("button", { name: "Wake test-tablet" }).click();
+  await expect(page.getByRole("alert")).toContainText("Test service unavailable");
 });
 
 test("one reservation editor preserves cancellation, traps focus and uses the whole subnet", async ({
@@ -460,73 +368,44 @@ test("one reservation editor preserves cancellation, traps focus and uses the wh
   state.config.lan.cidr = "192.168.1.254/24";
   await dismissConfirms(page);
   await page.goto("/#network");
-  await page
-    .getByRole("button", { name: "Add reservation", exact: true })
-    .click();
-  const dialog = page.getByRole("dialog");
-  await expect(dialog.getByLabel("Reserved IPv4 address")).toHaveValue(
-    "192.168.1.1",
-  );
+  await page.getByRole("button", { name: "Reserve an address", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Reserve an address" });
+  await expect(dialog.getByLabel("Address", { exact: true })).toHaveValue("192.168.1.1");
   await dialog.getByLabel("Device name").fill("new-device");
   await dialog.getByLabel("MAC address").fill("02:00:00:00:00:40");
   for (let i = 0; i < 10; i++) {
     await page.keyboard.press("Tab");
     await expect
-      .poll(() =>
-        dialog.evaluate((node) => node.contains(document.activeElement)),
-      )
+      .poll(() => dialog.evaluate((node) => node.contains(document.activeElement)))
       .toBe(true);
   }
   await dialog.getByRole("button", { name: "Reserve IP", exact: true }).click();
   await expect
-    .poll(
-      () =>
-        state.requests.filter((item) => item.endsWith("/config/preview"))
-          .length,
-    )
+    .poll(() => state.requests.filter((item) => item.endsWith("/config/preview")).length)
     .toBe(1);
   await expect(dialog.getByLabel("Device name")).toHaveValue("new-device");
   expect(state.writes).toHaveLength(0);
-  await expect(
-    dialog.getByRole("button", { name: "Reserve IP", exact: true }),
-  ).toBeEnabled();
+  await expect(dialog.getByRole("button", { name: "Reserve IP", exact: true })).toBeEnabled();
+  // Dismissing the discard confirmation keeps the dirty editor open; accepting it closes and restores focus.
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeVisible();
+  await acceptConfirms(page);
   await page.keyboard.press("Escape");
   await expect(dialog).toBeHidden();
-  await expect(
-    page.getByRole("button", { name: "Add reservation", exact: true }),
-  ).toBeFocused();
+  await expect(page.getByRole("button", { name: "Reserve an address", exact: true })).toBeFocused();
 });
 
-test("network layout uses shared fonts, keeps interfaces read-only and contains all content", async ({
+test("network layout uses shared fonts, keeps LAN interface console-only and contains all content", async ({
   page,
-}, testInfo) => {
+}) => {
   await setup(page);
   await page.goto("/#network");
-  await expect(page.locator('[name="lan_interface"]')).toHaveAttribute(
-    "readonly",
-    "",
-  );
-  await expect(page.locator(".net-wan")).not.toHaveAttribute("open", "");
+  await page.locator("#lan-address button.hz-setting-open").click();
+  await expect(page.getByRole("dialog", { name: "Router address" })).toContainText("only at the console");
+  await page.keyboard.press("Escape");
   expect(
-    await page
-      .locator("#network h2")
-      .evaluate((node) => getComputedStyle(node).fontFamily.replaceAll('"', "")),
-  ).toBe(
-    await page
-      .locator("#network")
-      .evaluate((node) =>
-        getComputedStyle(node).getPropertyValue("--font-display").trim().replaceAll('"', ""),
-      ),
-  );
-  expect(
-    await page
-      .locator("#network")
-      .evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
+    await page.locator("#network").evaluate((node) => node.scrollWidth <= node.clientWidth + 1),
   ).toBe(true);
-  await page.screenshot({
-    path: testInfo.outputPath("network-workspace.png"),
-    fullPage: true,
-  });
 });
 
 test("an existing pause can be resumed without a lease or traffic history", async ({ page }) => {
@@ -540,10 +419,11 @@ test("an existing pause can be resumed without a lease or traffic history", asyn
     await route.fulfill({ json: { pauses: [] } });
   });
   await page.goto("/#network");
-  const row = page.locator(".net-device-row").filter({ hasText: "192.168.1.99" });
-  await expect(row.getByRole("button", { name: "Resume", exact: true })).toBeEnabled();
-  await row.getByRole("button", { name: "Resume", exact: true }).click();
-  await expect(row).toHaveCount(0);
+  const row = page.locator("#network-devices tbody tr").filter({ hasText: "192.168.1.99" });
+  await row.locator("button.hz-row-open").click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog.getByRole("button", { name: "Resume", exact: true })).toBeEnabled();
+  await dialog.getByRole("button", { name: "Resume", exact: true }).click();
   await expect(page.getByText("Internet resumed for Paused address.")).toBeVisible();
 });
 
@@ -558,16 +438,16 @@ test("a superseded address check cannot replace the current conflict result", as
     await route.fulfill({ json: { revision: state.config.revision, state: ip === "192.168.1.31" ? "conflict" : "no_known_conflict", conflicts: ["Address belongs to another device"], limitation: "No active scan." } }).catch(() => {});
   });
   await page.goto("/#network");
-  await page.getByRole("button", { name: "Add reservation", exact: true }).click();
-  const dialog = page.getByRole("dialog");
+  await page.getByRole("button", { name: "Reserve an address", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Reserve an address" });
   await dialog.getByLabel("MAC address").fill("02:00:00:00:00:70");
-  await dialog.getByLabel("Reserved IPv4 address").fill("192.168.1.30");
+  await dialog.getByLabel("Address", { exact: true }).fill("192.168.1.30");
   await dialog.getByRole("button", { name: "Check address", exact: true }).click();
   await expect.poll(() => started).toBe(true);
-  await dialog.getByLabel("Reserved IPv4 address").fill("192.168.1.31");
+  await dialog.getByLabel("Address", { exact: true }).fill("192.168.1.31");
   await dialog.getByRole("button", { name: "Check address", exact: true }).click();
-  await expect(dialog.getByRole("status")).toContainText("Address belongs to another device");
+  await expect(dialog.getByRole("alert")).toContainText("Address belongs to another device");
   release();
-  await expect(dialog.getByRole("status")).toContainText("Address belongs to another device");
+  await expect(dialog.getByRole("alert")).toContainText("Address belongs to another device");
   expect(state.writes).toHaveLength(0);
 });

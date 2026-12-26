@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from "react";
-import type { FormEvent } from "react";
+import { useEffect, useState } from "react";
+import { eventActor } from "../lib/events";
+import { Icon, PageLink } from "../horizon/ui";
 import { apiFetch, useReadOnlySession } from "../lib/api";
-import { isDemoMode } from "../lib/demoApi";
-import "./ProfileMenu.css";
+import { useMenu } from "../lib/useMenu";
 
 type AuditEvent = {
   event_type: string;
@@ -13,40 +13,16 @@ type AuditEvent = {
 type Props = {
   open: boolean;
   setOpen: (value: boolean) => void;
-  changePassword: (event: FormEvent<HTMLFormElement>) => Promise<boolean>;
   logout: () => Promise<void>;
-  error: string;
-  setError: (message: string) => void;
   /** Opens the one shared update dialog; this menu no longer owns its own. */
   openUpdates: () => void;
   updateAvailable: boolean;
 };
 
-export default function ProfileMenu({ open, setOpen, changePassword, logout, setError, openUpdates, updateAvailable }: Props) {
+export default function ProfileMenu({ open, setOpen, logout, openUpdates, updateAvailable }: Props) {
   const readOnly = useReadOnlySession();
-  const trigger = useRef<HTMLButtonElement>(null);
-  const [panel, setPanel] = useState<"account" | "password">("account");
+  const [host, trigger] = useMenu(open, setOpen);
   const [lastLogin, setLastLogin] = useState<AuditEvent | null>(null);
-  const rootRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    trigger.current?.focus({ preventScroll: true });
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
-      setOpen(false);
-      trigger.current?.focus();
-    };
-    const onPointerDown = (event: PointerEvent) => {
-      if (rootRef.current && !rootRef.current.contains(event.target as Node)) setOpen(false);
-    };
-    document.addEventListener("pointerdown", onPointerDown);
-    document.addEventListener("keydown", escape);
-    return () => {
-      document.removeEventListener("pointerdown", onPointerDown);
-      document.removeEventListener("keydown", escape);
-    };
-  }, [open, setOpen]);
 
   useEffect(() => {
     if (!open) return;
@@ -61,66 +37,17 @@ export default function ProfileMenu({ open, setOpen, changePassword, logout, set
       .catch(() => undefined);
   }, [open]);
 
-  const submitPassword = async (event: FormEvent<HTMLFormElement>) => {
-    setError("");
-    if (await changePassword(event)) setOpen(false);
-  };
-
-  return (
-    <div className="profile-menu" ref={rootRef}>
-      <button
-        ref={trigger}
-        className={`classic-account-button${open ? " is-open" : ""}`}
-        onClick={() => setOpen(!open)}
-        type="button"
-        aria-controls={open ? "account-options" : undefined}
-        aria-expanded={open}
-        title="Account"
-      >
-        <span className="classic-account-monogram" aria-hidden="true">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.65" strokeLinecap="round" strokeLinejoin="round">
-            <circle cx="12" cy="8" r="3.4" />
-            <path d="M5.5 20v-1.7c0-3.1 2.9-5.6 6.5-5.6s6.5 2.5 6.5 5.6V20" />
-          </svg>
-        </span>
-        <strong>{readOnly ? "Read-only" : "Admin"}</strong>
-        <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="m8 10 4 4 4-4" /></svg>
-      </button>
-      {open && (
-        <div id="account-options" className="profile-menu-pop" role="group" aria-label="Account settings">
-          {panel === "account" ? (
-            <>
-              <div className="profile-menu-header">
-                <strong>{readOnly ? "Read-only session" : "Administrator"}</strong>
-                <small>{lastLogin ? `Last login ${new Date(lastLogin.timestamp).toLocaleString()} from ${lastLogin.actor}` : "First login on this browser"}</small>
-              </div>
-              {!isDemoMode && (
-                <button type="button" className="profile-menu-item" onClick={() => { setOpen(false); openUpdates(); }}>
-                  Software update{updateAvailable ? " — new version available" : ""}
-                </button>
-              )}
-              {!readOnly && <button type="button" className="profile-menu-item" onClick={() => setPanel("password")}>Change password</button>}
-              <button type="button" className="profile-menu-item is-danger" onClick={() => void logout()}>Sign out</button>
-            </>
-          ) : (
-            <>
-              <div className="profile-menu-header">
-                <strong>Change password</strong>
-                <small>Minimum 12 characters. Signs you out of every session.</small>
-              </div>
-              <form className="profile-menu-form" onSubmit={submitPassword}>
-                <input autoComplete="current-password" name="old_password" placeholder="Current password" required type="password" />
-                <input autoComplete="new-password" minLength={12} name="new_password" placeholder="New password" required type="password" />
-                <input autoComplete="new-password" minLength={12} name="confirm_password" placeholder="Confirm new password" required type="password" />
-                <div className="profile-menu-actions">
-                  <button type="button" className="button secondary small" onClick={() => setPanel("account")}>Back</button>
-                  <button type="submit" className="button primary small">Update password</button>
-                </div>
-              </form>
-            </>
-          )}
-        </div>
-      )}
-    </div>
-  );
+  return <div className="hz-menu" ref={host}>
+    <button ref={trigger} className="hz-account" onClick={() => setOpen(!open)} type="button" aria-controls={open ? "account-options" : undefined} aria-expanded={open} title="Account">
+      <Icon name="account" /><span>{readOnly ? "Read-only" : "Admin"}</span>{updateAvailable && <i aria-hidden="true" />}</button>
+    {open && <div id="account-options" className="hz-panel hz-account-panel" role="group" aria-label="Account settings">
+      <header><strong>{readOnly ? "Read-only session" : "Administrator"}</strong>
+        <small>{lastLogin ? `Last login ${new Date(lastLogin.timestamp).toLocaleString()} from ${eventActor(lastLogin.actor)}` : "No earlier login is recorded"}</small></header>
+      <button type="button" onClick={() => { setOpen(false); openUpdates(); }}>{updateAvailable ? "Software update: new version available" : "Software update"}</button>
+      {!readOnly && <PageLink to="security" place="sec-password" onClick={() => setOpen(false)}>Change password</PageLink>}
+      <a href={`${import.meta.env.BASE_URL}help.html`} target="_blank" rel="noreferrer">Help and operator guide</a>
+      <PageLink to="about" onClick={() => setOpen(false)}>About this router</PageLink>
+      <button type="button" className="is-bad" onClick={() => void logout()}>Sign out</button>
+    </div>}
+  </div>;
 }

@@ -1,7 +1,8 @@
 import { FormEvent, ReactNode, useEffect, useState } from "react";
 import SetupWizard from "./SetupWizard";
-import { apiFetch, refreshSession, setCSRFToken } from "../lib/api";
-import { isDemoMode } from "../lib/demoApi";
+import { Entry } from "../horizon/Entry";
+import { Field, Notice, State, Switch } from "../horizon/ui";
+import { apiFetch, isDemoMode, refreshSession, setCSRFToken } from "../lib/api";
 
 type AuthState = "loading" | "setup" | "login" | "offline" | "authenticated";
 
@@ -45,10 +46,10 @@ export default function AuthGate({ children }: { children: ReactNode }) {
   const [submitting, setSubmitting] = useState(false);
   const [requiresTOTP, setRequiresTOTP] = useState(false);
   const [previewMode, setPreviewMode] = useState(false);
+  // Why the last session ended, when the dashboard ended it on purpose.
+  const [reason, setReason] = useState("");
 
   useEffect(() => {
-    if (isDemoMode) return;
-
     let active = true;
     const initialize = async () => {
       const localPreviewHosts = new Set(["localhost", "127.0.0.1", "::1"]);
@@ -66,13 +67,14 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         }
       }
     };
-    void initialize();
+    if (!isDemoMode) void initialize();
     // "Unauthorized" reports a lost session, so it only ends an authenticated
     // one. Requests made before sign-in also answer 401, and their verdict can
     // arrive after the router state probe: it must not replace the first-run
     // wizard or a pending probe with the sign-in form.
-    const unauthorized = () => {
+    const unauthorized = (event: Event) => {
       setCSRFToken("");
+      setReason((event instanceof CustomEvent && (event.detail as { reason?: string } | null)?.reason) || "");
       setState((current) => (current === "authenticated" ? "login" : current));
     };
     window.addEventListener("minimalrouter:unauthorized", unauthorized);
@@ -110,6 +112,12 @@ export default function AuthGate({ children }: { children: ReactNode }) {
     setSubmitting(true);
     setError("");
     try {
+      if (isDemoMode) {
+        setPassword("");
+        setReason("");
+        setState("authenticated");
+        return;
+      }
       if (previewMode) {
         if (password.trim() !== "password") {
           setError("Incorrect preview password");
@@ -152,6 +160,7 @@ export default function AuthGate({ children }: { children: ReactNode }) {
         return;
       }
       setReadOnly(false);
+      setReason("");
       setState("authenticated");
     } catch (loginError) {
       setError(loginError instanceof Error && loginError.message
@@ -172,78 +181,25 @@ export default function AuthGate({ children }: { children: ReactNode }) {
       />
     );
   }
-  if (state === "loading") {
-    return <main className="auth-shell"><p className="auth-loading">Checking secure session…</p></main>;
-  }
-  if (state === "offline") {
-    return (
-      <main className="auth-shell">
-        <section className="auth-panel auth-offline" aria-labelledby="offline-title">
-          <div className="auth-section auth-head">
-            <div className="auth-headline">
-              <h1 id="offline-title">Router unavailable</h1>
-              <p className="auth-meta">Minimal Router OS · reconnecting</p>
-            </div>
-          </div>
-          <div className="auth-section auth-note">
-            <p>Connect to the router LAN and try again. This page will reconnect automatically.</p>
-          </div>
-          <div className="auth-section auth-actions">
-            <button className="button primary" type="button" onClick={() => window.location.reload()}>Try again now</button>
-          </div>
-        </section>
-      </main>
-    );
-  }
+  if (state === "loading") return <Entry><p className="hz-lead">Checking the secure session.</p></Entry>;
+  if (state === "offline") return <Entry tone="bad">
+    <h1 id="offline-title">Router unavailable</h1>
+    <p className="hz-lead">Connect to the router LAN and try again. This page reconnects on its own.</p>
+    <div className="hz-actions"><button className="button primary" type="button" onClick={() => window.location.reload()}>Try again now</button></div>
+  </Entry>;
 
-  return (
-    <main className="auth-shell">
-      <section className="auth-panel" aria-labelledby="login-title">
-        <div className="auth-section auth-head">
-          <div className="auth-headline">
-            <h1 id="login-title">Sign in</h1>
-            <p className="auth-meta">Minimal Router OS · secure access</p>
-            {previewMode && <span className="auth-chip">UI preview</span>}
-          </div>
-        </div>
-        <form onSubmit={login}>
-          <div className="auth-section auth-form">
-            <label className="field">
-              <span>Password</span>
-              <input
-                autoComplete="current-password"
-                autoFocus
-                onChange={(event) => setPassword(event.target.value)}
-                required
-                type="password"
-                value={password}
-              />
-            </label>
-            {requiresTOTP && <label className="field">
-              <span>Two-factor code <small>(only if enabled)</small></span>
-              <input
-                aria-describedby="totp-help"
-                autoComplete="one-time-code"
-                inputMode="numeric"
-                maxLength={6}
-                onChange={(event) => setTotpCode(event.target.value.replace(/\D/g, ""))}
-                value={totpCode}
-              />
-              <small id="totp-help">Leave this blank if two-factor authentication is not configured.</small>
-            </label>}
-            {!previewMode && <label className="checkbox-row">
-              <input type="checkbox" checked={readOnly} disabled={submitting} onChange={event => setReadOnly(event.target.checked)} />
-              <span>Read-only session</span>
-            </label>}
-            {error && <p className="auth-error" role="alert">{error}</p>}
-          </div>
-          <div className="auth-section auth-actions">
-            <button className="button primary auth-submit" disabled={submitting} type="submit">
-              {submitting ? "Signing in…" : "Sign in"}
-            </button>
-          </div>
-        </form>
-      </section>
-    </main>
-  );
+  return <Entry>
+    <h1 id="login-title">Sign in</h1>
+    {(previewMode || isDemoMode) && <p className="hz-lead"><State tone="neutral">{isDemoMode ? "Demo, any password opens it" : "UI preview"}</State></p>}
+    {reason && !error && <Notice tone="good">{reason}</Notice>}
+    <form className="hz-form" onSubmit={login} aria-labelledby="login-title">
+      <Field label="Password"><input autoComplete="current-password" autoFocus onChange={event => setPassword(event.target.value)} required type="password" value={password} /></Field>
+      {requiresTOTP && <Field label="Two-factor code" hint="Leave this blank if two-factor authentication is not configured.">
+        <input autoComplete="one-time-code" inputMode="numeric" maxLength={6} onChange={event => setTotpCode(event.target.value.replace(/\D/g, ""))} value={totpCode} /></Field>}
+      {!requiresTOTP && !previewMode && <button type="button" className="hz-link" onClick={() => setRequiresTOTP(true)}>I have a two-factor code</button>}
+      {!previewMode && <Switch label="Read-only session" note="Look around without the right to change anything." checked={readOnly} disabled={submitting} onChange={event => setReadOnly(event.target.checked)} />}
+      {error && <Notice tone="bad">{error}</Notice>}
+      <button className="button primary large" disabled={submitting} type="submit">{submitting ? "Signing in" : "Sign in"}</button>
+    </form>
+  </Entry>;
 }

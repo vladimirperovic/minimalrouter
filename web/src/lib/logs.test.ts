@@ -3,10 +3,10 @@ import { EMPTY_AUDIT_FILTERS, auditDetails, auditQuery, bootStatus } from "./log
 
 describe("logs data contracts", () => {
   it("formats nullable metadata and retains every field", () => {
-    expect(auditDetails(null)).toBe("Recorded");
-    expect(auditDetails(undefined)).toBe("Recorded");
+    expect(auditDetails(null)).toEqual([]);
+    expect(auditDetails(undefined)).toEqual([]);
     const fields = Object.fromEntries(Array.from({ length: 10 }, (_, index) => [`key${index}`, `value${index}`]));
-    expect(auditDetails(fields)).toContain("key9: value9");
+    expect(auditDetails(fields)).toEqual(Object.entries(fields));
   });
   it("encodes filters and timezone-bearing bounds without query injection", () => {
     const query = new URLSearchParams(auditQuery({ ...EMPTY_AUDIT_FILTERS, q: " test&actor=someone ", since: "2026-10-09T10:00", category: "network" }, "cursor+/"));

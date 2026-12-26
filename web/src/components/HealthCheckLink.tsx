@@ -16,8 +16,8 @@ export default function HealthCheckLink({ id, label, children, onOpenUpdates }: 
   id: string; label: string; children: ReactNode; onOpenUpdates?: () => void;
 }) {
   if ((id === "update" || id === "updates") && onOpenUpdates) {
-    return <button type="button" className="health-settings-link" aria-label={`${label} → Updates`} onClick={onOpenUpdates}>{children}</button>;
+    return <button type="button" className="hz-check-link" aria-label={`${label} → Updates`} onClick={onOpenUpdates}>{children}</button>;
   }
   const [section, destination] = Object.hasOwn(destinations, id) ? destinations[id] : ["logs", "Diagnostics"];
-  return <a className="health-settings-link" href={`#${section}`} aria-label={`${label} → ${destination}`}>{children}</a>;
+  return <a className="hz-check-link" href={`#${section}`} aria-label={`${label} → ${destination}`}>{children}</a>;
 }

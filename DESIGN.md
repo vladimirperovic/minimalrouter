@@ -15,48 +15,22 @@ color and technical detail only where it helps the operator make a decision.
   A failed probe is drawn as a gap, never as a zero.
 - **Safe changes are visible.** Confirmation, rollback and recovery states must be obvious.
 
-## Current desktop shell
+## Overview and page headers
 
-The dashboard uses:
+Horizon and Silver share a top bar, a landscape header and a grid of cards.
+The first line describes the connection. If a health check needs attention,
+its explanation and a link to the relevant page belong near the status.
+Only an actual measurement can establish health.
 
-- persistent numbered navigation on the left;
-- compact service-status chips across the top;
-- a wide Overview canvas centered in the remaining space;
-- light neutral background, white cards, thin borders and limited shadows;
-- dark mode using the same hierarchy.
+Hourly traffic gives the landscape its outline. The chart uses the router's
+time. Keep the contour lines quiet and reflect the mountains in the water.
+The sun indicates time of day. Readers can inspect a point with the pointer
+or the keyboard. Respect reduced motion when moving between samples.
 
-The Overview is intentionally ordered as:
-
-0. the appliance-health banner, which is the single answer to "does this router
-   need attention?" and the only element allowed to summarise overall state;
-1. appliance/Internet status and PPPoE state;
-2. public IP, uptime, MTU, revision and update trust;
-3. storage, conntrack and time-sync chips;
-4. gateway latency, packet loss and PPPoE uptime;
-5. CPU, memory and disk;
-6. live bandwidth and gateway-quality charts;
-7. searchable connected-device table.
-
-## Status chips
-
-Top-bar chips provide quick state for Firewall, WireGuard, DHCP, DNS, Dynamic DNS,
-Cloudflare Tunnel and gateway quality. Counts are shown only when useful, such as
-active/total WireGuard peers or current DHCP leases.
-
-Healthy services are quiet green; disabled services are neutral; degraded states
-use amber/red only when attention is needed.
-
-## Cards and charts
-
-Cards use plain values rather than gauges. Large numbers are reserved for values
-that are useful at a glance.
-
-Charts should remain simple:
-
-- at most two lines per chart;
-- no decorative gradients or animation;
-- bandwidth and gateway quality are separate visual questions;
-- empty history shows a clear waiting/unavailable state.
+After the header, pair health with device usage. Keep live bandwidth and
+gateway quality on separate axes. Follow them with links to services,
+system readings, active devices and the most recent start. Use text to
+distinguish a configured service from one that has answered a probe.
 
 ## Connected devices
 
@@ -69,48 +43,30 @@ available where applicable, and a device can be paused from Internet access for
 
 Search filters by device name, IP or MAC.
 
-## Navigation
+## Navigation and responsive behavior
 
-Current sections are:
+| Group | Pages |
+| --- | --- |
+| Overview | Overview |
+| Internet | Gateway Quality, QoS / SQM, DynDNS |
+| Network | LAN & DHCP, Wi-Fi AP, WireGuard |
+| Protection | Firewall, DNS Filter, Squid Proxy |
+| Activity | Traffic, DNS Activity |
+| System | Security, Recovery, Logs, About |
 
-1. Overview
-2. Gateway Quality
-3. LAN & DHCP
-4. Firewall
-5. WireGuard
-6. Dynamic DNS
-7. Traffic
-8. Squid Proxy
-9. DNS Filter
-10. Wi-Fi AP
-11. Recovery
-12. Security
-13. Logs
+On desktop, pointer and keyboard users can open a list of pages in each
+group. On a phone, six fixed bottom tabs open the first page of each group.
+The other pages are linked beside the heading. Search runs locally and
+includes shortcuts to individual settings.
 
-Features that are disabled or unavailable should stay explicit rather than being
-hidden or presented as active.
-
-## Responsive behavior
-
-Below desktop width the status row may reduce secondary chips. On mobile the dashboard
-uses a fixed top-right navigation control: opening the menu reveals navigation
-behind a pushed/scaled foreground page rather than replacing the app with an
-unrelated mobile layout. The menu closes with the same control, Escape, an
-exposed-page click, or section navigation, and the previous scroll position is
-restored when appropriate.
-
-On mobile:
-
-- content becomes one column;
-- cards keep readable padding;
-- tables may scroll horizontally when stacking would lose important network data;
-- startup diagnostics use a horizontal, scrollable milestone sequence;
-- controls need comfortable touch targets;
-- the first-run and recovery flows must remain fully usable.
+On narrow screens, stack the cards and start-up milestones. Tables can
+scroll horizontally when stacking would hide important network data.
+Keep actions reachable above the bottom tabs, particularly during setup,
+confirmation and recovery.
 
 ## Typography and accessibility
 
-Use the system/Inter-style sans-serif stack already defined by the dashboard.
+Use Geologica for Horizon and Inter for Silver, with system fallbacks.
 Do not bundle proprietary fonts.
 
 Requirements:
@@ -133,20 +89,17 @@ Use two adjacent cards for settings that divide naturally into Configuration
 and Preferences. Stack them on narrow screens. Retain every supported field,
 action, validation step, and recovery flow when reorganizing a page.
 
-On LAN & DHCP, pair WAN with LAN, then DHCP with DNS. Each card retains
-its separate save action and validation flow. Keep local DNS records and
-device tables on full rows.
-
-On Gateway Quality, pair quality history with public-IP history, diagnostics
-with service recovery, and monitoring targets with automatic recovery. Keep
-the reading and keyboard order consistent; stack these pairs on narrow screens.
+Use one editor for each group of related settings. Validate changes, show
+a preview and keep the draft if the operator cancels. If a poll reports a
+different saved value while an edit is in progress, let the operator review
+the conflict and explicitly load the newer settings. Only offer a change
+when the current configuration is available.
 
 Keep large device lists, usage tables, firewall rules and audit tables full
-width. Do not turn dense tables into cards or squeeze them into a settings
-column. WireGuard peers are the exception: each device has a card containing
-all of its existing actions, in at most two columns.
+width. Give each WireGuard peer its own controls. Clear one-time client
+configurations on dismissal, navigation and sign-out.
 
-Noema and Studio are independent of Light and Dark. Shared panels must work
+Horizon and Silver are independent of Light and Dark. Shared panels must work
 in all four combinations. Theme changes must preserve unsaved form drafts.
 
 Traffic insights use UTC hourly/daily byte aggregates, retained for 32 days;

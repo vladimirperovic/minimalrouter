@@ -798,13 +798,17 @@ impl Server {
     }
 
     pub(crate) fn handle_get_session(&self, r: &mut Request<'_>) -> Response {
-        match self.request_session(r) {
-            Ok(s) => Response::json(
-                200,
-                &json!({"authenticated": true, "csrf_token": s.csrf_token, "read_only": s.read_only, "created_at": s.created_at, "last_seen": s.last_seen}),
-            ),
-            Err(_) => write_session_required(),
-        }
+        let Ok(s) = self.request_session(r) else { return write_session_required() };
+        // Only the administrator is told whether a second factor is set, and
+        // a store that cannot be read leaves the answer open.
+        let totp_enabled = match self.credential_store() {
+            Some(store) if !s.read_only => store.get_admin_totp_secret().ok().map(|secret| !secret.is_empty()),
+            _ => None,
+        };
+        Response::json(
+            200,
+            &json!({"authenticated": true, "csrf_token": s.csrf_token, "read_only": s.read_only, "created_at": s.created_at, "last_seen": s.last_seen, "totp_enabled": totp_enabled}),
+        )
     }
 
     /// Revokes every session after a credential change, then the caller's.
@@ -899,7 +903,10 @@ impl Server {
         let Ok(secret) = auth::generate_totp_secret() else { return Response::error("Failed to generate TOTP secret", 500) };
         let Ok(session) = self.request_session(r) else { return write_session_required() };
         self.state().pending_totp.insert(session.id, PendingTOTPEnrollment { secret: secret.clone(), expires_at: Time::now().add(Duration::minutes(10)) });
-        Response::json(200, &json!({"enabled": false, "secret": secret, "qr_uri": auth::build_totp_uri("admin", &secret)}))
+        let uri = auth::build_totp_uri("admin", &secret);
+        // Without the picture the secret can still be typed by hand.
+        let qr_code_data = crate::services::qr_data_url(&uri).unwrap_or_default();
+        Response::json(200, &json!({"enabled": false, "secret": secret, "qr_uri": uri, "qr_code_data": qr_code_data}))
     }
 
     pub(crate) fn handle_totp_disable(&self, r: &mut Request<'_>) -> Response {

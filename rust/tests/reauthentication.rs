@@ -81,6 +81,17 @@ fn post(router: &Router, path: &str, session: Option<&Session>, body: serde_json
     (response.status, some(header("Retry-After")), String::from_utf8_lossy(response.body_bytes()).into_owned(), some(header("Set-Cookie")))
 }
 
+/// What the dashboard learns about the session it holds.
+fn session_facts(router: &Router, session: &Session) -> serde_json::Value {
+    let mut empty = std::io::Cursor::new(Vec::new());
+    let mut request = Request::synthetic("GET", "/api/v1/auth/session", &mut empty, 0);
+    request.remote_addr = "192.168.1.50:40000".into();
+    request.headers.set("Cookie", &session.cookie);
+    let response = router.dispatch(&mut request);
+    assert_eq!(response.status, 200);
+    serde_json::from_slice(response.body_bytes()).unwrap()
+}
+
 fn login(router: &Router, body: serde_json::Value) -> (u16, String, Option<Session>) {
     let (status, _, body, cookie) = post(router, "/api/v1/auth/login", None, body);
     let session = (status == 200).then(|| Session {
@@ -146,6 +157,24 @@ fn a_stolen_session_cannot_guess_the_password() {
     for _ in 0..6 {
         assert_eq!(post(&rig.router, "/api/v1/auth/totp/enroll", Some(&administrator), right.clone()).0, 200, "correct passwords are free");
     }
+}
+
+#[test]
+fn the_dashboard_knows_whether_a_second_factor_is_set() {
+    let rig = rig("state");
+    let session = sign_in(&rig.router);
+    assert_eq!(session_facts(&rig.router, &session)["totp_enabled"], false);
+    let (status, _, body, _) = post(&rig.router, "/api/v1/auth/totp/enroll", Some(&session), serde_json::json!({"current_password": *PASSWORD}));
+    assert_eq!(status, 200);
+    let enrollment: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let secret = enrollment["secret"].as_str().unwrap();
+    assert!(enrollment["qr_uri"].as_str().unwrap().contains(secret));
+    assert!(enrollment["qr_code_data"].as_str().unwrap().starts_with("data:image/png;base64,iVBORw0KGgo"));
+    // A secret that is only shown does not count as a second factor.
+    assert_eq!(session_facts(&rig.router, &session)["totp_enabled"], false);
+    assert_eq!(post(&rig.router, "/api/v1/auth/totp/enable", Some(&session), serde_json::json!({"code": totp(secret, 0)})).0, 200);
+    let next = login(&rig.router, serde_json::json!({"password": *PASSWORD, "totp_code": totp(secret, 1)})).2.expect("signed in with both factors");
+    assert_eq!(session_facts(&rig.router, &next)["totp_enabled"], true);
 }
 
 #[test]

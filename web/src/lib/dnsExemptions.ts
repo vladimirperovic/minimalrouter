@@ -14,7 +14,7 @@ export const exemptionsOf = (config: RouterConfig | null | undefined): DNSExempt
 export function exemptionBlocker(config: RouterConfig | null | undefined, device: DNSDevice): string {
   if (!config) return "";
   if (exemptionsOf(config).some((item) => item.ip_address === device.ip)) return "";
-  if (!device.reserved) return "Needs a DHCP reservation first";
+  if (!device.reserved) return "Needs a fixed address first";
   // The router sends an empty profile list as null, and demo data may omit it.
   const profiled = ((config.adguard.device_profiles ?? []) as Array<{ ip_addresses?: string[] }>).some((profile) => profile.ip_addresses?.includes(device.ip));
   if (profiled) return "Used by a device profile, which needs router DNS";

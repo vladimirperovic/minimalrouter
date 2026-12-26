@@ -1,7 +1,18 @@
 # Changelog
 
-## [0.5.1] — candidate
+## [0.6.0] — candidate
 
+- Replace Noema and Studio with Horizon and Silver. The dashboard has six
+  navigation groups, a searchable set of sixteen pages, an About page and
+  a new first-run wizard. The graphs support keyboard input and reduced motion.
+- Open device actions directly from usage and network lists. Review and
+  apply multiple firewall moves together by dragging or using the keyboard.
+  Existing configurations keep deny-first behavior until ordered rules
+  are saved. A custom allow never disables the separate device policies.
+- Show the administrator whether a second factor is enabled. Generate the
+  enrollment QR code on the router and keep the manual setup option.
+- Add monthly traffic retention controls, adjustable audit log pages and
+  a comparison of the five most recent starts.
 - Finish deleting traffic and DNS history after a confirmed disable, even
   across a restart or an immediate re-enable. Ignore late samples and lookups.
 - Keep valid DHCP ranges and reservations when changing the LAN adapter in
@@ -9,6 +20,9 @@
 - Keep unsaved Dynamic DNS, Wi-Fi, Squid, WireGuard client and QoS edits
   when another session changes the same settings. Offer to load the saved
   values before making further changes.
+
+## [0.5.1] — unpublished candidate included in 0.6.0
+
 - Record a dashboard update as complete only after the new version is running
   and ready to serve. An update that failed later in startup and was rolled back
   could stay recorded as complete. Record a failure when the updater stops

@@ -769,6 +769,10 @@ components:
           type: object
           additionalProperties: true
           properties:
+            rule_order:
+              type: string
+              enum: ["", listed]
+              description: Empty or omitted evaluates denies first. Listed order applies to custom forwarding rules only. Device restrictions remain in force.
             custom_rules:
               type: array
               items: {$ref: '#/components/schemas/FirewallRule'}
@@ -1843,6 +1847,10 @@ paths:
                     type: string
                   read_only:
                     type: boolean
+                  totp_enabled:
+                    type: boolean
+                    nullable: true
+                    description: Null for read-only sessions or when the credential store cannot be read.
                   created_at:
                     type: string
                     format: date-time
@@ -2271,7 +2279,17 @@ paths:
         - sessionCookie: []
           csrfToken: []
       responses:
-        '200': { description: Enrollment secret created }
+        '200':
+          description: Pending enrollment, valid for ten minutes
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  enabled: {type: boolean}
+                  secret: {type: string}
+                  qr_uri: {type: string}
+                  qr_code_data: {type: string, description: Locally generated PNG data URL or an empty string if unavailable}
         '401': { description: Current password verification failed }
         '429': { description: Too many incorrect passwords in this session; Retry-After is 60 seconds }
 

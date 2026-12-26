@@ -1,0 +1,124 @@
+/* Two palettes, each by day and by night. Everything else in the interface
+   takes its colours, type and measure from these names and nothing else. */
+
+@font-face { font-family: Geologica; font-weight: 100 900; font-display: swap; src: url("../../fonts/geologica-latin.woff2") format("woff2");
+  unicode-range: U+D, U+20-7E, U+A0-FF, U+131, U+152-153, U+2BC, U+2C6, U+2DA, U+2DC, U+300-301, U+303-304, U+308-309, U+323, U+2013-2014, U+2018-201A, U+201C-201E, U+2022, U+2026, U+2032-2033, U+2039-203A, U+2044, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215; }
+@font-face { font-family: Geologica; font-weight: 100 900; font-display: swap; src: url("../../fonts/geologica-latin-ext.woff2") format("woff2");
+  unicode-range: U+100-130, U+132-148, U+14A-151, U+154-17E, U+18F, U+192, U+1A0-1A1, U+1AF-1B0, U+1C4-1CE, U+1E6-1E7, U+1EA-1EB, U+1FA-21B, U+22A-22D, U+230-233, U+237, U+259, U+2B9-2BA, U+2C7, U+2DD, U+1E80-1E85, U+1E9E, U+1EF2-1EF9, U+2020, U+20A1, U+20A3-20A4, U+20A6-20A7, U+20A9, U+20AB, U+20AD-20AE, U+20B1-20B2, U+20B4-20B5, U+20B8-20BA, U+20BC-20BD; }
+/* Downloaded only when Silver is chosen. */
+@font-face { font-family: Inter; font-weight: 100 900; font-display: swap; src: url("../../fonts/inter-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD; }
+@font-face { font-family: Inter; font-weight: 100 900; font-display: swap; src: url("../../fonts/inter-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C0, U+2113, U+2C60-2C7F, U+A720-A7FF; }
+
+:root {
+  --font: Geologica, system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", Menlo, Consolas, monospace;
+  --light: 300; --text: 350; --strong: 500;
+  --status-size: clamp(72px, 9.2vw, 132px); --status-weight: 300; --status-track: -.06em;
+  --title-track: -.05em; --heading-track: -.035em; --value-track: -.03em;
+  --margin: max(48px, calc((100vw - 1440px) / 2 + 48px));
+  --panel-radius: 24px; --field-radius: 14px;
+  --mark-sun: #f8b133;
+}
+:root[data-theme="dark"] { --mark-sun: #f6d27a; }
+
+/* Horizon by day */
+:root, .palette-horizon {
+  color-scheme: light;
+  --sky-1: #a9cee1; --sky-2: #dcebe9; --sky-3: #fbf1df;
+  --far-1: #93b7c9; --far-2: #dfe8e2; --far-edge: transparent; --far-cut: #4f8aa5;
+  --near-1: #123f53; --near-2: #457f92; --cut: #bfe0ea; --cut-weight: .5; --edge: #092f3e; --shade: #0f4a61;
+  --water-1: #aecbd6; --water-2: #d3e4e8; --reflect-1: #6fa0b2; --reflect-2: #c4dae0; --reflect-edge: #3b778c;
+  --disc: #f8b133; --halo: #ffd98a;
+  --ink: #08222d; --ink-2: #2f4c58; --ink-3: #4a6470;
+  --rule: #0a253021; --rule-strong: #0a253047;
+  --ground: #eef3f3; --raised: #ffffff; --field: #e8eff0; --field-hover: #dbe5e7; --field-soft: #f3f7f7;
+  --action: #14485c; --action-hover: #0d3546; --action-ink: #ffffff; --link: #0f5c78;
+  --good: #17734b; --warning: #9a5200; --bad: #b5301f;
+  --good-dot: #2ba36f; --warning-dot: #e98a15; --bad-dot: #d8402c; --quiet-dot: #8fa3ab;
+  --good-soft: #dff1e6; --warning-soft: #fbead2; --bad-soft: #fbe1dc;
+  --second: #c9760c; --bar: #2a6a80; --bar-soft: #d5e2e6;
+  --float: 0 1px 2px #0a253014, 0 24px 64px -12px #0a25303d;
+  --card: 0 0 0 1px #0a253009, 0 1px 3px #0a25300a, 0 14px 34px -22px #0a253024; --card-near: 0 0 0 1px #0a253010, 0 2px 5px #0a25300d, 0 22px 42px -22px #0a253047;
+  --lit: #ffe3a3; --lit-ink: #4a3000; --lit-soft: #fff7e4; --ring: #f0b04038;
+}
+/* Horizon by night */
+:root[data-theme="dark"], :root[data-theme="dark"] .palette-horizon {
+  color-scheme: dark;
+  --sky-1: #03070e; --sky-2: #0a1c2b; --sky-3: #1d455c;
+  --far-1: #2a5a74; --far-2: #1a3d52; --far-edge: #3c708a80; --far-cut: #7cc0db;
+  --near-1: #02060b; --near-2: #0c2030; --cut: #7fd0e8; --cut-weight: .5; --edge: #8fdcf2; --shade: #01050a;
+  --water-1: #0a1f2f; --water-2: #07141f; --reflect-1: #14435b; --reflect-2: #071521; --reflect-edge: #4796b1;
+  --disc: #f6ecd2; --halo: #8fb9cc;
+  --ink: #f0f6f7; --ink-2: #b5cad2; --ink-3: #8fa7b1;
+  --rule: #eef5f61f; --rule-strong: #eef5f640;
+  --ground: #050c13; --raised: #0c1a25; --field: #162a37; --field-hover: #1e3746; --field-soft: #112230;
+  --action: #8bd6ec; --action-hover: #b2e6f5; --action-ink: #04202b; --link: #8bd6ec;
+  --good: #6fd3a0; --warning: #ffb35c; --bad: #ff8a78;
+  --good-dot: #4cc78a; --warning-dot: #ffa23c; --bad-dot: #ff6a55; --quiet-dot: #6b848f;
+  --good-soft: #0f2c22; --warning-soft: #33230d; --bad-soft: #3a1713;
+  --second: #ffb35c; --bar: #6fbdd5; --bar-soft: #183241;
+  --float: 0 0 0 1px #eef5f61a, 0 24px 64px -12px #000000b3;
+  --card: inset 0 0 0 1px #eef5f612; --card-near: inset 0 0 0 1px #eef5f62b;
+  --lit: #3a3420; --lit-ink: #fbe3a6; --lit-soft: #17242a; --ring: #f6d27a1a;
+}
+
+/* Silver: the same landscape as a line drawing on white or black */
+:root[data-design="silver"] {
+  --font: Inter, system-ui, sans-serif;
+  --light: 400; --text: 400; --strong: 580;
+  --status-size: clamp(60px, 7.4vw, 106px); --status-weight: 620; --status-track: -.052em;
+  --title-track: -.045em; --heading-track: -.032em;
+}
+:root[data-design="silver"], .palette-silver {
+  color-scheme: light;
+  --sky-1: #ffffff; --sky-2: #fbfbfc; --sky-3: #f3f3f6;
+  --far-1: #e4e4e9; --far-2: #f8f8fa; --far-edge: #ffffff; --far-cut: #90909c;
+  --near-1: #c9c9d1; --near-2: #f7f7f9; --cut: #7d7d88; --cut-weight: .95; --edge: #1d1d1f; --shade: #1d1d1f;
+  --water-1: #f1f1f4; --water-2: #f5f5f7; --reflect-1: #d3d3da; --reflect-2: #f5f5f7; --reflect-edge: #9a9aa4;
+  --disc: #f8b133; --halo: #ffd98a;
+  --ink: #1d1d1f; --ink-2: #5f5f66; --ink-3: #6b6b72;
+  --rule: #1d1d1f1f; --rule-strong: #1d1d1f45;
+  --ground: #f5f5f7; --raised: #ffffff; --field: #ececf0; --field-hover: #dedee4; --field-soft: #f6f6f8;
+  --action: #0071e3; --action-hover: #0062c4; --action-ink: #ffffff; --link: #0066cc;
+  --good: #1a7f37; --warning: #975800; --bad: #c5221b;
+  --good-dot: #30b857; --warning-dot: #ff9f0a; --bad-dot: #ff3b30; --quiet-dot: #a1a1a9;
+  --good-soft: #e2f4e6; --warning-soft: #fdefd9; --bad-soft: #fde4e2;
+  --second: #0071e3; --bar: #55555d; --bar-soft: #e1e1e6;
+  --float: 0 0 0 .5px #1d1d1f1f, 0 24px 64px -12px #1d1d1f38;
+  --card: 0 0 0 .5px #1d1d1f14, 0 1px 2px #1d1d1f08; --card-near: 0 0 0 .5px #1d1d1f24, 0 18px 40px -24px #1d1d1f4d;
+  --lit: #1d1d1f; --lit-ink: #ffffff; --lit-soft: #f1f1f4; --ring: #1d1d1f12;
+}
+:root[data-design="silver"][data-theme="dark"], :root[data-theme="dark"] .palette-silver {
+  color-scheme: dark;
+  --sky-1: #000000; --sky-2: #050506; --sky-3: #0f0f11;
+  --far-1: #2c2c30; --far-2: #141416; --far-edge: #3c3c42; --far-cut: #a3a3ae;
+  --near-1: #48484e; --near-2: #101012; --cut: #c9c9d2; --cut-weight: .95; --edge: #f5f5f7; --shade: #000000;
+  --water-1: #0b0b0d; --water-2: #050506; --reflect-1: #3a3a40; --reflect-2: #0b0b0d; --reflect-edge: #6e6e76;
+  --disc: #f5f5f7; --halo: #9a9aa6;
+  --ink: #f5f5f7; --ink-2: #a9a9b0; --ink-3: #98989f;
+  --rule: #f5f5f724; --rule-strong: #f5f5f74a;
+  --ground: #000000; --raised: #161618; --field: #242427; --field-hover: #303034; --field-soft: #1c1c1f;
+  --action: #0071e3; --action-hover: #2389f3; --action-ink: #ffffff; --link: #3a9dff;
+  --good: #5fd97f; --warning: #ffb340; --bad: #ff7b72;
+  --good-dot: #30d158; --warning-dot: #ff9f0a; --bad-dot: #ff453a; --quiet-dot: #6e6e76;
+  --good-soft: #10291a; --warning-soft: #30220a; --bad-soft: #391513;
+  --second: #3a9dff; --bar: #b9b9c2; --bar-soft: #2a2a2e;
+  --float: 0 0 0 1px #f5f5f71f, 0 24px 64px -12px #000000;
+  --card: inset 0 0 0 1px #f5f5f712; --card-near: inset 0 0 0 1px #f5f5f72e;
+  --lit: #f5f5f7; --lit-ink: #1d1d1f; --lit-soft: #212124; --ring: #f5f5f714;
+}
+
+/* The state colours the scene. Offline turns the whole sky, so nobody has to read a word to know. */
+.hz-app:has(.is-home:is(.is-warning, .is-bad)) { --mark-sun: var(--disc); }
+.hz-app:has(.is-home.is-warning), .hz-scene.is-warning { --disc: #ef7d12; --halo: #ffc27a; }
+.hz-app:has(.is-home.is-bad), .hz-scene.is-bad {
+  --sky-1: #e2a896; --sky-2: #f2d5c5; --sky-3: #f9e8db; --near-1: #5b2a26; --near-2: #94554b; --far-1: #d3a295; --far-2: #f2dccd; --far-cut: #a25c4c;
+  --edge: #3d1512; --shade: #5b2a26; --cut: #f3cdbf; --disc: #c93120; --halo: #ff9c85; --water-1: #ecc9ba; --water-2: #f7e3d7; --reflect-edge: #9b5a4d; --reflect-1: #c98f80; --reflect-2: #f0d5c8;
+}
+:root[data-theme="dark"] .hz-app:has(.is-home.is-warning), :root[data-theme="dark"] .hz-scene.is-warning { --disc: #ffab4a; --halo: #a86a22; }
+:root[data-theme="dark"] .hz-app:has(.is-home.is-bad), :root[data-theme="dark"] .hz-scene.is-bad {
+  --sky-1: #12060a; --sky-2: #34121a; --sky-3: #6b2a26; --near-1: #0b0305; --near-2: #2a1014; --far-1: #5c2a2a; --far-2: #3d1a1e; --far-edge: #8a4a4480; --far-cut: #e08a78;
+  --edge: #ffb3a2; --shade: #050102; --cut: #ff9c88; --disc: #ff6a4e; --halo: #b33a28; --water-1: #2a0f14; --water-2: #12070a; --reflect-1: #5a2422; --reflect-2: #1b0a0d; --reflect-edge: #c06a5a;
+}

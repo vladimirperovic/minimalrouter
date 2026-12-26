@@ -79,8 +79,9 @@ export function gridToDayWindows(grid: HourGrid): DayWindows {
   return Object.fromEntries(scheduleDays.map(([day]) => [day, slotsToWindows(grid[day])])) as unknown as DayWindows;
 }
 
-const minutes = (time: string) => Number(time.slice(0,2))*60 + Number(time.slice(3,5));
-const endMinutes = (time: string) => time === "23:59" ? 1440 : minutes(time);
+export const minutes = (time: string) => Number(time.slice(0,2))*60 + Number(time.slice(3,5));
+/** 23:59 stands for midnight, because a window cannot end on the next day. */
+export const endMinutes = (time: string) => time === "23:59" ? 1440 : minutes(time);
 const clockTime = (minute: number) => minute === 1440 ? "23:59" : `${String(Math.floor(minute/60)).padStart(2,"0")}:${String(minute%60).padStart(2,"0")}`;
 
 export function hourCoverage(windows: AccessWindow[], hour: number): number {
@@ -158,6 +159,27 @@ export function createKidsProfile(input: {
     enabled: true,
     schedule: { day_windows: input.dayWindows },
   };
+}
+
+/** Day of the week, Monday being 0, and minute of the day on the router's own clock. */
+export function routerClock(time: string | undefined): { day: number; minute: number } | null {
+  const date = time ? new Date(`${time.slice(0, 10)}T12:00:00Z`).getUTCDay() : NaN, minute = time ? minutes(time.slice(11, 16)) : NaN;
+  return Number.isFinite(date) && Number.isFinite(minute) ? { day: (date + 6) % 7, minute } : null;
+}
+
+/** A moment on the router's own clock, in words that fit after "from": "23:00 today" or "Sunday 07:30". */
+export function routerMoment(value: string, now: string | undefined): string {
+  const date = value.slice(0, 10), time = value.slice(11, 16);
+  if (date === now?.slice(0, 10)) return `${time} today`;
+  const day = new Date(`${date}T12:00:00Z`);
+  return Number.isNaN(day.getTime()) ? time : `${day.toLocaleDateString("en", { weekday: "long", timeZone: "UTC" })} ${time}`;
+}
+
+/** The allowed hours of one day in words. */
+export function spokenWindows(windows: AccessWindow[]): string {
+  if (windows.length === 0) return "blocked all day";
+  if (windows.length === 1 && windows[0].start === "00:00" && windows[0].end === "23:59") return "allowed all day";
+  return windows.map(window => `${window.start} to ${window.end === "23:59" ? "midnight" : window.end}`).join(", ");
 }
 
 function describeWindows(windows: AccessWindow[]): string {

@@ -1,10 +1,10 @@
 # Support
 
 Minimal Router OS is a **Beta** community project. The current release candidate is
-v0.5.1, not yet published. There is no commercial support, guaranteed response time, production SLA
+v0.6.0, not yet published. There is no commercial support, guaranteed response time, production SLA
 or warranty.
 
-v0.5.1 is intended for controlled pilots with console access and a known-good
+v0.6.0 is intended for controlled pilots with console access and a known-good
 router available for rollback. It is not supported as an unattended production
 firewall.
 
@@ -22,7 +22,7 @@ firewall.
 
 ## Installation reports
 
-For v0.5.1 Golden ISO problems, include:
+For v0.6.0 Golden ISO problems, include:
 
 - exact ISO filename and SHA-256 result;
 - BIOS/UEFI mode;

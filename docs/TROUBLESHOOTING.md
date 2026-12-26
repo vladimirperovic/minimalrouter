@@ -1,6 +1,6 @@
 # Troubleshooting
 
-Minimal Router OS is **Beta (v0.5.1)** networking software for controlled pilots.
+Minimal Router OS is **Beta (v0.6.0)** networking software for controlled pilots.
 Troubleshooting must not leave the active network exposed or unavailable. Restore
 the known-good router first when a test causes an outage, then investigate on an
 isolated network.
@@ -159,11 +159,11 @@ a private key or preshared key may have been exposed.
 
 A kernel update on a router installed from the ISO of v0.5.0 or earlier replaces
 its boot loader with one that cannot start it. The router keeps working until it
-restarts. The v0.5.1 installer turns this off, so run it before any kernel update.
+restarts. The v0.6.0 installer turns this off, so run it before any kernel update.
 
 If the update is already installed and the router still runs, do not restart it.
 Export an encrypted backup in the dashboard first. Then, as also after a failed
-start, install from the v0.5.1 ISO on a blank disk and restore the backup.
+start, install from the v0.6.0 ISO on a blank disk and restore the backup.
 
 ## Dynamic DNS stopped after moving to Alpine 3.25
 

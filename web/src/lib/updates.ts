@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { apiFetch } from "./api";
-import { isDemoMode } from "./demoApi";
 import { useVisiblePolling } from "./useVisiblePolling";
 
 export type UpdateOperationState =
@@ -135,7 +134,7 @@ export function useUpdates(enabled: boolean) {
   // transition would immediately clear check errors, including rate limits.
   const writing = useRef(false);
   const refresh = useCallback(async (signal?: AbortSignal) => {
-    if (!enabled || isDemoMode || writing.current) return;
+    if (!enabled || writing.current) return;
     const generation = ++epoch.current;
     const current = () => mountedRef.current && !signal?.aborted && generation === epoch.current;
     try {
@@ -157,11 +156,10 @@ export function useUpdates(enabled: boolean) {
   const operationState = state.status?.operation?.state;
   const active = Boolean(operationState && !isTerminal(operationState));
 
-  useVisiblePolling(refresh, active || state.reconnecting ? ACTIVE_POLL_MS : IDLE_POLL_MS,
-    enabled && !isDemoMode);
+  useVisiblePolling(refresh, active || state.reconnecting ? ACTIVE_POLL_MS : IDLE_POLL_MS, enabled);
 
   useEffect(() => {
-    if (!enabled || isDemoMode || !state.status) return;
+    if (!enabled || !state.status) return;
     const completed = observeUpdateReload(reloadTracker.current, state.status);
     if (!completed) return;
     const identity = JSON.stringify([completed.id, completed.target]);
@@ -178,7 +176,7 @@ export function useUpdates(enabled: boolean) {
   }, [enabled, state.status]);
 
   const checkNow = useCallback(async () => {
-    if (!enabled || isDemoMode || writing.current) return;
+    if (!enabled || writing.current) return;
     writing.current = true;
     epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));
@@ -201,7 +199,7 @@ export function useUpdates(enabled: boolean) {
   }, [enabled]);
 
   const setChannel = useCallback(async (channel: "stable" | "beta") => {
-    if (!enabled || isDemoMode || writing.current) return;
+    if (!enabled || writing.current) return;
     writing.current = true;
     epoch.current++;
     setState((previous) => ({ ...previous, busy: true, error: "" }));

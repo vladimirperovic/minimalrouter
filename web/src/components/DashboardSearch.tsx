@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
-import type { SectionID } from "./DashboardSections";
-import "./DashboardSearch.css";
+import type { SectionID } from "../horizon/places";
+import { Icon } from "../horizon/ui";
 
 // Search static labels locally. Never index router data, form values or logs.
 const descriptions: Record<SectionID, string> = {
@@ -20,6 +20,7 @@ const descriptions: Record<SectionID, string> = {
   squid: "Proxy authentication and restricted clients",
   recovery: "Backup, restore, snapshots, diagnostics and migration",
   logs: "Audit events, startup timeline, reboot history and exports",
+  about: "Installed version, hardware, privacy, licences and support",
 };
 
 const keywords: Partial<Record<SectionID, string>> = {
@@ -33,6 +34,7 @@ const keywords: Partial<Record<SectionID, string>> = {
   cloudflare: "ddns noip provider",
   wifi: "wifi wlan hotspot access point",
   recovery: "import pfsense export restore configuration",
+  about: "firmware release rollback license copyright help source code bug telemetry",
 };
 const words = (text: string) => text.toLowerCase().replace(/[-‐‑]/g, "").split(/[^a-z0-9]+/).filter(Boolean);
 
@@ -75,10 +77,10 @@ export default function DashboardSearch({ sections, navigate, devices, updates, 
 
   const terms = words(query);
   const results = open ? [
-    { label: "Devices & reservations", detail: "LAN & DHCP · IP, MAC, internet pause and wake", extra: "lease leases static address hostname", run: devices },
+    { label: "Devices & reservations", detail: "Addresses, Internet pause and wake", extra: "lease leases static address hostname ip mac lan dhcp", run: devices },
     ...sections.map(([id, label]) => ({ label, detail: descriptions[id], extra: keywords[id], run: () => navigate(id) })),
     { label: "Updates", detail: "Firmware version and release information", run: updates },
-    { label: "Appearance", detail: "Theme, light and dark mode, Noema and Studio", run: () => preferences("appearance") },
+    { label: "Appearance", detail: "Horizon or Silver, light or dark", extra: "theme palette colour color mode", run: () => preferences("appearance") },
     { label: "Account", detail: readOnly ? "Read-only session and sign out" : "Change password and sign out", extra: "logout signout", run: () => preferences("account") },
   ].filter(result => {
     if (!terms.length) return !query.trim();
@@ -109,7 +111,7 @@ export default function DashboardSearch({ sections, navigate, devices, updates, 
       if (terms.length) choose(0);
     }
     if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
-    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(".dashboard-search-results button"));
+    const items = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(".hz-results button"));
     if (!items.length) return;
     event.preventDefault();
     const index = items.findIndex(item => item === event.target);
@@ -119,41 +121,28 @@ export default function DashboardSearch({ sections, navigate, devices, updates, 
   }
 
   return <>
-    <button type="button" className="dashboard-search-trigger" aria-haspopup="dialog"
+    <button type="button" className="hz-round" aria-haspopup="dialog" aria-label="Find settings" title={`Find settings (${navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"})`}
       aria-keyshortcuts="Control+k Meta+k" onClick={event => {
         event.currentTarget.focus({ preventScroll: true });
         setOpen(true);
-      }}>
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
-        <circle cx="10" cy="10" r="6.5" /><path d="m15 15 6 6"/>
-      </svg>
-      Find settings <kbd aria-hidden="true">{navigator.platform.includes("Mac") ? "⌘ K" : "Ctrl K"}</kbd>
-    </button>
+      }}><Icon name="search" /></button>
     {open && createPortal(
-      <dialog className="dashboard-search" ref={dialog} onCancel={close}
+      <dialog className="hz-dialog hz-find" ref={dialog} onCancel={close}
         onClick={event => {
           if (event.target !== event.currentTarget) return;
           const { left, right, top, bottom } = event.currentTarget.getBoundingClientRect();
           if (event.clientX < left || event.clientX > right || event.clientY < top || event.clientY > bottom) close();
         }}
         aria-labelledby="dashboard-search-title" onKeyDown={onKey}>
-        <header>
-          <h2 id="dashboard-search-title">Find settings</h2>
-          <button type="button" aria-label="Close search" onClick={close}>×</button>
-        </header>
-        <input type="search" ref={input} aria-label="Search pages and settings" autoComplete="off"
+        <h2 id="dashboard-search-title" className="sr-only">Find settings</h2>
+        <div className="hz-find-field"><Icon name="search" /><input type="search" ref={input} aria-label="Search pages and settings" autoComplete="off"
           placeholder="Try DHCP, VPN or backup" value={query} onChange={event => {
             setQuery(event.target.value);
             list.current?.scrollTo(0, 0);
-          }} />
-        <div className="dashboard-search-results" ref={list}>
-          <p role="status" className={results.length ? "sr-only" : undefined}>
-            {results.length ? `${results.length} results` : "No matching pages. Try another term."}
-          </p>
-          {results.map(({label, detail}, index) =>
-            <button key={label} type="button" onClick={() => choose(index)}>
-              <strong>{label}</strong><small>{detail}</small>
-            </button>)}
+          }} /><button type="button" className="hz-round" aria-label="Close search" onClick={close}><Icon name="close" /></button></div>
+        <div className="hz-results" ref={list}>
+          <p role="status" className={results.length ? "sr-only" : "hz-empty"}>{results.length ? `${results.length} results` : "No matching pages. Try another term."}</p>
+          {results.map(({ label, detail }, index) => <button key={label} type="button" onClick={() => choose(index)}><strong>{label}</strong><small>{detail}</small></button>)}
         </div>
       </dialog>, document.body)}
   </>;

@@ -24,7 +24,7 @@ async function fixture(page: Page, options: { startupFailed?: boolean; events?: 
     if (path === "/api/v1/audit/events") {
       const category = url.searchParams.get("category"), q = url.searchParams.get("q");
       const matches = state.events.filter(item => (!category || item.category === category) && (!q || JSON.stringify(item).includes(q)));
-      const offset = Number(url.searchParams.get("cursor") || 0), limit = Number(url.searchParams.get("limit") || 100);
+      const offset = Number(url.searchParams.get("cursor") || 0), limit = Number(url.searchParams.get("limit") || 20);
       data[path] = { events: matches.slice(offset, offset + limit), matching_count: matches.length, retained_count: state.events.length,
         retention_limit: 5000, has_more: offset + limit < matches.length, next_cursor: String(offset + limit), generated_at: new Date().toISOString() };
     }
@@ -36,11 +36,10 @@ async function fixture(page: Page, options: { startupFailed?: boolean; events?: 
 
 test("nullable data renders and capture status never claims success", async ({ page }) => {
   const state = await fixture(page);
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.nil");
-  await expect(page.locator(".audit-table-scroll")).toContainText("Recorded");
-  await expect(page.getByText("Startup capture in progress", { exact: true })).toBeVisible();
-  await expect(page.getByText("Waiting for readiness").first()).toBeVisible();
-  await expect(page.locator(".startup-metric").filter({ hasText: "Disk now" })).toContainText("25.0%");
+  await expect(page.getByRole("region", { name: "Events in the log" })).toContainText("security.nil");
+  await expect(page.locator("#log-starts")).toContainText("Starting now");
+  await expect(page.locator("#log-starts")).toContainText("Waiting");
+  await expect(page.locator("#log-starts")).toContainText("25.0%");
   expect(state.errors).toEqual([]);
 });
 
@@ -50,25 +49,22 @@ test("resource chart inspects real samples with pointer and keyboard and disting
     { offset_seconds: 2, cpu_percent: 37, memory_used_mb: 0, memory_total_mb: 0 },
     { offset_seconds: 7, cpu_percent: 12, memory_used_mb: 174, memory_total_mb: 512 },
   ] });
-  const plot = page.getByRole("slider", { name: "Startup resource sample" });
-  await expect(plot).toHaveAttribute("aria-valuetext", "At +7s, CPU 12.0%, RAM 34.0% (174 of 512 MB)");
+  const plot = page.getByRole("slider", { name: "Load during the start" });
+  await expect(plot).toHaveAttribute("aria-valuetext", /\+7 s: Processor 12%, Memory 34%/);
   await plot.press("Home");
-  await expect(plot).toHaveAttribute("aria-valuetext", "At +0s, CPU 4.0%, RAM 31.3% (160 of 512 MB)");
+  await expect(plot).toHaveAttribute("aria-valuetext", /\+0 s: Processor 4%, Memory 31\.3%/);
   await plot.press("ArrowRight");
-  await expect(plot).toHaveAttribute("aria-valuetext", "At +2s, CPU 37.0%, RAM Unavailable");
-  await expect(page.locator(".startup-reading.is-memory")).toContainText("Unavailable");
+  await expect(plot).toHaveAttribute("aria-valuetext", /\+2 s: Processor 37%, Memory Not measured/);
   await plot.press("End");
   await expect(plot).toHaveAttribute("aria-valuenow", "2");
-  await plot.click({ position: { x: 45, y: 100 } });
-  await expect(plot).toHaveAttribute("aria-valuenow", "0");
-  await expect(page.locator(".startup-metric").filter({ hasText: "Peak CPU" })).toContainText("37.0%");
+  await expect(page.locator("#log-starts")).toContainText("37.0%");
   expect(state.errors).toEqual([]);
 });
 
 test("a single resource sample at boot zero stays readable and keyboard selection stays bounded", async ({ page }) => {
   await fixture(page, { samples: [{ offset_seconds: 0, cpu_percent: 0, memory_used_mb: 0, memory_total_mb: 512 }] });
-  const plot = page.getByRole("slider", { name: "Startup resource sample" });
-  await expect(plot).toHaveAttribute("aria-valuetext", "At +0s, CPU 0.0%, RAM 0.0% (0 of 512 MB)");
+  const plot = page.getByRole("slider", { name: "Load during the start" });
+  await expect(plot).toHaveAttribute("aria-valuetext", /\+0 s: Processor 0%, Memory 0%/);
   await plot.press("ArrowRight");
   await plot.press("ArrowLeft");
   await expect(plot).toHaveAttribute("aria-valuenow", "0");
@@ -77,44 +73,47 @@ test("a single resource sample at boot zero stays readable and keyboard selectio
 
 test("timeout is explicit and startup loading can be retried after first failure", async ({ page }) => {
   const state = await fixture(page, { startupFailed: true, complete: true });
-  const panel = page.locator(".startup-timeline");
-  await expect(panel).toContainText("Startup timeline unavailable (503)");
+  const panel = page.locator("#log-starts");
+  await expect(panel).toContainText("The starts could not be read");
   state.startupFailed = false;
-  await panel.getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(panel).toContainText("Capture timed out — readiness incomplete");
-  await expect(panel).not.toContainText("Boot completed");
+  await panel.getByRole("button", { name: "Try again", exact: true }).click();
+  await expect(panel).toContainText("Not everything came up within 10 minutes");
+  await expect(panel).not.toContainText("Everything was ready");
   expect(state.errors).toEqual([]);
 });
 
 test("manual refresh fetches fresh audit and startup data immediately", async ({ page }) => {
   const state = await fixture(page);
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.nil");
+  const table = page.getByRole("region", { name: "Events in the log" });
+  await expect(table).toContainText("security.nil");
   const count = state.requests.filter(path => path === "/api/v1/startup/boots").length;
   state.events = [event("fresh")];
-  await page.locator(".subpage-hero-head").getByRole("button", { name: "Refresh", exact: true }).click();
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.fresh");
+  await page.locator("#log-events").getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(table).toContainText("security.fresh");
   await expect.poll(() => state.requests.filter(path => path === "/api/v1/startup/boots").length).toBeGreaterThan(count);
 });
 
-test("server filters and pagination reach older events and export their scope", async ({ page }) => {
+test("server filters, page sizes and pagination reach older events and export their scope", async ({ page }) => {
   const events = Array.from({ length: 205 }, (_, index) => event(`row${index}`, index === 204 ? "recovery" : "security", { ninth: index === 204 ? "needle" : "value" }));
   await fixture(page, { events });
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(100);
+  const table = page.getByRole("region", { name: "Events in the log" });
+  await page.getByLabel("Events per page").selectOption("100");
+  await expect(table.locator("tbody tr:not(.hz-log-day)")).toHaveCount(100);
   await page.getByRole("button", { name: "Older events" }).click();
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.row100");
+  await expect(table).toContainText("security.row100");
   await page.getByRole("button", { name: "Older events" }).click();
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(5);
-  await page.getByRole("button", { name: "recovery", exact: true }).click();
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(1);
-  await page.getByLabel("Search audit events").fill("needle");
-  await expect.poll(async () => await page.locator(".audit-table-scroll").textContent()).toContain("recovery.row204");
-  await expect(page.locator(".logs-pagination")).toContainText("Page 1");
+  await expect(table.locator("tbody tr:not(.hz-log-day)")).toHaveCount(5);
+  await page.locator("#log-events").getByRole("button", { name: /^Recovery/ }).click();
+  await expect(table.locator("tbody tr:not(.hz-log-day)")).toHaveCount(1);
+  await page.getByLabel("Search the log").fill("needle");
+  await expect(table).toContainText("recovery.row204");
+  await expect(page.getByRole("navigation", { name: "Pages of the log" })).toContainText("page 1");
   const downloaded = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export diagnostics", exact: true }).click();
+  await page.getByRole("button", { name: "Save everything", exact: true }).click();
   const stream = await (await downloaded).createReadStream(), chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
   const exported = JSON.parse(Buffer.concat(chunks).toString("utf8"));
-  expect(exported.scope).toContain("All retained audit records matching");
+  expect(exported.scope).toContain("All events the router had that match the filters");
   expect(exported.events).toHaveLength(1);
   expect(exported.startup.selected_boot.id).toBe("test-boot");
   expect(exported.startup.storage_now.usage_percent).toBe(25);
@@ -122,9 +121,9 @@ test("server filters and pagination reach older events and export their scope", 
 
 test("diagnostic export traverses all matching pages", async ({ page }) => {
   await fixture(page, { events: Array.from({ length: 605 }, (_, index) => event(`row${index}`)) });
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(100);
+  await expect(page.getByRole("region", { name: "Events in the log" }).locator("tbody tr:not(.hz-log-day)")).toHaveCount(20);
   const downloaded = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Export diagnostics", exact: true }).click();
+  await page.getByRole("button", { name: "Save everything", exact: true }).click();
   const stream = await (await downloaded).createReadStream(), chunks: Buffer[] = [];
   for await (const chunk of stream!) chunks.push(Buffer.from(chunk));
   const exported = JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -135,19 +134,20 @@ test("diagnostic export traverses all matching pages", async ({ page }) => {
 
 test("initial search debounce cannot reset an already opened history page", async ({ page }) => {
   await page.clock.install();
-  await fixture(page, { events: Array.from({ length: 205 }, (_, index) => event(`row${index}`)) });
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(100);
+  await fixture(page, { events: Array.from({ length: 45 }, (_, index) => event(`row${index}`)) });
+  const table = page.getByRole("region", { name: "Events in the log" });
+  await expect(table.locator("tbody tr:not(.hz-log-day)")).toHaveCount(20);
   await page.getByRole("button", { name: "Older events" }).click();
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.row100");
+  await expect(table).toContainText("security.row20");
   await page.clock.runFor(500);
-  await expect(page.locator(".logs-pagination")).toContainText("Page 2");
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.row100");
+  await expect(page.getByRole("navigation", { name: "Pages of the log" })).toContainText("page 2");
+  await expect(table).toContainText("security.row20");
 });
 
 test("hidden Logs stop polling and leaving the route aborts its work", async ({ page }) => {
   await page.clock.install();
   const state = await fixture(page);
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.nil");
+  await expect(page.getByRole("region", { name: "Events in the log" })).toContainText("security.nil");
   const logRequests = () => state.requests.filter(path => path.startsWith("/api/v1/audit/") && !path.includes("event_type=firewall.transaction") || path.startsWith("/api/v1/startup/"));
   await page.evaluate(() => { Object.defineProperty(document, "hidden", { configurable: true, get: () => true }); document.dispatchEvent(new Event("visibilitychange")); });
   const hiddenCount = logRequests().length;
@@ -163,7 +163,8 @@ test("hidden Logs stop polling and leaving the route aborts its work", async ({ 
 
 test("superseded searches abort and cannot replace the latest results", async ({ page }) => {
   const state = await fixture(page);
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.nil");
+  const table = page.getByRole("region", { name: "Events in the log" });
+  await expect(table).toContainText("security.nil");
   let release!: () => void;
   const gate = new Promise<void>(resolve => { release = resolve; });
   let started = false;
@@ -175,23 +176,22 @@ test("superseded searches abort and cannot replace the latest results", async ({
     else if (q === "fast") await route.fulfill({ json: { events: [event("latest")] } });
     else await route.fallback();
   });
-  await page.getByLabel("Search audit events").fill("slow");
+  await page.getByLabel("Search the log").fill("slow");
   await expect.poll(() => started).toBe(true);
-  await page.getByLabel("Search audit events").fill("fast");
-  await expect(page.locator(".audit-table-scroll")).toContainText("security.latest");
+  await page.getByLabel("Search the log").fill("fast");
+  await expect(table).toContainText("security.latest");
   await expect.poll(() => failed.some(url => url.includes("q=slow"))).toBe(true);
   release();
-  await expect(page.locator(".audit-table-scroll")).not.toContainText("obsolete");
+  await expect(table).not.toContainText("obsolete");
   expect(state.errors).toEqual([]);
 });
 
-test("desktop and phone Logs keep scrolling inside their panels", async ({ page }) => {
-  const state = await fixture(page, { events: Array.from({ length: 70 }, (_, index) => event(`row${index}`, "security", { path: "/api/v1/config", transaction_id: "tx-example" })) });
-  await expect(page.locator(".audit-table-scroll tbody tr")).toHaveCount(70);
+test("desktop and phone Logs keep zero horizontal overflow", async ({ page }) => {
+  const state = await fixture(page, { events: Array.from({ length: 20 }, (_, index) => event(`row${index}`, "security", { path: "/api/v1/config", transaction_id: "tx-example" })) });
+  await expect(page.getByRole("region", { name: "Events in the log" }).locator("tbody tr:not(.hz-log-day)")).toHaveCount(20);
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 1000 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: test.info().outputPath(`logs-${width}.png`), fullPage: true });
   }
   expect(state.errors).toEqual([]);
 });

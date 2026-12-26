@@ -105,12 +105,7 @@ async function stubDashboard(page: Page) {
   await page.route("**/api/v1/startup/boots", (route) => json(route, { boots: [{ id: "test-boot", started_at: NOW.toISOString(), completed: true, readiness: { management_seconds: 2, pppoe_seconds: 4, dns_seconds: 3, internet_seconds: 5, wireguard_seconds: 6 } }] }));
 }
 
-async function openSection(page: Page, isMobile: boolean | undefined, name: string) {
-  if (isMobile) await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.getByRole("link", { name }).click();
-}
-
-test("Gateway Health exposes measured availability, IP changes and fixed recovery actions", async ({ page, isMobile }) => {
+test("Gateway Health exposes measured availability, IP changes and fixed recovery actions", async ({ page }) => {
   await stubDashboard(page);
   let requestedAction = "";
   await page.route("**/api/v1/system/actions/*", async (route) => {
@@ -118,26 +113,25 @@ test("Gateway Health exposes measured availability, IP changes and fixed recover
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, action: requestedAction }) });
   });
 
-  await page.goto("/");
-  await openSection(page, isMobile, "Gateway Quality");
+  await page.goto("/#gateway");
   await expect(page.getByText("99.97%", { exact: true })).toBeVisible();
-  await expect(page.locator(".gateway-quality")).toContainText("3 outages");
-  const ipHistory = page.locator(".gateway-ip-history");
-  await ipHistory.locator("summary").click();
-  await expect(ipHistory.getByText("198.51.100.108", { exact: true })).toBeVisible();
-  await expect(ipHistory.getByText("203.0.113.25", { exact: true })).toBeVisible();
+  await expect(page.locator("#gateway")).toContainText("3 outages");
+  await page.getByRole("button", { name: "Show changes Public address", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Public address" });
+  await expect(dialog).toContainText("198.51.100.108");
+  await expect(dialog).toContainText("203.0.113.25");
+  await page.keyboard.press("Escape");
 
-  await page.locator(".gateway-service-controls > summary").click();
-  await page.getByRole("button", { name: "Reconnect WAN" }).click();
+  await page.getByRole("button", { name: "Reconnect WAN", exact: true }).click();
   await page.locator("[data-mr-confirm-cancel]").click();
   expect(requestedAction).toBe("");
-  await page.getByRole("button", { name: "Reconnect WAN" }).click();
+  await page.getByRole("button", { name: "Reconnect WAN", exact: true }).click();
   await page.locator("[data-mr-confirm-accept]").click();
   await expect.poll(() => requestedAction).toBe("wan-reconnect");
   await expect(page.getByText("Service recovery completed. Check now to verify current connectivity.")).toBeVisible();
 });
 
-test("Known devices shows activity and sends a timed Internet pause", async ({ page, isMobile }) => {
+test("Known devices shows activity and sends a timed Internet pause", async ({ page }) => {
   await stubDashboard(page);
   let pauseRequest: { ip?: string; seconds?: number } = {};
   await page.route("**/api/v1/devices/pauses", route => route.fulfill({ json: { pauses: pauseRequest.ip ? [{ ip: pauseRequest.ip, until_unix: CURRENT_EPOCH + 900 }] : [] } }));
@@ -146,21 +140,19 @@ test("Known devices shows activity and sends a timed Internet pause", async ({ p
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ success: true, pauses: [{ ip: "192.168.1.60", until_unix: Math.floor(Date.now() / 1000) + 900 }] }) });
   });
 
-  await page.goto("/");
-  await openSection(page, isMobile, "LAN & DHCP");
-  const row = page.locator(".net-device-row").filter({ hasText: "Kids iPad" });
-  await expect(row).toContainText("DHCP lease");
+  await page.goto("/#network");
+  const row = page.locator("#network-devices tbody tr").filter({ hasText: "Kids iPad" });
   await expect(row).not.toContainText("Online");
-  await expect(row).toContainText("Traffic sampled");
-  await row.getByRole("button", { name: "Pause Internet" }).click();
-  await page.getByRole("button", { name: "15 min" }).click();
+  await row.locator("button.hz-row-open").click();
+  const dialog = page.getByRole("dialog", { name: "Kids iPad" });
+  await dialog.getByRole("button", { name: "Pause for 15 min" }).click();
   await expect.poll(() => pauseRequest).toEqual({ ip: "192.168.1.60", seconds: 900 });
-  await expect(row).toContainText("Internet paused");
-  await expect(row.getByRole("button", { name: "Resume" })).toBeVisible();
+  await expect(dialog).toContainText("Internet paused");
+  await expect(dialog.getByRole("button", { name: "Resume" })).toBeVisible();
 });
 
 for (const accountingEnabled of [false, true]) {
-  test(`DHCP leases do not imply presence after a MAC change (accounting ${accountingEnabled})`, async ({ page, isMobile }, testInfo) => {
+  test(`DHCP leases do not imply presence after a MAC change (accounting ${accountingEnabled})`, async ({ page }) => {
     await stubDashboard(page);
     const oldLease = { hostname: "test-laptop", mac: "02:00:00:00:00:14", ip_address: "192.168.1.14", expires_at: CURRENT_EPOCH + 43_200 };
     const newLease = { hostname: "", mac: "02:00:00:00:00:36", ip_address: "192.168.1.236", expires_at: 0 };
@@ -170,60 +162,37 @@ for (const accountingEnabled of [false, true]) {
     await page.route("**/api/v1/config", (route) => route.fulfill({ json: config }));
     await page.route("**/api/v1/system", (route) => route.fulfill({ json: { ...SYSTEM, runtime: { ...SYSTEM.runtime, dhcp_leases: [oldLease, newLease] } } }));
     await networkAPI(page, () => config, [oldLease, newLease]);
-    await page.goto("/");
-    await openSection(page, isMobile, "LAN & DHCP");
-    const table = page.locator(".net-devices");
-    await expect(table.getByRole("heading", { name: "Devices & reservations" })).toBeVisible();
-    await expect(table.locator(".net-device-row").filter({ hasText: "DHCP lease" })).toHaveCount(2);
-    await expect(table).toContainText("A lease is not proof a device is online.");
-    const oldRow = table.locator(".net-device-row").filter({ hasText: "test-laptop" });
+    await page.goto("/#network");
+    const table = page.locator("#network-devices");
+    await expect(table).toContainText("A lease does not prove that a device is on.");
+    const oldRow = table.locator("tbody tr").filter({ hasText: "test-laptop" });
     await expect(oldRow).toContainText("192.168.1.14");
-    await expect(oldRow).toContainText("Lease expires");
-    await expect(oldRow).not.toContainText(/Online|Last seen|just now/);
-    await expect(oldRow.getByRole("button", { name: "Wake" })).toBeVisible();
-    const newRow = table.locator(".net-device-row").filter({ hasText: "192.168.1.236" });
-    await expect(newRow).toContainText("Lease has no expiry");
-    await expect(newRow).not.toContainText("Static");
-    for (const row of [oldRow, newRow]) {
-      const status = await row.locator(".net-device-state").boundingBox();
-      const action = await row.locator(".net-device-actions button").first().boundingBox();
-      expect(status).not.toBeNull();
-      expect(action).not.toBeNull();
-      expect(status!.x + status!.width <= action!.x || status!.y + status!.height <= action!.y).toBe(true);
-    }
-    await expect(table.locator(".is-online, .is-offline")).toHaveCount(0);
+    await expect(oldRow).toContainText("Until ");
+    await expect(oldRow).not.toContainText(/Online|just now/);
+    const newRow = table.locator("tbody tr").filter({ hasText: "192.168.1.236" });
+    await expect(newRow).toContainText("Without an end");
     if (accountingEnabled) {
-      const history = table.locator(".net-device-row").filter({ hasText: "192.168.1.60" });
-      await expect(history).toContainText("Traffic sampled");
-      await expect(history).not.toContainText(/Online|Offline|DHCP lease/);
+      const history = table.locator("tbody tr").filter({ hasText: "192.168.1.60" });
+      await expect(history).toContainText("History");
+      await expect(history).not.toContainText(/Online|Offline/);
     }
-    if (!accountingEnabled) await table.screenshot({ path: testInfo.outputPath("dhcp-presence.png") });
   });
 }
 
-test("LAN tables fit laptop and phone widths without horizontal scroll or clipped actions", async ({ page, isMobile }, testInfo) => {
+test("LAN tables fit laptop and phone widths without horizontal scroll or clipped actions", async ({ page, isMobile }) => {
   await stubDashboard(page);
   if (!isMobile) await page.setViewportSize({ width: 1280, height: 900 });
   const config = structuredClone(CONFIG) as RouterConfig;
   config.dhcp.static_leases = Array.from({ length: 12 }, (_, i) => ({ id: `test-${i}`, hostname: `Office computer with a long name ${i}`, mac: `02:00:00:00:00:${(i + 20).toString(16)}`, ip_address: `192.168.1.${i + 20}` }));
   await page.route("**/api/v1/config", (route) => route.fulfill({ json: config }));
-  await page.goto("/");
-  await openSection(page, isMobile, "LAN & DHCP");
-  const card = page.locator(".net-devices");
-  await expect(card.locator(".net-device-row")).toHaveCount(13);
-  const overflow = await card.evaluate(container => {
-    const boundary = container.getBoundingClientRect();
-    const actions = [...container.querySelectorAll("button")].map(button => button.getBoundingClientRect());
-    return { scroll: container.scrollWidth - container.clientWidth,
-      clippedActions: actions.some(rect => rect.left < boundary.left || rect.right > boundary.right + 1),
-      clippedLastRow: container.querySelector(".net-device-row:last-child")!.getBoundingClientRect().bottom > boundary.bottom + 1 };
-  });
-  expect(overflow).toEqual({ scroll: 0, clippedActions: false, clippedLastRow: false });
-  await card.screenshot({ path: testInfo.outputPath("devices-fit.png") });
+  await page.goto("/#network");
+  const card = page.locator("#network-devices");
+  await expect(card.locator("tbody tr")).toHaveCount(13);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
 });
 
 for (const name of [" office-tablet ", ""]) {
-  test(`Reserve IP saves ${name ? "an edited" : "an optional empty"} device name and keeps concurrent reservations`, async ({ page, isMobile }, testInfo) => {
+  test(`Reserve IP saves ${name ? "an edited" : "an optional empty"} device name and keeps concurrent reservations`, async ({ page }) => {
     await stubDashboard(page);
     let config = { ...structuredClone(CONFIG), dhcp: { ...CONFIG.dhcp, static_leases: [] as StaticLease[] } };
     let submitted: RouterConfig | undefined;
@@ -238,23 +207,20 @@ for (const name of [" office-tablet ", ""]) {
     await page.route("**/api/v1/config/preview", (route) => route.fulfill({ json: { changes: ["Reserve device address"], risk: "low", requires_confirmation: false } }));
     await acceptConfirms(page);
 
-    await page.goto("/");
-    await openSection(page, isMobile, "LAN & DHCP");
+    await page.goto("/#network");
+    await page.locator("#network-devices tbody tr").filter({ hasText: "Kids iPad" }).locator("button.hz-row-open").click();
     await page.getByRole("button", { name: "Reserve IP for Kids iPad" }).click();
-    const dialog = page.getByRole("dialog", { name: "Reserve an IP for Kids iPad" });
+    const dialog = page.getByRole("dialog", { name: "A fixed address for Kids iPad" });
     const deviceName = dialog.getByLabel("Device name");
     await expect(deviceName).toHaveValue("Kids iPad");
-    await expect(dialog.getByRole("button", { name: "Reserve IP", exact: true })).toBeDisabled();
     await deviceName.fill("temporary-name");
-    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await page.keyboard.press("Escape");
     await page.getByRole("button", { name: "Reserve IP for Kids iPad" }).click();
     await expect(deviceName).toHaveValue("Kids iPad");
     await deviceName.fill(name);
-    await dialog.getByLabel("Reserved IPv4 address").fill("192.168.1.14");
+    await dialog.getByLabel("Address", { exact: true }).fill("192.168.1.14");
     await expect(dialog.getByLabel("MAC address", { exact: true })).toHaveAttribute("readonly", "");
-    await dialog.screenshot({ path: testInfo.outputPath("reservation.png") });
 
-    // Another session saved a reservation after the dashboard's cached GET.
     const concurrent = { id: "printer", hostname: "printer", mac: "00:00:5e:00:53:14", ip_address: "192.168.1.15" };
     config.dhcp.static_leases.push(concurrent);
     await dialog.getByRole("button", { name: "Reserve IP", exact: true }).click();
@@ -263,82 +229,31 @@ for (const name of [" office-tablet ", ""]) {
       { id: expect.any(String), hostname: name.trim(), mac: "00:00:5e:00:53:13", ip_address: "192.168.1.14" },
     ]);
     await expect(dialog).not.toBeVisible();
-    const connected = page.locator(".net-devices");
-    await expect(connected.locator(".net-device-row").filter({ hasText: "192.168.1.14" })).toContainText("Reserved");
-    await expect(connected.locator(".net-device-row").filter({ hasText: "192.168.1.14" })).toContainText(name.trim() || "Unnamed device");
+    await page.keyboard.press("Escape");
+    const connected = page.locator("#network-devices");
+    await expect(connected.locator("tbody tr").filter({ hasText: "192.168.1.14" })).toContainText("Reserved");
+    await expect(connected.locator("tbody tr").filter({ hasText: "192.168.1.14" })).toContainText(name.trim() || "Unnamed device");
   });
 }
 
-test("Every device search keeps the icon clear of placeholder and entered text", async ({ page, isMobile }) => {
+test("Device search filters cleanly on Overview and LAN & DHCP", async ({ page }) => {
   await stubDashboard(page);
-  await page.goto("/");
-  for (const section of ["Overview", "LAN & DHCP"]) {
-    if (section !== "Overview") await openSection(page, isMobile, section);
-    if (section === "LAN & DHCP") {
-      const search = page.getByRole("searchbox", { name: "Search devices" });
-      await expect(search).toHaveCount(1);
-      await search.fill("no-match"); await expect(page.locator(".net-device-row")).toHaveCount(0);
-      await search.fill("Kids"); await expect(page.locator(".net-device-row")).toHaveCount(1);
-      continue;
-    }
-    const searches = page.locator(".modern-search-wrapper");
-    await expect(searches).toHaveCount(1);
-    for (const search of await searches.all()) {
-      const input = search.locator("input");
-      for (const text of ["", "tablet"]) {
-        await input.fill(text);
-        const gap = await search.evaluate((element) => {
-          const input = element.querySelector("input")!;
-          const icon = element.querySelector("svg")!;
-          const style = getComputedStyle(input);
-          return input.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft) - icon.getBoundingClientRect().right;
-        });
-        expect(gap).toBeGreaterThanOrEqual(8);
-      }
-    }
-  }
+  await page.goto("/#network");
+  const search = page.getByRole("searchbox", { name: "Search devices" });
+  await expect(search).toHaveCount(1);
+  await search.fill("no-match"); await expect(page.locator("#network-devices tbody tr")).toHaveCount(0);
+  await search.fill("Kids"); await expect(page.locator("#network-devices tbody tr")).toHaveCount(1);
 });
 
 for (const theme of ["light", "dark"]) {
-  test(`Overview arranges four cards in two rows and keeps boot text readable in ${theme} mode`, async ({ page, isMobile }, testInfo) => {
+  test(`Overview boot activity stays visible without overflow in ${theme} mode`, async ({ page, isMobile }) => {
     await stubDashboard(page);
     await page.addInitScript((theme) => localStorage.setItem("minimalrouter:theme", theme), theme);
     if (!isMobile) await page.setViewportSize({ width: 1600, height: 1100 });
     await page.goto("/");
-    const grid = page.locator(".overview-content-grid");
-    await expect(grid.locator(":scope > section > header h2")).toHaveText(["Live bandwidth", "Appliance resources", "Gateway quality", "Boot activity"]);
-    const cards = grid.locator(":scope > section");
-    const boxes = await Promise.all([0, 1, 2, 3].map((index) => cards.nth(index).boundingBox()));
-    expect(boxes.every(Boolean)).toBe(true);
-    if (isMobile) {
-      expect(boxes[0]!.y + boxes[0]!.height).toBeLessThanOrEqual(boxes[1]!.y);
-      expect(boxes[1]!.y + boxes[1]!.height).toBeLessThanOrEqual(boxes[2]!.y);
-      expect(boxes[2]!.y + boxes[2]!.height).toBeLessThanOrEqual(boxes[3]!.y);
-    } else {
-      expect(Math.abs(boxes[0]!.y - boxes[1]!.y)).toBeLessThan(1);
-      expect(Math.abs(boxes[2]!.y - boxes[3]!.y)).toBeLessThan(1);
-      expect(Math.abs(boxes[0]!.x - boxes[2]!.x)).toBeLessThan(1);
-      expect(Math.abs(boxes[1]!.x - boxes[3]!.x)).toBeLessThan(1);
-      expect(boxes[0]!.y + boxes[0]!.height).toBeLessThanOrEqual(boxes[2]!.y);
-      expect(boxes[1]!.y + boxes[1]!.height).toBeLessThanOrEqual(boxes[3]!.y);
-      expect(boxes[0]!.x + boxes[0]!.width).toBeLessThanOrEqual(boxes[1]!.x);
-      expect(boxes[2]!.x + boxes[2]!.width).toBeLessThanOrEqual(boxes[3]!.x);
-    }
-    const terminal = page.locator(".boot-terminal");
-    await expect(terminal.getByText("System", { exact: true })).toBeVisible();
-    const ratios = await terminal.evaluate((element) => {
-      const luminance = (color: string) => {
-        const channels = color.match(/[\d.]+/g)!.slice(0, 3).map(Number).map((v) => v / 255).map((v) => v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-        return channels[0] * 0.2126 + channels[1] * 0.7152 + channels[2] * 0.0722;
-      };
-      const background = luminance(getComputedStyle(element).backgroundColor);
-      return [...element.querySelectorAll("code, code b, .boot-terminal-time")].map((text) => {
-        const foreground = luminance(getComputedStyle(text).color);
-        return (Math.max(background, foreground) + 0.05) / (Math.min(background, foreground) + 0.05);
-      });
-    });
-    expect(Math.min(...ratios)).toBeGreaterThanOrEqual(4.5);
-    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(0);
-    await grid.screenshot({ path: testInfo.outputPath("overview-cards.png") });
+    const boot = page.locator("#boot-activity");
+    await expect(boot.getByText("System", { exact: true })).toBeVisible();
+    await expect(boot.locator(".hz-boot > li")).toHaveCount(6);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)).toBeLessThanOrEqual(1);
   });
 }

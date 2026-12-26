@@ -8,7 +8,7 @@
   <a href="#status"><img alt="Status: Beta" src="https://img.shields.io/badge/status-beta-blue" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml/badge.svg" /></a>
-  <a href="docs/releases/v0.5.1.md"><img alt="Beta candidate: v0.5.1" src="https://img.shields.io/badge/beta_candidate-v0.5.1-6b7280" /></a>
+  <a href="docs/releases/v0.6.0.md"><img alt="Beta candidate: v0.6.0" src="https://img.shields.io/badge/beta_candidate-v0.6.0-6b7280" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
 </p>
 
@@ -22,13 +22,22 @@
 </p>
 
 <p align="center">
-  <strong><a href="https://vladimirperovic.github.io/minimalrouter/">Try the interactive dashboard</a></strong><br />
-  Browser-only demo with synthetic data; no sign-in or router connection required.
+  <strong><a href="https://vladimirperovic.github.io/minimalrouter/">Try the interactive v0.6.0 dashboard demo</a></strong><br />
+  Browser-only demo with Horizon &amp; Silver looks and synthetic data; no sign-in or router connection required.
 </p>
 
 > The public demo runs entirely in the browser with synthetic documentation data.
 > It does not connect to a router, expose a management API, or contain real
 > credentials, addresses, or device information.
+
+<p align="center">
+  <a href="https://vladimirperovic.github.io/minimalrouter/"><img src="docs/screenshots/01-overview.png" alt="Minimal Router OS v0.6.0 Overview — Horizon light" width="49%" /></a>
+  <a href="https://vladimirperovic.github.io/minimalrouter/"><img src="docs/screenshots/15-overview-dark.png" alt="Minimal Router OS v0.6.0 Overview — Horizon dark" width="49%" /></a>
+</p>
+<p align="center">
+  <a href="docs/screenshots/04-firewall.png"><img src="docs/screenshots/04-firewall.png" alt="Minimal Router OS v0.6.0 Firewall with ordered rules and suggested blocks" width="49%" /></a>
+  <a href="docs/screenshots/08-wireguard.png"><img src="docs/screenshots/08-wireguard.png" alt="Minimal Router OS v0.6.0 WireGuard remote devices" width="49%" /></a>
+</p>
 
 ## A home router you can actually change
 
@@ -43,35 +52,35 @@ recoverable and fail-closed.
 
 <a id="status"></a>
 
-> **Beta — v0.5.1.** The preferred AMD64/Proxmox installation path is the
+> **Beta — v0.6.0.** The preferred AMD64/Proxmox installation path is the
 > **Golden Appliance ISO**. Alpine Linux, the matching `linux-lts` kernel and
 > modules, MinimalRouter, Dashboard and runtime packages are built in CI before
 > the user VM boots. The ISO verifies and flashes that prebuilt image, reboots,
 > then runs a short first-boot router configuration. Since v0.4.0, all router
 > executables build from Rust; Golden installations use Alpine 3.25 / Linux 7.3.
 > The image build rejects kernels older than the CVE-2026-98432 fix. Existing
-> appliances, v0.5.0 included, need the full signed distribution installer once
+> appliances, including v0.5.1 development builds, need the full signed distribution installer once
 > for the updated bootstrap tools; this does not upgrade their OS kernel. See
-> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v051).
+> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v060).
 > This remains a controlled-pilot Beta with console recovery available. See
 > [`docs/CURRENT_VALIDATION.md`](docs/CURRENT_VALIDATION.md).
 
-This checkout prepares v0.5.1; publication remains gated by the exact-commit
+This checkout prepares v0.6.0; publication remains gated by the exact-commit
 checks in [the validation record](docs/CURRENT_VALIDATION.md).
 
-## v0.5.1 quick start — Proxmox
+## v0.6.0 quick start — Proxmox
 
-After publication, download these assets from the **v0.5.1 GitHub release**:
+After publication, download these assets from the **v0.6.0 GitHub release**:
 
 ```text
-minimalrouter-0.5.1-amd64.iso
-minimalrouter-0.5.1-amd64.iso.sha256
+minimalrouter-0.6.0-amd64.iso
+minimalrouter-0.6.0-amd64.iso.sha256
 ```
 
 Verify before attaching the ISO:
 
 ```sh
-sha256sum -c minimalrouter-0.5.1-amd64.iso.sha256
+sha256sum -c minimalrouter-0.6.0-amd64.iso.sha256
 ```
 
 Create a QEMU/KVM VM with the currently proven target profile:
@@ -106,7 +115,7 @@ Serial:    ttyS0 @ 115200
 Full instructions, including the Proxmox VM profile:
 [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
 
-> The installer ISO contains BIOS and UEFI boot metadata, but the v0.5.1
+> The installer ISO contains BIOS and UEFI boot metadata, but the v0.6.0
 > **installed Golden target** required by end-to-end release qualification is the
 > SeaBIOS/MBR path. Do not claim UEFI installed-disk qualification yet.
 
@@ -155,13 +164,14 @@ signed distribution archive on an existing Alpine system*) and
 
 ## What it does
 
-- PPPoE WAN, DHCP/DNS, NAT and a default-deny firewall
-- WireGuard remote access with peer provisioning
+- PPPoE WAN, DHCP/DNS, NAT, default-deny firewall and ordered forwarding rules
+- Horizon and Silver dashboard themes (light &amp; dark), quick search (`Ctrl+K`) and mobile layout
+- WireGuard remote access with peer provisioning and local TOTP 2FA QR enrollment
 - Dynamic DNS via No-IP or Cloudflare
 - gateway latency, loss and reconnect monitoring with live bandwidth
-- connected-device list, DHCP reservations and Wake-on-LAN
-- per-device Internet pause controls and monthly traffic accounting
-- DNS filtering with per-device schedules
+- connected-device list, one-tap device actions, DHCP reservations and Wake-on-LAN
+- per-device Internet pause controls and monthly traffic accounting with CSV export
+- DNS filtering with per-device schedules and local DNS risk alerts
 - optional non-caching Squid proxy
 - QoS/SQM shaping with CAKE or fq_codel
 - optional Wi-Fi access point on supported hardware

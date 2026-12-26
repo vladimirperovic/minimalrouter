@@ -29,6 +29,20 @@ export type PortForwardRule = {
   enabled: boolean;
 };
 
+/** A separate network on its own port. Only `allow_from` may reach the one service in it. */
+export type ExtraNetwork = {
+  id: string;
+  name: string;
+  interface: string;
+  cidr: string;
+  router_address?: string;
+  dst_ip: string;
+  dst_port: number;
+  protocol?: string;
+  allow_from: string[];
+  enabled: boolean;
+};
+
 export type RouterConfig = {
   revision: number;
   updated_at: string;
@@ -74,6 +88,9 @@ export type RouterConfig = {
       scope?: "wan" | "all";
       preset_id?: string;
     }>;
+    extra_lans?: ExtraNetwork[];
+    /** "listed" once the rules were put in order: the first one that matches decides. */
+    rule_order?: "listed" | "";
   };
   wireguard: {
     enabled: boolean;

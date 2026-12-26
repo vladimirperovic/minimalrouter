@@ -50,110 +50,98 @@ async function fixture(page: Page) {
   return { mutations, fail: () => { unavailable = true; }, stale: () => { stale = true; } };
 }
 
-test("sidebar services distinguish enabled configuration from measured runtime", async ({ page }) => {
+test("service pages distinguish enabled configuration from measured runtime", async ({ page }) => {
   await fixture(page);
   const config = structuredClone(CONFIG);
   config.wifi.enabled = true; config.squid_proxy.enabled = true; config.cloudflare.ddns_enabled = true;
   await page.route("**/api/v1/config", route => route.fulfill({ contentType: "application/json", body: JSON.stringify(config) }));
   await page.route("**/api/v1/system", route => route.fulfill({ contentType: "application/json", body: JSON.stringify({ ...SYSTEM, runtime: { available: true, wan_connected: false, ddns: { running: true } } }) }));
   await page.goto("/#network");
-  await expect(page.locator("#network .net-facts")).toContainText("DNS health");
-  await expect(page.locator("#network")).toContainText("Upstreams use plain DNS");
+  await expect(page.locator("#network")).toContainText("Names");
+  await expect(page.locator("#network")).toContainText("Answering");
   await page.goto("/#cloudflare");
-  await expect(page.locator("#cloudflare .subpage-hero-head")).toContainText("Service running");
-  await expect(page.locator("#cloudflare .subpage-hero-head")).not.toContainText("In sync");
+  await expect(page.locator("#cloudflare .hz-scene")).toContainText("Service running");
+  await expect(page.locator("#cloudflare .hz-scene")).not.toContainText("In sync");
   await page.goto("/#wifi");
-  await expect(page.locator("#wifi .subpage-hero-head")).toContainText("Wi-Fi Enabled");
+  await expect(page.locator("#wifi .hz-scene")).toContainText("Wi-Fi Enabled");
   await page.goto("/#squid");
-  await expect(page.locator("#squid .subpage-hero-facts")).toContainText("runtime status not measured here");
-  await expect(page.locator("#squid .subpage-hero-facts")).not.toContainText("Running");
+  await expect(page.locator("#squid .hz-scene")).toContainText("Proxy Enabled");
+  await expect(page.locator("#squid .hz-scene")).not.toContainText("Running");
 });
 
-test("the narrow-screen menu keeps DNS Activity centred beside its alert count", async ({ page, isMobile }) => {
-  test.skip(!isMobile, "the centred drawer exists only on narrow screens");
+test("navigation indicates unread DNS alerts on desktop and mobile", async ({ page, isMobile }) => {
   await fixture(page);
-  await page.goto("/");
-  await page.locator(".mobile-navigation-toggle").click();
-  await expect(page.locator(".dashboard-sidebar")).toHaveClass(/is-open/);
-  await expect(page.locator(".dashboard-navigation .dns-risk-nav-count")).toHaveText("27");
-
-  // The count used to push its label 56 px off the column every other label sits on.
-  const rows = await page.evaluate(() => [...document.querySelectorAll(".dashboard-navigation a")]
-    .filter((link) => (link as HTMLElement).offsetWidth > 0)
-    .map((link) => {
-      const row = link.getBoundingClientRect();
-      const label = link.querySelector("span")!.getBoundingClientRect();
-      const count = link.querySelector(".dns-risk-nav-count")?.getBoundingClientRect();
-      return { name: link.querySelector("span")!.textContent, offset: (label.left + label.right) / 2 - (row.left + row.right) / 2, gap: count ? count.left - label.right : null };
-    }));
-  for (const row of rows) expect(Math.abs(row.offset), `${row.name} is off centre`).toBeLessThanOrEqual(1);
-  const dns = rows.find((row) => row.name === "DNS Activity");
-  expect(dns?.gap).not.toBeNull();
-  expect(dns!.gap!).toBeGreaterThanOrEqual(4);
-  expect(dns!.gap!).toBeLessThanOrEqual(12);
+  await page.goto("/#overview");
+  if (isMobile) {
+    const tab = page.getByRole("navigation", { name: "Router places" }).locator('a[href="#traffic"]');
+    await expect(tab.locator("i")).toBeVisible();
+  } else {
+    const nav = page.getByRole("navigation", { name: "Router sections" });
+    await expect(nav.locator('a[href="#traffic"] .hz-badge')).toHaveText("27");
+  }
 });
 
-for (const design of ["noema", "studio"]) for (const dark of [false, true]) {
+for (const design of ["horizon", "silver"]) for (const dark of [false, true]) {
   test(`${design} ${dark ? "dark" : "light"}: network alerts, actions, pagination and retained device options`, async ({ page, browserName }) => {
-    // CI traces show successful Linux WebKit clicks taking 3–8 seconds. The
-    // full alert lifecycle needs more than the default 30-second test budget.
-    // Retain every interaction, actionability check and five-second assertion.
     if (browserName === "webkit" && process.platform === "linux") test.setTimeout(90_000);
     await page.addInitScript(({ design, dark }) => { localStorage.setItem("minimalrouter:design", design); localStorage.setItem("minimalrouter:theme", dark ? "dark" : "light"); }, { design, dark });
     const state = await fixture(page);
     const errors: string[] = []; page.on("pageerror", e => errors.push(e.message));
     await page.goto("/#security");
-    await expect(page.getByLabel("DNS risk overview")).toContainText("27 new DNS risk alerts");
-    await page.getByRole("button", { name: "Open DNS alerts" }).click();
-    const panel = page.getByRole("article", { name: "DNS risk alerts" });
+    await expect(page.getByText("27 new DNS alerts")).toBeVisible();
+    await page.getByRole("link", { name: "Review in DNS Activity" }).click();
+    const panel = page.locator("#dns-alerts");
     await expect(panel).toContainText("does not prove someone visited");
-    await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(25);
-    await panel.getByRole("button", { name: "Next alerts" }).click();
-    await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(2);
-    await panel.getByRole("button", { name: "Previous alerts" }).click();
+    await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(10);
+    await panel.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(10);
+    await panel.getByRole("button", { name: "Next", exact: true }).click();
+    await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(7);
+    await panel.getByRole("button", { name: "Previous", exact: true }).click();
+    await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(10);
     await page.getByLabel("Alert category").selectOption("adult");
-    await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(1);
-    await panel.getByRole("button", { name: "Mark reviewed", exact: true }).click();
-    await expect(panel).toContainText("No new matching alerts");
-    await page.getByLabel("Alert view").selectOption("all");
-    await expect(panel.locator(".dns-risk-alerts")).toContainText("Reviewed");
+    await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(1);
+    await panel.getByRole("button", { name: "Mark reviewed: risk-1.example", exact: true }).click();
+    await expect(panel).toContainText("No new alerts from this list");
+    await panel.getByRole("button", { name: "All", exact: true }).click();
+    await expect(panel.getByRole("list", { name: "DNS alerts" })).toContainText("Reviewed");
     await acceptConfirms(page);
-    await panel.getByRole("button", { name: "Ignore domain/category" }).click();
-    await expect(panel).toContainText("Ignored by exception");
-    await panel.getByText("Category lists & exceptions", { exact: true }).click();
-    await expect(panel.locator(".dns-risk-exceptions")).toContainText("risk-1.example");
-    await panel.getByRole("button", { name: "Remove exception" }).click();
-    await expect(panel).toContainText("No exceptions.");
-    await panel.getByRole("button", { name: "Update category lists" }).click();
-    await expect(panel).toContainText("List update queued");
+    await panel.getByRole("button", { name: "Ignore risk-1.example", exact: true }).click();
+    await expect(panel).toContainText("Ignored");
+    const ignored = page.locator("#dns-ignored");
+    await expect(ignored).toContainText("risk-1.example");
+    await ignored.getByRole("button", { name: "Raise alerts for risk-1.example again", exact: true }).click();
+    await expect(ignored).toContainText("Nothing is ignored");
+    await page.locator("#dns-risk-lists").getByRole("button", { name: "Update lists", exact: true }).click();
+    await expect(page.getByText("The lists are being updated")).toBeVisible();
     await page.getByLabel("Device", { exact: true }).selectOption("192.0.2.1");
     await expect(page.getByLabel("Device", { exact: true }).locator("option")).toHaveCount(3);
     await page.getByLabel("Device", { exact: true }).selectOption("192.0.2.2");
     expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
-    await page.screenshot({ path: test.info().outputPath("dns-alerts.png"), fullPage: true });
     await page.getByRole("button", { name: "Delete history", exact: true }).click();
-    await expect(panel).toContainText("No matching alerts");
+    await expect(panel).toContainText("No new alerts");
+    await expect(panel).not.toContainText("risk-1.example");
     expect(state.mutations.every(path => path.includes("/dns-activity/"))).toBe(true);
     expect(errors).toEqual([]);
   });
 }
 
-test("risk alerts link IPv4 clients to the inventory without exposing addresses in history", async ({ page }) => {
+test("risk alerts open IPv4 clients in a device window without exposing addresses in history", async ({ page }) => {
   const state = await fixture(page);
   await page.route("**/api/v1/dns-activity/alerts?*", async route => {
     const alert = { id: 1, domain: "example.org", category: "adult", severity: "warning", first_seen: 1791417600,
       last_seen: 1791417660, lookups: 1, acknowledged_at: 0, ignored: false };
-    await route.fulfill({ json: { total: 2, offset: 0, limit: 25, alerts: [
+    await route.fulfill({ json: { total: 2, offset: 0, limit: 10, alerts: [
       { ...alert, last_address: "192.168.1.42" }, { ...alert, id: 2, last_address: "2001:db8::5" },
     ] } });
   });
   await page.goto("/#dns-activity");
-  const alerts = page.locator(".dns-risk-alerts");
+  const alerts = page.locator("#dns-alerts");
   await expect(alerts).toContainText("2001:db8::5");
-  await expect(alerts.getByRole("link", { name: "2001:db8::5" })).toHaveCount(0);
-  await alerts.getByRole("link", { name: "192.168.1.42" }).click();
-  await expect(page.getByLabel("Search devices", { exact: true })).toHaveValue("192.168.1.42");
-  await expect(page).toHaveURL(/\/#network$/);
+  await expect(alerts.getByRole("button", { name: "2001:db8::5" })).toHaveCount(0);
+  await alerts.getByRole("button", { name: "192.168.1.42" }).click();
+  await expect(page.getByRole("dialog", { name: /192\.168\.1\.42/ })).toBeVisible();
+  await expect(page).toHaveURL(/\/#dns-activity$/);
   expect(state.mutations).toEqual([]);
 });
 
@@ -165,62 +153,58 @@ test("DNS site search keeps working when recent lookups fail and does not fetch 
     await route.fulfill({ status: 503, json: { error: "unavailable" } });
   });
   await page.goto("/#dns-activity");
-  const recent = page.locator(".dns-activity-recent");
+  const recent = page.locator("#dns-recent");
   await expect(recent).toContainText("Recent lookups are unavailable");
   const filtered = page.waitForRequest(req => new URL(req.url()).searchParams.get("q") === "example.org");
-  await page.getByLabel("Filter sites").fill("example.org");
+  await page.getByLabel("Search sites").fill("example.org");
   await filtered;
-  await expect(page.getByText("No sites match the filter.")).toBeVisible();
+  await expect(page.getByText("No site matches this search.")).toBeVisible();
   expect(requests).toBe(1);
   await page.route("**/dns-activity?*", route => route.fulfill({ json: { available: true, enabled: true, points: [], sites: [], period: "today" } }));
-  await page.getByLabel("Filter sites").clear();
-  await expect(page.getByText(/DNS activity data is incomplete/)).toBeVisible();
+  await page.getByRole("button", { name: "Refresh", exact: true }).click();
+  await expect(page.getByText(/DNS history is unavailable or incomplete/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Delete history" })).toBeVisible();
 });
 
 test("DNS custom retention persists and shortening it requires confirmation", async ({ page }) => {
   const state = await fixture(page);
   await page.goto("/#dns-activity");
-  const retention = page.getByRole("combobox", { name: "Retention", exact: true });
-  await retention.selectOption("custom");
   const days = page.getByLabel("Days to keep");
   await days.fill("3");
   await onConfirm(page, () => false, { once: true });
-  await page.getByRole("button", { name: "Save retention" }).click();
+  await page.locator("#dns-recording").getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.locator("dialog[open]")).toHaveCount(0);
   await expect(days).toHaveValue("3");
   expect(state.mutations).toEqual([]);
   await acceptConfirms(page);
-  await page.getByRole("button", { name: "Save retention" }).click();
-  await expect(retention).toHaveValue("3");
+  await page.locator("#dns-recording").getByRole("button", { name: "Save", exact: true }).click();
+  await expect(days).toHaveValue("3");
   await page.reload();
-  await expect(retention).toHaveValue("3");
-  await expect(page.getByText("Keep 3 days", { exact: true })).toHaveCount(1);
+  await expect(days).toHaveValue("3");
   expect(state.mutations).toEqual(["PUT /api/v1/dns-activity/settings"]);
 });
 
 test("stale sources and failed monitoring never report safe traffic or retain old alert counts", async ({ page }) => {
   await page.clock.install();
   const state = await fixture(page); await page.goto("/#dns-activity");
-  const panel = page.getByRole("article", { name: "DNS risk alerts" });
-  await expect(panel).toContainText("Monitoring");
+  const panel = page.locator("#dns-alerts");
+  await expect(page.locator("#dns-activity .hz-scene")).toContainText("Watching all lists");
   state.stale(); await page.clock.fastForward(61000);
   await expect(panel).toContainText("Coverage is incomplete.");
   state.fail(); await page.clock.fastForward(61000);
-  await expect(panel.getByRole("alert")).toBeVisible();
-  await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(0);
-  await expect(page.locator(".dns-risk-nav-count")).toHaveCount(0);
+  await expect(panel.getByText("The alerts are unavailable")).toBeVisible();
+  await expect(panel.getByRole("list", { name: "DNS alerts" })).toHaveCount(0);
+  await expect(page.locator(".hz-badge")).toHaveCount(0);
 });
 
 test("disabling recording hides risk history and leaves exception controls accessible", async ({ page }) => {
   await fixture(page); await page.goto("/#dns-activity");
-  const panel = page.getByRole("article", { name: "DNS risk alerts" });
-  await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(25);
+  const panel = page.locator("#dns-alerts");
+  await expect(panel.getByRole("list", { name: "DNS alerts" }).locator("> li")).toHaveCount(10);
   await acceptConfirms(page);
   await page.getByLabel("Record DNS activity", { exact: true }).click();
   await expect(page.getByLabel("Record DNS activity", { exact: true })).not.toBeChecked();
-  await expect(panel).toContainText("Recording off");
-  await expect(panel.locator(".dns-risk-alerts > li")).toHaveCount(0);
-  await panel.getByText("Category lists & exceptions", { exact: true }).click();
-  await expect(panel.getByRole("button", { name: "Update category lists" })).toBeDisabled();
+  await expect(page.locator("#dns-activity .hz-scene")).toContainText("Recording is off");
+  await expect(panel).toHaveCount(0);
+  await expect(page.locator("#dns-risk-lists").getByRole("button", { name: "Update lists", exact: true })).toBeDisabled();
 });

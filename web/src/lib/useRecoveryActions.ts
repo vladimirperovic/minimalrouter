@@ -2,12 +2,12 @@ import { useCallback, useEffect, useRef, useState, type FormEvent } from "react"
 import type { PendingTransaction, Snapshot } from "../api-types";
 import { apiFetch, responseError } from "./api";
 import { publishAppliedTransaction } from "./configuration";
-import { checkedPreview, downloadRecoveryFile, type RecoveryPreview } from "./recovery";
+import { checkedPreview, downloadRecoveryFile, recoveryDate, snapshotName, type RecoveryPreview } from "./recovery";
 import { confirmAction } from "./confirmAction";
 
-export function useRecoveryActions(refresh: () => void, onError: (message: string) => void) {
+/** Everything that saves or brings back settings. One restore at a time, and nothing arrives after the page was left. */
+export function useRecoveryActions(refresh: () => void, onError: (message: string) => void, tell: (message: string) => void) {
   const [busy, setBusy] = useState("");
-  const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<RecoveryPreview | null>(null);
   const [flowStarted, setFlowStarted] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -35,41 +35,41 @@ export function useRecoveryActions(refresh: () => void, onError: (message: strin
     request.current?.abort();
     const controller = new AbortController(); request.current = controller;
     const current = () => mounted.current && request.current === controller && !controller.signal.aborted;
-    setBusy(kind); setNotice(""); onError("");
+    setBusy(kind); onError("");
     if (source) { setPreview(null); setFlowStarted(true); }
     try {
       const response = await apiFetch(path, { ...init, cache: "no-store", signal: controller.signal });
-      if (!response.ok) throw new Error(await responseError(response, "Recovery request failed"));
+      if (!response.ok) throw new Error(await responseError(response, "The router did not answer this request."));
       if (source) {
         const body = await response.json() as RecoveryPreview;
         if (current()) setPreview(checkedPreview(body, source));
       } else {
         const blob = await response.blob();
-        if (current()) { downloadRecoveryFile(blob, "minimalrouter-diagnostics.json"); setNotice("Diagnostic report downloaded. Review its private network details before sharing."); }
+        if (current()) { downloadRecoveryFile(blob, "minimalrouter-diagnostics.json"); tell("The report is downloaded. Read it before you share it."); }
       }
-    } catch (error) { if (current()) { if (source) setFlowStarted(false); onError(error instanceof Error ? error.message : "Recovery request failed"); } }
+    } catch (error) { if (current()) { if (source) setFlowStarted(false); onError(error instanceof Error ? error.message : "The router did not answer this request."); } }
     finally { if (current()) { request.current = null; setBusy(""); } }
   }
 
   async function write(kind: string, task: () => Promise<void>) {
     if (writing.current) return;
     writing.current = true; request.current?.abort(); request.current = null;
-    setBusy(kind); setNotice(""); onError("");
+    setBusy(kind); onError("");
     try { await task(); }
-    catch (error) { if (mounted.current) onError(error instanceof Error ? error.message : "Recovery operation failed"); }
+    catch (error) { if (mounted.current) onError(error instanceof Error ? error.message : "The router did not complete this."); }
     finally { writing.current = false; if (mounted.current) { setBusy(""); refresh(); } }
   }
 
   async function post(path: string, body?: unknown) {
     const response = await apiFetch(path, { method: "POST", ...(body === undefined ? {} : { headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }) });
-    if (!response.ok) throw new Error(await responseError(response, "Recovery operation failed"));
+    if (!response.ok) throw new Error(await responseError(response, "The router did not complete this."));
     return response;
   }
 
   function selectedFile(form: FormData, key: string, maxMiB: number): File {
     const file = form.get(key);
-    if (!(file instanceof File) || file.size === 0) throw new Error("Choose a backup file first.");
-    if (file.size > maxMiB * 1024 * 1024) throw new Error(`File exceeds the ${maxMiB} MiB safety limit.`);
+    if (!(file instanceof File) || file.size === 0) throw new Error("Choose a file first.");
+    if (file.size > maxMiB * 1024 * 1024) throw new Error(`The file is larger than ${maxMiB} MB, so it cannot be right.`);
     return file;
   }
 
@@ -94,7 +94,7 @@ export function useRecoveryActions(refresh: () => void, onError: (message: strin
     try {
       const file = selectedFile(form, "pfsense_xml", 8);
       const wan = String(form.get("target_wan") ?? "").trim(), lan = String(form.get("target_lan") ?? "").trim();
-      if (!wan || !lan || wan === lan) throw new Error("Choose distinct target WAN and LAN interfaces.");
+      if (!wan || !lan || wan === lan) throw new Error("The Internet and the local network need two different ports.");
       // Passing the File directly keeps the complete operation abortable.
       await read("pfsense-preview", `/api/v1/import/pfsense/preview?${new URLSearchParams({ wan, lan })}`, { method: "POST", headers: { "Content-Type": "application/xml" }, body: file }, "pfsense");
     } catch (error) { clearPreview(); onError((error as Error).message); }
@@ -108,13 +108,13 @@ export function useRecoveryActions(refresh: () => void, onError: (message: strin
     await write("backup-export", async () => {
       const response = await post("/api/v1/backup/export", { current_password: password });
       const blob = await response.blob();
-      if (mounted.current) { downloadRecoveryFile(blob, "minimalrouter-backup.mrbak"); setNotice("Encrypted backup downloaded. Keep this file and the password used to create it somewhere safe."); }
+      if (mounted.current) { downloadRecoveryFile(blob, "minimalrouter-backup.mrbak"); tell("The backup is downloaded. Keep it away from this router, together with the password."); }
     });
   }
 
   async function applyPreview() {
     if (!preview || !preview.assessment.can_apply || (preview.expires_at && Date.parse(preview.expires_at) <= Date.now())) return;
-    if (!await confirmAction("Apply the reviewed configuration? Confirm any network change before the rollback deadline. DNS restoration is a separate step.", { title: "Apply reviewed configuration", confirmLabel: "Apply configuration" })) return;
+    if (!await confirmAction("The settings of the router are replaced with the ones you reviewed. A snapshot of the current ones is kept.", { title: "Replace the settings?", confirmLabel: "Restore" })) return;
     const chosen = preview;
     setPreview(null); // Import tokens are single-use, including rejected applies.
     await write("apply", async () => {
@@ -122,42 +122,42 @@ export function useRecoveryActions(refresh: () => void, onError: (message: strin
         ? await post(`/api/v1/snapshots/${encodeURIComponent(chosen.snapshot_id!)}/restore`, { expected_revision: chosen.base_revision })
         : await post(`/api/v1/import/${chosen.source}/${encodeURIComponent(chosen.import_id!)}/apply`);
       const transaction = await response.json() as PendingTransaction;
-      if (!transaction.id || !["Committed", "AwaitingConfirmation"].includes(transaction.state)) throw new Error("Restore response is incomplete. Check Recovery status before retrying.");
+      if (!transaction.id || !["Committed", "AwaitingConfirmation"].includes(transaction.state)) throw new Error("The router did not say how the restore ended. Look at its state before you try again.");
       const error = await publishAppliedTransaction(transaction);
       if (mounted.current) {
         if (error) onError(error);
         // The live banner and restore progress own provisional state. A static
         // notice would keep asking for confirmation even after rollback.
-        if (transaction.state === "Committed") setNotice("Configuration restored. Check the recovery progress for any remaining DNS step.");
+        if (transaction.state === "Committed") tell("The settings are restored.");
       }
     });
   }
 
   async function createSnapshot(event: FormEvent<HTMLFormElement>) {
     event.preventDefault(); const element = event.currentTarget, label = String(new FormData(element).get("label") ?? "").trim();
-    await write("snapshot-create", async () => { await post("/api/v1/snapshots", { label }); if (mounted.current) { element.reset(); setNotice("Configuration snapshot created."); } });
+    await write("snapshot-create", async () => { await post("/api/v1/snapshots", { label }); if (mounted.current) { element.reset(); tell("Snapshot saved."); } });
   }
 
   async function deleteSnapshot(snapshot: Snapshot) {
-    if (!await confirmAction(`Delete snapshot “${snapshot.label || snapshot.id}”? This restore point cannot be recovered.`, { title: "Delete snapshot", confirmLabel: "Delete snapshot", danger: true })) return;
+    if (!await confirmAction(`${snapshotName(snapshot)}, ${recoveryDate(snapshot.created_at)}. A deleted snapshot cannot be brought back.`, { title: "Delete this snapshot?", confirmLabel: "Delete", danger: true })) return;
     if (preview?.snapshot_id === snapshot.id) setPreview(null);
     await write("snapshot-delete", async () => {
       const response = await apiFetch(`/api/v1/snapshots/${encodeURIComponent(snapshot.id)}`, { method: "DELETE" });
-      if (!response.ok) throw new Error(await responseError(response, "Snapshot deletion failed"));
-      if (mounted.current) setNotice("Snapshot deleted.");
+      if (!response.ok) throw new Error(await responseError(response, "The snapshot was not deleted."));
+      if (mounted.current) tell("Snapshot deleted.");
     });
   }
 
   async function continueDNS(id: string) {
-    await write("dns", async () => { await post(`/api/v1/recovery/operations/${encodeURIComponent(id)}/dns`); if (mounted.current) setNotice("DNS policy restoration requested. Waiting for the verified result…"); });
+    await write("dns", async () => { await post(`/api/v1/recovery/operations/${encodeURIComponent(id)}/dns`); if (mounted.current) tell("DNS protection is being restored."); });
   }
 
   async function dismiss(id: string) {
-    if (!await confirmAction("Dismiss the remaining DNS restoration? The current DNS policy will remain in place.", { title: "Dismiss DNS restoration", confirmLabel: "Dismiss" })) return;
+    if (!await confirmAction("The policy from the backup is not restored. The DNS Filter keeps the one it has now.", { title: "Keep the current DNS policy?", confirmLabel: "Keep the current one" })) return;
     await write("dismiss", async () => { await post(`/api/v1/recovery/operations/${encodeURIComponent(id)}/dismiss`); });
   }
 
-  return { busy, notice, preview, flowStarted, clearPreview, previewBackup, previewPfSense, exportBackup, applyPreview, createSnapshot, deleteSnapshot, continueDNS, dismiss,
+  return { busy, preview, flowStarted, clearPreview, previewBackup, previewPfSense, exportBackup, applyPreview, createSnapshot, deleteSnapshot, continueDNS, dismiss,
     previewSnapshot: (id: string) => read("snapshot-preview", `/api/v1/snapshots/${encodeURIComponent(id)}/preview`, {}, "snapshot"),
     downloadDiagnostics: () => read("diagnostics", "/api/v1/system/diagnostics", {}),
   };

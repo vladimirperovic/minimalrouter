@@ -69,28 +69,34 @@ test("read-only sign-in survives reload, keeps inspection available and ends at 
   const banner = page.getByText(/Read-only session\. Sign out/);
   await expect(banner).toBeVisible();
   expect(readOnly).toBe(true);
-  await expect(page.getByRole("button", { name: "Add restriction" })).toBeDisabled();
-  await expect(page.locator('#squid input[name="port"]')).toBeDisabled();
+  const inspect = async (name: string, field: string) => {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByRole("dialog").getByLabel(field, { exact: true })).toBeDisabled();
+    await page.keyboard.press("Escape");
+  };
+  await expect(page.getByRole("button", { name: "Add a device" })).toBeDisabled();
+  await inspect("Change Port and sign-in", "Port");
   await page.reload();
   await expect(banner).toBeVisible();
   await page.goto("/#network");
-  await expect(page.getByRole("button", { name: "Add reservation", exact: true })).toBeDisabled();
-  await expect(page.locator('[name="lease_time"]')).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Reserve an address", exact: true })).toBeDisabled();
+  await inspect("Change Automatic addresses", "Lease time");
   await page.goto("/#wifi");
-  await expect(page.locator('[name="ssid"]')).toBeDisabled();
-  await expect(page.locator('[name="band"]')).toBeDisabled();
+  await inspect("Change Name", "Name of the network (SSID)");
+  await inspect("Change Band and channel", "Radio interface");
   await page.goto("/#wireguard");
-  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeDisabled();
-  await expect(page.locator("#wg-device-name")).toBeDisabled();
-  await page.getByRole("button", { name: "More info" }).click();
+  await expect(page.getByRole("button", { name: "Add a device" })).toBeDisabled();
+  await page.getByRole("button", { name: "Manage Desk" }).click();
+  await expect(page.getByRole("button", { name: "Delete device" })).toBeDisabled();
   await page.getByRole("button", { name: "Close device details" }).click();
   await page.getByTitle("Account", { exact: true }).click();
-  await expect(page.getByRole("button", { name: "Change password" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Change password" })).toHaveCount(0);
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(mode).not.toBeChecked();
   await page.getByLabel("Password").fill("example-password");
   await login.click();
-  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeEnabled();
+  await page.getByRole("button", { name: "Manage Desk" }).click();
+  await expect(page.getByRole("button", { name: "Delete device" })).toBeEnabled();
   await expect(banner).toHaveCount(0);
   expect(readOnly).toBe(false);
   expect(r.writes).toEqual([]);
@@ -106,7 +112,7 @@ test("read-only sign-in ends an unexpected administrator session on older firmwa
   await page.getByLabel("Password").fill("example-password");
   await page.getByRole("button", { name: "Sign in" }).click();
   await expect(page.getByRole("alert")).toContainText("did not confirm a read-only session");
-  await expect(page.locator(".dashboard-app")).toHaveCount(0);
+  await expect(page.locator("#dashboard-title")).toHaveCount(0);
   expect(r.writes.map(write => write.path)).toEqual(["/api/v1/auth/logout"]);
 });
 
@@ -115,10 +121,11 @@ test("Squid client restrictions use LAN addresses and the normal change preview"
   Object.assign(r.config.dhcp, { static_leases: [{ id: "desk", hostname: "Desk", mac: "02:00:00:00:00:44", ip_address: "192.168.1.44" }] });
   Object.assign(r.config.squid_proxy, { password: "[REDACTED]" });
   await page.goto("/#squid");
-  const panel = page.getByRole("region", { name: "Restricted clients" });
-  const ip = panel.getByLabel("Client IPv4 address");
+  const open = page.getByRole("button", { name: "Add a device" });
+  await open.click();
+  const panel = page.getByRole("dialog");
+  const ip = panel.getByLabel("Address", { exact: true });
   const add = panel.getByRole("button", { name: "Add restriction" });
-  await page.locator('[name="username"]').fill("unsaved-user");
   for (const address of ["192.168.2.3", "192.168.1.1", "192.168.1.255"]) {
     await ip.fill(address);
     await add.click();
@@ -137,34 +144,42 @@ test("Squid client restrictions use LAN addresses and the normal change preview"
   await add.click();
   const client = { ip_address: "192.168.1.44", hostname: "Desk", enabled: true };
   await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([client]);
+  await expect(panel).toBeHidden();
+  await open.click();
   await expect(ip).toHaveValue("");
   expect(r.config.squid_proxy).toMatchObject({ password: "[REDACTED]", enabled: false, username: "proxyadmin" });
-  await expect(page.locator('[name="username"]')).toHaveValue("unsaved-user");
   await ip.fill(client.ip_address);
   await add.click();
   await expect(panel.getByRole("alert")).toContainText("already");
+  await page.keyboard.press("Escape");
+  await expect(panel).toBeHidden();
   await page.reload();
-  await panel.getByRole("button", { name: "Disable restriction for 192.168.1.44" }).click();
+  const restrict = page.getByRole("switch", { name: "Restriction for 192.168.1.44" });
+  await restrict.click();
   await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([{ ...client, enabled: false }]);
-  await panel.getByRole("button", { name: "Enable restriction for 192.168.1.44" }).click();
+  await expect(restrict).not.toBeChecked();
+  await restrict.click();
   await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([client]);
-  await panel.getByRole("button", { name: "Remove restriction for 192.168.1.44" }).click();
+  await expect(restrict).toBeChecked();
+  await page.getByRole("button", { name: "Remove restriction for 192.168.1.44" }).click();
   await expect.poll(() => r.config.squid_proxy.restricted_ips).toEqual([]);
   expect(r.writes.map(w => w.path.split("/").pop())).toEqual(["preview", ...Array(4).fill(["preview", "config"]).flat()]);
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 });
 
-for (const [section, key, name, setting] of [
-  ["squid", "squid_proxy", "password", "password"],
-  ["wifi", "wifi", "passphrase", "passphrase"],
-  ["cloudflare", "cloudflare", "credential", "api_token"],
+for (const [section, key, name, setting, opener, label] of [
+  ["squid", "squid_proxy", "New password", "password", "Change Port and sign-in", "Save settings"],
+  ["wifi", "wifi", "New password", "passphrase", "Change Password", "Save password"],
+  ["cloudflare", "cloudflare", "Password or DDNS key", "api_token", "Set up Name and provider", "Save settings"],
 ] as const) {
   test(`Service settings preserve exact values and clear saved secrets on ${section}`, async ({ page }) => {
     const r = await router(page);
     Object.assign(r.config[key], { [setting]: "[REDACTED]" });
     await page.goto("/#" + section);
-    const input = page.locator(`[name="${name}"]`);
-    const save = page.getByRole("button", { name: "Save settings", exact: true });
+    const open = page.getByRole("button", { name: opener, exact: true });
+    await open.click();
+    const input = page.getByLabel(name, { exact: true });
+    const save = page.getByRole("button", { name: label, exact: true });
     const value = " test-only-1234 ";
     await input.fill(value);
     await onConfirm(page, () => false, { once: true });
@@ -175,10 +190,14 @@ for (const [section, key, name, setting] of [
     await acceptConfirms(page);
     await save.click();
     await expect.poll(() => r.writes.find(w => w.path === "/api/v1/config")?.body[key][setting]).toBe(value);
+    await expect(save).toBeHidden();
+    await open.click();
     await expect(input).toHaveValue("");
     if (section === "wifi") {
-      await page.locator('[name="ssid"]').fill(" Test LAN ");
-      await save.click();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: "Change Name", exact: true }).click();
+      await page.getByLabel("Name of the network (SSID)").fill(" Test LAN ");
+      await page.getByRole("button", { name: "Save name" }).click();
       await expect.poll(() => r.config.wifi.ssid).toBe(" Test LAN ");
       expect(r.config.wifi).toMatchObject({ passphrase: "[REDACTED]" });
     }
@@ -187,6 +206,7 @@ for (const [section, key, name, setting] of [
 
 test("QoS rejects incomplete speed results and applies suggestions only on confirmation", async ({ page }) => {
   const r = await router(page);
+  Object.assign(r.config.qos, { algorithm: "fq_codel", download_limit_mbps: 77 });
   let result = {};
   await page.route("**/api/v1/qos/speedtest", route => route.fulfill({ json: result }));
   await page.goto("/#qos");
@@ -196,59 +216,73 @@ test("QoS rejects incomplete speed results and applies suggestions only on confi
   result = { download_mbps: 200, upload_mbps: 50, suggested_download_mbps: 180, suggested_upload_mbps: 45 };
   await run.click();
   const apply = page.getByRole("button", { name: "Apply suggested and enable QoS" });
-  const down = page.locator('[name="download_limit_mbps"]');
-  await down.fill("77");
-  await page.locator('[name="algorithm"]').selectOption("fq_codel");
+  const original = structuredClone(r.config.qos);
   await onConfirm(page, () => false, { once: true });
   await apply.click();
   await expect.poll(() => r.writes.length).toBe(1);
   await expect(apply).toBeEnabled();
-  await expect(down).toHaveValue("77");
+  expect(r.config.qos).toEqual(original);
+  await expect(page.getByText(/77 down, 20 up/)).toBeVisible();
   expect(r.config.qos.enabled).toBe(false);
   await acceptConfirms(page);
   await apply.click();
   await expect.poll(() => r.config.qos).toEqual({ enabled: true, algorithm: "fq_codel", download_limit_mbps: 180, upload_limit_mbps: 45 });
-  await expect(down).toHaveValue("180");
+  await page.getByRole("button", { name: "Change Limits" }).click();
+  await expect(page.getByLabel("Download limit (Mbps)", { exact: true })).toHaveValue("180");
 });
 
 test("DDNS identifies legacy Cloudflare settings and never carries a secret to another provider", async ({ page }) => {
   const r = await router(page);
   Object.assign(r.config.cloudflare, { ddns_provider: undefined, domain: "router.example.test", zone_name: "example.test" });
   await page.goto("/#cloudflare");
+  const open = page.getByRole("button", { name: "Change Name and provider" });
+  await open.click();
   await expect(page.getByRole("tab", { name: "Cloudflare" })).toHaveAttribute("aria-selected", "true");
+  await page.getByLabel("API token", { exact: true }).fill("credential for the original provider");
   await page.getByRole("tab", { name: "No-IP" }).click();
-  await expect(page.getByRole("checkbox", { name: /Enable Cloudflare/ })).toBeDisabled();
-  await page.locator('[name="username"]').fill("ddns-user");
+  await expect(page.getByLabel("Password or DDNS key")).toHaveValue("");
+  await page.getByLabel("Username", { exact: true }).fill("ddns-user");
   const save = page.getByRole("button", { name: "Save settings" });
   await save.click();
   await expect(page.getByText(/Enter the new provider credential/)).toBeVisible();
   expect(r.writes).toEqual([]);
-  await page.locator('[name="credential"]').fill(" new credential ");
+  await page.getByLabel("Password or DDNS key").fill(" new credential ");
   await acceptConfirms(page);
   await save.click();
   await expect.poll(() => r.config.cloudflare).toMatchObject({ ddns_provider: "noip", api_token: " new credential ", ddns_enabled: false });
-  await expect(page.getByRole("checkbox", { name: /Enable No-IP/ })).toBeEnabled();
-  await expect(page.locator('[name="credential"]')).toHaveValue("");
+  await expect(page.getByRole("switch", { name: /Enable No-IP/ })).toBeEnabled();
+  await open.click();
+  await expect(page.getByLabel("Password or DDNS key")).toHaveValue("");
 });
 
 test("Wi-Fi validates UTF-8 byte limits and chooses legal channels on band change", async ({ page }) => {
   const r = await router(page);
   await page.goto("/#wifi");
-  const save = page.getByRole("button", { name: "Save settings" });
-  await page.locator('[name="band"]').selectOption("2.4ghz");
-  await expect(page.locator('[name="channel"]')).toHaveValue("1");
-  await page.locator('[name="ssid"]').fill("ž".repeat(17));
-  await save.click();
-  await expect(page.getByText(/SSID must contain 1–32 bytes/)).toBeVisible();
-  await page.locator('[name="ssid"]').fill("ž".repeat(16));
-  await page.locator('[name="passphrase"]').fill("č".repeat(32));
-  await save.click();
-  await expect(page.getByText(/Wi-Fi passphrase must contain 12–63 bytes/)).toBeVisible();
-  expect(r.writes).toEqual([]);
-  await page.locator('[name="passphrase"]').fill("č".repeat(8));
   await acceptConfirms(page);
-  await save.click();
-  await expect.poll(() => r.config.wifi).toMatchObject({ channel: 1, band: "2.4ghz", ssid: "ž".repeat(16), passphrase: "č".repeat(8) });
+  await page.getByRole("button", { name: "Change Name", exact: true }).click();
+  const ssid = page.getByLabel("Name of the network (SSID)");
+  await ssid.fill("ž".repeat(17));
+  await page.getByRole("button", { name: "Save name" }).click();
+  await expect(page.getByText(/1 to 32 bytes in UTF-8/)).toBeVisible();
+  expect(r.writes).toEqual([]);
+  await ssid.fill("ž".repeat(16));
+  await page.getByRole("button", { name: "Save name" }).click();
+  await expect(ssid).toBeHidden();
+  await page.getByRole("button", { name: "Change Password" }).click();
+  const password = page.getByLabel("New password", { exact: true });
+  await password.fill("č".repeat(32));
+  await page.getByRole("button", { name: "Save password" }).click();
+  await expect(page.getByRole("alert").filter({ hasText: "12 to 63 bytes in UTF-8" })).toBeVisible();
+  expect(r.writes).toHaveLength(2);
+  await password.fill("č".repeat(8));
+  await page.getByRole("button", { name: "Save password" }).click();
+  await expect(password).toBeHidden();
+  expect(r.config.wifi).toMatchObject({ ssid: "ž".repeat(16), passphrase: "č".repeat(8) });
+  await page.getByRole("button", { name: "Change Band and channel" }).click();
+  await page.getByText("2.4 GHz", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Channel 1", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("button", { name: "Save radio" }).click();
+  await expect.poll(() => r.config.wifi).toMatchObject({ channel: 1, band: "2.4ghz", ssid: "ž".repeat(16), passphrase: "[REDACTED]" });
 });
 
 test("WG and DDNS explain the disabled WAN prerequisite before any write", async ({ page }) => {
@@ -257,12 +291,17 @@ test("WG and DDNS explain the disabled WAN prerequisite before any write", async
   r.config.wireguard.enabled = false;
   r.config.cloudflare.domain = "router.example.test";
   await page.goto("/#wireguard");
-  await expect(page.getByRole("button", { name: "Generate and Download" })).toBeDisabled();
-  await expect(page.getByText("Enable and verify WAN before adding a remote device.")).toBeVisible();
-  await page.getByRole("link", { name: "Configure WAN" }).click();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard" })).toBeDisabled();
+  await page.getByRole("button", { name: "Add the first device" }).click();
+  await expect(page.getByRole("button", { name: "Generate and download" })).toBeDisabled();
+  await expect(page.getByText("Turn on the Internet connection before adding a remote device.")).toBeVisible();
+  await page.keyboard.press("Escape");
+  await page.locator(".hz-power-note a").click();
   await expect(page.locator("#network")).toBeVisible();
   await page.goto("/#cloudflare");
   await expect(page.getByLabel("Enable No-IP Dynamic DNS")).toBeDisabled();
+  await page.getByRole("button", { name: "Change Name and provider" }).click();
+  await page.getByLabel("Hostname", { exact: true }).fill("dns.example.test");
   await expect(page.getByRole("button", { name: "Save settings" })).toBeEnabled();
   expect(r.writes).toEqual([]);
 });
@@ -273,9 +312,12 @@ test("WG shows address allocation errors and leaves existing peers manageable", 
   Object.assign(r.config.wireguard, { peers: [{ id: "desk", name: "Desk", public_key: "A".repeat(43) + "=", enabled: true, allowed_ips: ["10.8.0.2/32"] }] });
   await page.route("**/wireguard/provisioning-preview", route => route.fulfill({ status: 409, json: { server_key_configured: true, error: "No free addresses" } }));
   await page.goto("/#wireguard");
+  await page.getByRole("button", { name: "Add a device" }).click();
   await expect(page.getByText("No free addresses")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Generate and Download" })).toBeDisabled();
-  await expect(page.getByRole("button", { name: "Delete peer Desk" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Generate and download" })).toBeDisabled();
+  await page.keyboard.press("Escape");
+  await page.getByRole("button", { name: "Manage Desk" }).click();
+  await expect(page.getByRole("button", { name: "Delete device" })).toBeEnabled();
   expect(r.writes).toEqual([]);
 });
 
@@ -285,16 +327,20 @@ test("WG client keeps the remote key, clears the new private key and allows expl
   Object.assign(r.config.wg_client, { public_key: remote, endpoint: "peer.example.test:51820", address: "10.7.0.2/32", allowed_ips: ["10.7.0.0/24"], preshared_key: "[REDACTED]" });
   await page.route("**/wireguard/client/keys", route => route.fulfill({ json: { private_key: "test-only-private", public_key: "test-only-public" } }));
   await page.goto("/#wireguard");
+  const open = page.getByRole("button", { name: "Change Outbound tunnel" });
+  await open.click();
   const save = page.getByRole("button", { name: "Save client tunnel" });
   await page.getByRole("button", { name: "Generate key pair" }).click();
-  await expect(page.locator(".wg-client-pubkey")).toHaveText("test-only-public");
-  await expect(page.locator('[name="client_public_key"]')).toHaveValue(remote);
+  await expect(page.getByText("test-only-public", { exact: true })).toBeVisible();
+  await expect(page.getByLabel("Remote public key")).toHaveValue(remote);
   await acceptConfirms(page);
   await save.click();
   await expect.poll(() => r.config.wg_client).toMatchObject({ private_key: "test-only-private", public_key: remote, preshared_key: "[REDACTED]" });
-  await expect(page.locator('[name="client_private_key"]')).toHaveValue("");
+  await expect(save).toBeHidden();
+  await open.click();
+  await expect(page.getByLabel("Local private key")).toHaveValue("");
   await page.getByLabel("Remove stored preshared key").check();
-  await expect(page.locator('[name="client_preshared_key"]')).toBeDisabled();
+  await expect(page.getByLabel("Preshared key (optional)")).toBeDisabled();
   await save.click();
   await expect.poll(() => r.config.wg_client).toMatchObject({ preshared_key: "", private_key: "[REDACTED]" });
 });
@@ -318,64 +364,75 @@ test("WG one-time peer download closes on navigation and after deleting the peer
   });
   await acceptConfirms(page);
   await page.goto("/#wireguard");
-  const generate = page.getByRole("button", { name: "QR code", exact: true });
-  const artifact = page.locator("#wg-client-artifact");
+  const manage = page.getByRole("button", { name: "Manage Travel" });
+  const generate = page.getByRole("button", { name: "New configuration" });
+  const artifact = page.locator("#wg-issued");
+  await manage.click();
   await generate.click();
   await expect(artifact).toBeVisible();
   await openSection(page, isMobile, "#network");
   await openSection(page, isMobile, "#wireguard");
-  await expect(generate).toBeVisible();
+  await expect(manage).toBeVisible();
   await expect(artifact).toHaveCount(0);
+  await manage.click();
   await generate.click();
   await expect(artifact).toBeVisible();
   expect(issued).toBe(2);
-  await page.getByRole("button", { name: "Delete peer Travel" }).click();
+  await manage.click();
+  await page.getByRole("button", { name: "Delete device" }).click();
   await expect(artifact).toHaveCount(0);
-  await expect(generate).toHaveCount(0);
+  await expect(manage).toHaveCount(0);
 });
 
 test("failed sign out stays honest and does not display a signed-out session", async ({ page }) => {
   await router(page, { logoutFailed: true }); await page.goto("/#network");
   await page.getByTitle("Account", { exact: true }).click(); await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByText(/Sign out failed \(503\)/)).toBeVisible();
-  await expect(page.locator(".dashboard-app")).toBeVisible();
-  await page.reload(); await expect(page.locator(".dashboard-app")).toBeVisible();
+  await expect(page.locator("#dashboard-title")).toBeVisible();
+  await page.reload(); await expect(page.locator("#dashboard-title")).toBeVisible();
 });
 
 test("password change preserves every character and retains a failed form", async ({ page }) => {
   const r = await router(page); await page.goto("/#network");
-  await page.getByTitle("Account", { exact: true }).click(); await page.getByRole("button", { name: "Change password", exact: true }).click();
+  await page.getByTitle("Account", { exact: true }).click(); await page.getByRole("link", { name: "Change password", exact: true }).click();
   await page.locator('[name="old_password"]').fill(" old-password ");
   await page.locator('[name="new_password"]').fill(" new-password-123 ");
   await page.locator('[name="confirm_password"]').fill(" new-password-123 ");
-  await page.getByRole("button", { name: "Update password", exact: true }).click();
+  await page.getByRole("button", { name: "Change password", exact: true }).click();
   await expect.poll(() => r.writes.find(w => w.path.endsWith("change-password"))?.body).toEqual({ old_password: " old-password ", new_password: " new-password-123 " });
   await expect(page.locator('[name="old_password"]')).toBeVisible();
 });
 
-test("Enter saves DHCP, canonical refresh is immediate and unrelated WAN/DHCP drafts survive", async ({ page }) => {
+test("Enter applies DHCP and WAN independently and refreshes canonical settings", async ({ page }) => {
   const r = await router(page); await acceptConfirms(page); await page.goto("/#network");
-  await page.locator(".net-wan > summary").click();
-  await page.locator('[name="pppoe_username"]').fill("unsaved-wan");
-  await page.locator('[name="lease_time"]').fill("24h"); await page.locator('[name="lease_time"]').press("Enter");
-  await expect.poll(() => r.config.dhcp.lease_time).toBe("24h"); expect(r.config.wan.username).toBe("isp");
-  await expect(page.locator('[name="pppoe_username"]')).toHaveValue("unsaved-wan");
-  await page.locator('[name="lease_time"]').fill("36h"); await page.getByRole("button", { name: "Save WAN", exact: true }).click();
-  await expect.poll(() => r.config.wan.username).toBe("unsaved-wan");
-  await expect(page.locator('[name="lease_time"]')).toHaveValue("36h");
-  await expect(page.locator(".dashboard-loading")).toHaveCount(0); expect(r.config.dhcp.lease_time).toBe("24h");
+  const pool = page.getByRole("button", { name: "Change Automatic addresses" });
+  await pool.click();
+  const lease = page.getByLabel("Lease time", { exact: true });
+  await lease.fill("24");
+  await lease.press("Enter");
+  await expect.poll(() => r.config.dhcp.lease_time).toBe("24h");
+  expect(r.config.wan.username).toBe("isp");
+  await expect(lease).toBeHidden();
+  await page.getByRole("button", { name: "Change Internet line" }).click();
+  await page.locator('[name="pppoe_username"]').fill("new-wan");
+  await page.getByRole("button", { name: "Save line", exact: true }).click();
+  await expect.poll(() => r.config.wan.username).toBe("new-wan");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await pool.click();
+  await expect(lease).toHaveValue("24");
+  expect(r.config.dhcp.lease_time).toBe("24h");
 });
 
 test("audit failure is unknown activity, not zero incidents", async ({ page }) => {
   await router(page, { auditFailed: true }); await page.goto("/#security");
-  await expect(page.getByRole("alert")).toContainText("Audit unavailable (503)");
-  await expect(page.getByText("No security events recorded.", { exact: true })).toHaveCount(0);
-  await expect(page.locator(".classic-security-command-facts")).toContainText("—");
+  await expect(page.getByText(/The log could not be read/)).toBeVisible();
+  await expect(page.getByText("No failed sign-in in the last day", { exact: true })).toHaveCount(0);
+  await expect(page.getByText("Activity unknown", { exact: true })).toBeVisible();
 });
 
 test("WG detail modal contains Tab focus and restores its trigger", async ({ page }) => {
   const r = await router(page); (r.config.wireguard.peers as any[]).push({ id: "peer-test", name: "Test peer", public_key: "A".repeat(43) + "=", enabled: true, allowed_ips: ["10.8.0.2/32"] });
-  await page.goto("/#wireguard"); const trigger = page.getByRole("button", { name: "More info", exact: true }); await trigger.click();
+  await page.goto("/#wireguard"); const trigger = page.getByRole("button", { name: "Manage Test peer", exact: true }); await trigger.click();
   const dialog = page.getByRole("dialog"); await expect(dialog).toBeVisible();
   for (let i = 0; i < 5; i++) { await page.keyboard.press("Tab"); await expect.poll(() => dialog.evaluate(e => e.contains(document.activeElement))).toBe(true); }
   await page.keyboard.press("Shift+Tab"); await expect.poll(() => dialog.evaluate(e => e.contains(document.activeElement))).toBe(true);
@@ -395,10 +452,12 @@ test("provisioning preview polls only on the visible WG page", async ({ page, is
 test("Recovery renders once directly and after navigation, in both appearances", async ({ page, isMobile }) => {
   await router(page); await page.goto("/#recovery");
   for (let i = 0; i < 2; i++) {
-    await expect(page.locator("#recovery .recovery-tools")).toHaveCount(1);
-    await expect(page.getByText("Encrypted Minimal Router backup (.mrbak)", { exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Toggle appearance", exact: true }).click();
-    await openSection(page, isMobile, "#security"); await expect(page.locator(".recovery-tools")).toHaveCount(0);
+    await expect(page.locator("#recovery #rec-backup")).toHaveCount(1);
+    await expect(page.getByText(/Keep an encrypted copy off the router/)).toBeVisible();
+    await page.getByTitle("Appearance", { exact: true }).click();
+    await page.locator(`input[name="dashboard-design"][value="${i ? "horizon" : "silver"}"]`).locator("..").click();
+    await page.keyboard.press("Escape");
+    await openSection(page, isMobile, "#security"); await expect(page.locator("#rec-backup")).toHaveCount(0);
     await openSection(page, isMobile, "#recovery");
   }
 });
@@ -441,8 +500,11 @@ async function openUpdates(page: Page) {
 }
 
 async function openSection(page: Page, isMobile: boolean | undefined, hash: string) {
-  if (isMobile) await page.getByRole("button", { name: "Open navigation" }).click();
-  await page.locator(`a[href="${hash}"]`).click();
+  const link = page.locator(`main nav a[href="${hash}"]`);
+  if (await link.isVisible()) await link.click();
+  else if (isMobile) await page.locator(`nav[aria-label="Router places"] a[href="${hash}"]`).click();
+  else await page.goto("/" + hash);
+  await expect(page.locator(hash)).toBeVisible();
 }
 
 async function advanceFirmwarePoll(page: Page, r: Awaited<ReturnType<typeof router>>, status: FirmwareStatus, interval: number, options: { expectReload?: boolean } = {}) {
@@ -453,7 +515,7 @@ async function advanceFirmwarePoll(page: Page, r: Awaited<ReturnType<typeof rout
   await expect.poll(() => r.firmware.requests).toBeGreaterThan(prior);
   // A completed update may replace the document during runFor. Those callers
   // assert the exact reload count; its transient dialog need not still exist.
-  if (!options.expectReload) await expect(page.locator(".update-dialog-versions div").filter({ hasText: "Running now" }).locator("dd")).toHaveText(status.running_version!);
+  if (!options.expectReload) await expect(page.locator(".hz-update .hz-readings > div").filter({ hasText: "Running now" }).locator("dd")).toHaveText(status.running_version!);
 }
 
 test("firmware initial historical success never reloads or clears a new upload draft", async ({ page }) => {
@@ -485,16 +547,20 @@ test("firmware observed completion reloads once only on its running target and s
   // The rendered version can precede React's reload effect. Keep the fake
   // clock moving while waiting, so a later effect is not frozen indefinitely.
   await expect.poll(async () => { await page.clock.runFor(1000); return r.documents(); }).toBe(2);
-  await expect(page.locator(".dashboard-app")).toBeVisible(); await page.clock.runFor(2000); expect(r.documents()).toBe(2);
+  // A newly loaded page may still be waiting for React's lazy page timer.
+  await expect.poll(async () => { await page.clock.runFor(100); return page.locator("#dashboard-title").isVisible(); }).toBe(true);
+  await page.clock.runFor(2000); expect(r.documents()).toBe(2);
   await openUpdates(page);
-  await expect(page.locator(".update-dialog-versions div").filter({ hasText: "Running now" }).locator("dd")).toHaveText("v0.1.5");
+  await expect(page.locator(".hz-update .hz-readings > div").filter({ hasText: "Running now" }).locator("dd")).toHaveText("v0.1.5");
   await advanceFirmwarePoll(page, r, firmwareStatus("second", "queued", "v0.1.5", "0.1.6"), 60000);
   await expect(page.getByText("Preparing", { exact: true })).toBeVisible();
   await advanceFirmwarePoll(page, r, firmwareStatus("second", "succeeded", "v0.1.6", "0.1.6"), 3000, { expectReload: true });
   await expect.poll(async () => { await page.clock.runFor(1000); return r.documents(); }).toBe(3);
-  await expect(page.locator(".dashboard-app")).toBeVisible(); await page.clock.runFor(2000); expect(r.documents()).toBe(3);
+  // A newly loaded page may still be waiting for React's lazy page timer.
+  await expect.poll(async () => { await page.clock.runFor(100); return page.locator("#dashboard-title").isVisible(); }).toBe(true);
+  await page.clock.runFor(2000); expect(r.documents()).toBe(3);
   await openUpdates(page);
-  await expect(page.locator(".update-dialog-versions div").filter({ hasText: "Running now" }).locator("dd")).toHaveText("v0.1.6");
+  await expect(page.locator(".hz-update .hz-readings > div").filter({ hasText: "Running now" }).locator("dd")).toHaveText("v0.1.6");
 });
 
 test("firmware another-tab completion between idle polls reloads on the running-version transition", async ({ page }) => {
@@ -503,7 +569,9 @@ test("firmware another-tab completion between idle polls reloads on the running-
   await page.goto("/#network"); await openUpdates(page);
   await advanceFirmwarePoll(page, r, firmwareStatus("other-tab", "succeeded", "v0.1.5", "0.1.5"), 60000, { expectReload: true });
   await expect.poll(async () => { await page.clock.runFor(1000); return r.documents(); }).toBe(2);
-  await expect(page.locator(".dashboard-app")).toBeVisible(); await page.clock.runFor(2000); expect(r.documents()).toBe(2);
+  // A newly loaded page may still be waiting for React's lazy page timer.
+  await expect.poll(async () => { await page.clock.runFor(100); return page.locator("#dashboard-title").isVisible(); }).toBe(true);
+  await page.clock.runFor(2000); expect(r.documents()).toBe(2);
 });
 
 test("firmware unmount cancels a scheduled reload without consuming its persistent claim", async ({ page }) => {
@@ -512,7 +580,7 @@ test("firmware unmount cancels a scheduled reload without consuming its persiste
   await page.goto("/#network"); await openUpdates(page);
   await advanceFirmwarePoll(page, r, firmwareStatus("new", "succeeded", "0.1.5", "0.1.5"), 3000);
   await expect(page.getByText("Update complete", { exact: true })).toBeVisible();
-  await page.getByRole("dialog").locator(".update-dialog-close").click();
+  await page.getByRole("dialog").locator("header button").click();
   await page.getByTitle("Account", { exact: true }).click();
   await page.getByRole("button", { name: "Sign out", exact: true }).click();
   await expect(page.getByRole("button", { name: "Sign in", exact: true })).toBeVisible();
@@ -532,11 +600,11 @@ for (const outcome of ["failed", "rolling_back", "rolled_back", "recovery_requir
 
 test("cancelling reservation preview retains the input and sends no PUT", async ({ page }) => {
   const r = await router(page); await dismissConfirms(page); await page.goto("/#network");
-  await page.getByRole("button", { name: "Add reservation", exact: true }).click();
+  await page.getByRole("button", { name: "Reserve an address", exact: true }).click();
   const editor = page.getByRole("dialog");
   await editor.getByLabel("Device name", { exact: true }).fill("test-draft");
   await editor.getByLabel("MAC address", { exact: true }).fill("02:00:00:00:01:50");
-  await editor.getByLabel("Reserved IPv4 address", { exact: true }).fill("192.168.1.20");
+  await editor.getByLabel("Address", { exact: true }).fill("192.168.1.20");
   await editor.getByRole("button", { name: "Reserve IP", exact: true }).click();
   await expect.poll(() => r.writes.filter(w => w.path.endsWith("/preview")).length).toBe(1);
   await expect(editor.getByLabel("Device name", { exact: true })).toHaveValue("test-draft");
@@ -557,7 +625,7 @@ for (const [label, qos] of [
     const r = await router(page, { qos: qos && { available: qos.available, devices: [...qos.devices] } });
     r.config.qos.enabled = true; r.config.qos.algorithm = "cake"; r.config.wan.enabled = true;
     await page.goto("/#qos");
-    await expect(page.locator("#qos .classic-status-chip")).toHaveText(label);
+    await expect(page.locator("#qos").getByText(label, { exact: true }).first()).toHaveText(label);
     if (label !== "QoS Active") await expect(page.locator("#qos")).not.toContainText("qdisc detected");
   });
 }
@@ -567,13 +635,14 @@ for (const status of [200, 409, 422]) {
     const r = await router(page, { wgPreview: { status, server_key_configured: false } });
     r.config.wireguard.enabled = false;
     await page.goto("/#wireguard");
-    await expect(page.getByRole("button", { name: "Enable interface", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toBeDisabled();
     const setup = page.getByRole("button", { name: "Set up WireGuard", exact: true });
-    await expect(setup).toHaveAccessibleDescription("Add your first remote device below to set up and enable WireGuard.");
+    await expect(setup).toHaveAccessibleDescription("The first device creates the keys and turns WireGuard on.");
     await setup.focus(); await setup.press("Enter");
-    await expect(page.getByLabel("Device name", { exact: true })).toBeFocused();
-    await expect(page.getByRole("button", { name: "Generate and Download", exact: true })).toBeDisabled();
-    await expect(page.getByText(/Save a Dynamic DNS hostname first/)).toBeVisible();
+    if (await page.evaluate(() => matchMedia("(pointer: fine)").matches)) await expect(page.getByLabel("Device name", { exact: true })).toBeFocused();
+    else await expect(page.getByRole("dialog")).toBeFocused();
+    await expect(page.getByRole("button", { name: "Generate and download", exact: true })).toBeDisabled();
+    await expect(page.getByText(/No Dynamic DNS name is saved/)).toBeVisible();
     expect(r.writes).toEqual([]);
   });
 }
@@ -593,14 +662,14 @@ test("WG first-use setup provisions through the existing backend flow and downlo
   await page.getByRole("button", { name: "Set up WireGuard", exact: true }).click();
   await page.getByLabel("Device name", { exact: true }).fill("First device");
   const download = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Generate and Download", exact: true }).click();
+  await page.getByRole("button", { name: "Generate and download", exact: true }).click();
   expect((await download).suggestedFilename()).toMatch(/\.conf$/);
-  await expect(page.getByText("Success! Configuration generated for First device.")).toBeVisible();
-  await expect(page.getByRole("button", { name: "Delete peer First device", exact: true })).toBeVisible();
+  await expect(page.getByRole("dialog", { name: "Configuration for First device" })).toBeVisible();
   await page.getByRole("button", { name: "Done", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Disable interface", exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toBeChecked();
   await expect(page.getByRole("button", { name: "Set up WireGuard", exact: true })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "Delete peer First device", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Manage First device" }).click();
+  await expect(page.getByRole("button", { name: "Delete device", exact: true })).toBeVisible();
   expect(r.writes.filter(w => w.path === "/api/v1/config" || w.path.endsWith("/config/preview"))).toEqual([]);
 });
 
@@ -609,15 +678,16 @@ test("WG configured server enables with a redacted key and retains preview cance
   Object.assign(r.config.wireguard, { enabled: false, private_key: "[REDACTED]" });
   await page.goto("/#wireguard");
   await expect(page.getByRole("button", { name: "Set up WireGuard", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toHaveAccessibleDescription(/devices below keep their settings/);
   await onConfirm(page, () => false, { once: true });
-  await page.getByRole("button", { name: "Enable interface", exact: true }).click();
+  await page.getByRole("switch", { name: "Enable WireGuard", exact: true }).click();
   await expect.poll(() => r.writes.filter(w => w.path.endsWith("/config/preview")).length).toBe(1);
-  await expect(page.getByRole("button", { name: "Enable interface", exact: true })).toBeEnabled();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toBeEnabled();
   expect(r.writes.filter(w => w.path === "/api/v1/config")).toEqual([]);
   expect(r.config.wireguard.enabled).toBe(false);
   await onConfirm(page, () => true, { once: true });
-  await page.getByRole("button", { name: "Enable interface", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Disable interface", exact: true })).toBeVisible();
+  await page.getByRole("switch", { name: "Enable WireGuard", exact: true }).click();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toBeChecked();
   const applies = r.writes.filter(w => w.path === "/api/v1/config");
   expect(applies).toHaveLength(1);
   expect(applies[0].body.wireguard).toMatchObject({ enabled: true, private_key: "[REDACTED]" });
@@ -634,10 +704,10 @@ for (const status of [200, 503]) {
     });
     await page.goto("/#wireguard");
     await expect.poll(r.previews).toBe(1);
-    await expect(page.getByRole("button", { name: "Enable interface", exact: true })).toHaveCount(0);
+    await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).not.toBeChecked();
     await expect(page.getByRole("button", { name: "Set up WireGuard", exact: true })).toHaveCount(0);
-    const check = page.getByRole("button", { name: "Check and enable", exact: true });
-    await expect(check).toHaveAccessibleDescription(/Server setup status is unavailable/);
+    const check = page.getByRole("switch", { name: "Enable WireGuard", exact: true });
+    await expect(check).toHaveAccessibleDescription(/set-up status could not be read/);
     await check.click();
     await expect(page.getByRole("alert")).toContainText("Server setup required");
     expect(r.writes.filter(w => w.path === "/api/v1/config")).toEqual([]);
@@ -648,18 +718,18 @@ for (const status of [200, 503]) {
 test("WG enabled interface can still be disabled when the preview flag is unavailable", async ({ page }) => {
   const r = await router(page, { wgPreview: { status: 503, server_key_configured: undefined } });
   await acceptConfirms(page); await page.goto("/#wireguard");
-  await page.getByRole("button", { name: "Disable interface", exact: true }).click();
+  await page.getByRole("switch", { name: "Enable WireGuard", exact: true }).click();
   await expect.poll(() => r.config.wireguard.enabled).toBe(false);
-  await expect(page.getByRole("button", { name: "Check and enable", exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toHaveAccessibleDescription(/set-up status could not be read/);
 });
 
 test("WG stale configured flag becomes unknown when preview refresh fails", async ({ page }) => {
   await page.clock.install(); const r = await router(page);
   r.config.wireguard.enabled = false; await page.goto("/#wireguard");
-  await expect(page.getByRole("button", { name: "Enable interface", exact: true })).toBeVisible();
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toHaveAccessibleDescription(/devices below keep their settings/);
   r.wgPreview.status = 503; r.wgPreview.server_key_configured = undefined;
   await page.clock.fastForward(16_000);
-  await expect(page.getByRole("button", { name: "Check and enable", exact: true })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Enable interface", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).toHaveAccessibleDescription(/set-up status could not be read/);
+  await expect(page.getByRole("switch", { name: "Enable WireGuard", exact: true })).not.toBeChecked();
   expect(r.writes).toEqual([]);
 });

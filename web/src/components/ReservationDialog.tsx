@@ -1,355 +1,121 @@
-import { useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import type { RouterConfig, StaticLease } from "../api-types";
+import { Dialog } from "../horizon/Dialog";
+import { useRouter } from "../horizon/router";
+import { Field, Notice } from "../horizon/ui";
 import { apiFetch, responseError } from "../lib/api";
-import { previewAndApplyConfig, readConfiguration } from "../lib/configuration";
-import {
-  addressInLAN,
-  assertUnchanged,
-  type AddressAssessment,
-  type Lease,
-} from "../lib/network";
-import {
-  insidePool,
-  liveLeaseConflictMessage,
-  reservationConflictMessage,
-  reservationHostnameMessage,
-  suggestReservationAddress,
-} from "./deviceReservation";
 import { confirmAction } from "../lib/confirmAction";
+import { addressInLAN, assertUnchanged, type AddressAssessment, type Lease } from "../lib/network";
+import { devicesChanged } from "../lib/useDeviceRows";
+import { insidePool, liveLeaseConflictMessage, reservationConflictMessage, reservationHostnameMessage, suggestReservationAddress } from "./deviceReservation";
 
-type Props = {
-  config: RouterConfig;
-  leases: Lease[];
-  original?: StaticLease;
-  device?: { mac: string; hostname?: string; ip_address: string };
-  onClose: () => void;
-  onSaved: () => void;
-};
+const known = ["conflict", "unknown", "no_known_conflict"];
 
-export default function ReservationDialog({
-  config,
-  leases,
-  original,
-  device,
-  onClose,
-  onSaved,
-}: Props) {
-  const target = original || device;
-  const [hostname, setHostname] = useState(target?.hostname || "");
-  const [mac, setMac] = useState(target?.mac || "");
-  const [ip, setIP] = useState(
-    original?.ip_address ||
-      suggestReservationAddress(
-        config.lan.ip_address,
-        config.dhcp.range_start,
-        [
-          ...leases.map((item) => item.ip_address),
-          ...(config.dhcp.static_leases || []).map((item) => item.ip_address),
-          ...(config.dns?.records || []).map((item) => item.ip),
-        ],
-        config.lan.cidr,
-        config.dhcp.range_end,
-      ),
-  );
+/** Gives one device the same address every time. */
+export default function ReservationDialog({ leases, original, device, onClose }: {
+  leases: Lease[]; original?: StaticLease; device?: { mac: string; hostname?: string; ip_address: string }; onClose: () => void;
+}) {
+  const { config, locked, saving, applyConfig } = useRouter();
+  const target = original ?? device;
+  const [start] = useState(() => ({ hostname: target?.hostname || "", mac: target?.mac || "", ip: original?.ip_address || suggestReservationAddress(config.lan.ip_address, config.dhcp.range_start,
+    [...leases.map(item => item.ip_address), ...(config.dhcp.static_leases || []).map(item => item.ip_address), ...(config.dns?.records || []).map(item => item.ip)], config.lan.cidr, config.dhcp.range_end) }));
+  const [draft, setDraft] = useState(start);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [check, setCheck] = useState<AddressAssessment | null>(null);
+  const [working, setWorking] = useState(false);
   const [checking, setChecking] = useState(false);
-  const dialog = useRef<HTMLDivElement>(null);
-  const checkController = useRef<AbortController | null>(null);
-  const title = original
-    ? `Edit reservation for ${original.hostname || original.mac}`
-    : device
-      ? `Reserve an IP for ${device.hostname || "this device"}`
-      : "Reserve an address";
+  const [check, setCheck] = useState<AddressAssessment | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+  const { hostname, mac, ip } = draft, busy = locked || working;
 
-  useLayoutEffect(() => {
-    const previous = document.activeElement as HTMLElement | null;
-    return () => {
-      checkController.current?.abort();
-      previous?.focus();
-    };
-  }, []);
-  useLayoutEffect(() => {
-    // Focus on open and after cancelling a preview, before the next keypress.
-    // Capture the opener above before moving focus into the dialog.
-    if (!busy && !dialog.current?.contains(document.activeElement))
-      dialog.current?.querySelector<HTMLInputElement>("input")?.focus();
-  }, [busy]);
-  const validate = (candidate: RouterConfig, observed: Lease[]) =>
-    reservationHostnameMessage(hostname) ||
-    reservationConflictMessage(
-      ip,
-      mac,
-      (candidate.dhcp.static_leases || []).filter(
-        (item) => item.id !== original?.id,
-      ),
-    ) ||
-    addressInLAN(ip, candidate) ||
-    (insidePool(ip, candidate.dhcp.range_start, candidate.dhcp.range_end)
-      ? "Choose an address outside the dynamic DHCP pool."
-      : "") ||
-    liveLeaseConflictMessage(ip, mac, observed);
-  const localError = validate(config, leases);
-  const change = (setter: (value: string) => void, value: string) => {
-    checkController.current?.abort();
-    setChecking(false);
-    setCheck(null);
-    setError("");
-    setter(value);
+  const problemIn = (candidate: RouterConfig) => reservationHostnameMessage(hostname)
+    || reservationConflictMessage(ip, mac, (candidate.dhcp.static_leases || []).filter(item => item.id !== original?.id))
+    || addressInLAN(ip, candidate)
+    || (insidePool(ip, candidate.dhcp.range_start, candidate.dhcp.range_end) ? "Choose an address outside the automatic pool." : "")
+    || liveLeaseConflictMessage(ip, mac, leases);
+  const problem = problemIn(config);
+  const change = (next: Partial<typeof draft>) => { request.current?.abort(); request.current = null; setChecking(false); setCheck(null); setError(""); setDraft({ ...draft, ...next }); };
+
+  const startCheck = () => {
+    request.current?.abort();
+    const controller = request.current = new AbortController();
+    return controller;
   };
-  const checkAddress = async () => {
-    checkController.current?.abort();
-    const controller = new AbortController();
-    checkController.current = controller;
+  async function assess(controller: AbortController): Promise<AddressAssessment | null> {
+    const response = await apiFetch(`/api/v1/network/address-check?${new URLSearchParams({ ip, mac, exclude_reservation_id: original?.id || "" })}`, { signal: controller.signal });
+    if (!response.ok) throw new Error(await responseError(response, "The address could not be checked. Try again."));
+    const assessment = await response.json() as AddressAssessment;
+    if (!known.includes(assessment.state)) throw new Error("The address check returned incomplete data. Try again.");
+    return controller.signal.aborted || request.current !== controller ? null : assessment;
+  }
+  async function checkAddress() {
+    if (problem || busy) return;
+    const controller = startCheck();
     setChecking(true);
     setError("");
     try {
-      const query = new URLSearchParams({
-        ip,
-        mac,
-        exclude_reservation_id: original?.id || "",
-      });
-      const response = await apiFetch(
-        `/api/v1/network/address-check?${query}`,
-        { signal: controller.signal },
-      );
-      if (!response.ok)
-        throw new Error(
-          await responseError(response, "Address check unavailable"),
-        );
-      const value = (await response.json()) as AddressAssessment;
-      if (!controller.signal.aborted) setCheck(value);
+      const result = await assess(controller);
+      if (result && request.current === controller) setCheck(result);
     } catch (e) {
-      if (!controller.signal.aborted)
-        setError(e instanceof Error ? e.message : "Address check unavailable");
+      if (request.current === controller && !(e instanceof DOMException && e.name === "AbortError")) {
+        setError(e instanceof Error ? e.message : "The address could not be checked. Try again.");
+      }
     } finally {
-      if (!controller.signal.aborted) setChecking(false);
+      if (request.current === controller) setChecking(false);
     }
-  };
-  const save = async (event: FormEvent) => {
-    event.preventDefault();
-    if (localError || busy) return;
-    setBusy(true);
+  }
+  async function run(work: () => Promise<void>) {
+    setWorking(true);
     setError("");
-    checkController.current?.abort();
-    try {
-      const next = await readConfiguration({ cache: "reload" });
-      if (original)
-        assertUnchanged(
-          original,
-          next.dhcp.static_leases?.find((item) => item.id === original.id),
-        );
-      const issue = validate(next, leases);
-      if (issue) throw new Error(issue);
-      const response = await apiFetch(
-        `/api/v1/network/address-check?${new URLSearchParams({ ip, mac, exclude_reservation_id: original?.id || "" })}`,
-      );
-      if (!response.ok)
-        throw new Error(
-          await responseError(
-            response,
-            "Cannot refresh address conflicts. Try again before saving.",
-          ),
-        );
-      const assessment = (await response.json()) as AddressAssessment;
-      if (
-        !["conflict", "unknown", "no_known_conflict"].includes(assessment.state)
-      )
-        throw new Error(
-          "Address check returned incomplete data. Refresh and try again.",
-        );
-      if (assessment.revision !== next.revision)
-        throw new Error(
-          "Configuration changed during validation. Your draft is kept; review and try again.",
-        );
-      if (assessment.state === "conflict")
-        throw new Error(assessment.conflicts.join(" "));
-      // Unknown lease observation is disclosed; it must never become a claim
-      // that an unobserved address is free. Configuration validation still runs.
-      if (
-        assessment.state === "unknown" &&
-        !(await confirmAction(
-          "Current DHCP lease data is unavailable or incomplete. This address has not been verified against all leases. Continue with the configuration preview?",
-          { title: "Lease data incomplete", confirmLabel: "Continue to preview" },
-        ))
-      )
-        return;
-      const reservation: StaticLease = {
-        id: original?.id || `lease-${crypto.randomUUID()}`,
-        hostname: hostname.trim(),
-        mac: mac.trim().toLowerCase(),
-        ip_address: ip.trim(),
-      };
-      next.dhcp.static_leases = original
-        ? (next.dhcp.static_leases || []).map((item) =>
-            item.id === original.id ? reservation : item,
-          )
-        : [...(next.dhcp.static_leases || []), reservation];
-      const result = await previewAndApplyConfig(next);
-      if (result.cancelled) return;
-      onSaved();
-      onClose();
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "Reservation could not be saved",
-      );
-    } finally {
-      setBusy(false);
-    }
+    try { await work(); }
+    catch (e) { if (!(e instanceof DOMException && e.name === "AbortError")) setError(e instanceof Error ? e.message : "The reservation could not be saved."); }
+    finally { setWorking(false); }
+  }
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (problem || busy) return;
+    void run(async () => {
+      const assessment = await assess(startCheck());
+      if (!assessment) return;
+      if (assessment.state === "conflict") throw new Error(assessment.conflicts.join(" "));
+      // Without the leases nobody can say that an address is free, so that is said instead.
+      if (assessment.state === "unknown" && !await confirmAction("The list of leases is unavailable or incomplete, so the address could not be checked against all devices.", { title: "Reserve it anyway?", confirmLabel: "Continue" })) return;
+      const reservation: StaticLease = { id: original?.id || `lease-${crypto.randomUUID()}`, hostname: hostname.trim(), mac: mac.trim().toLowerCase(), ip_address: ip.trim() };
+      if (await applyConfig(next => {
+        const list = next.dhcp.static_leases || [];
+        if (original) assertUnchanged(original, list.find(item => item.id === original.id));
+        if (assessment.revision !== next.revision) throw new Error("The settings changed during the check. Your entry is kept, try again.");
+        const latest = problemIn(next);
+        if (latest) throw new Error(latest);
+        next.dhcp.static_leases = original ? list.map(item => item.id === original.id ? reservation : item) : [...list, reservation];
+      }, `${reservation.hostname || "The device"} now always gets ${reservation.ip_address}.`)) { devicesChanged(); onClose(); }
+    });
   };
-  return (
-    <div
-      className="device-reservation-backdrop"
-      onMouseDown={(e) => {
-        if (!busy && e.target === e.currentTarget) onClose();
-      }}
-    >
-      <div
-        ref={dialog}
-        className="device-reservation-dialog"
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="reservation-title"
-        onKeyDown={(e) => {
-          if (e.key === "Escape" && !busy) {
-            e.stopPropagation();
-            onClose();
-          }
-          if (e.key === "Tab") {
-            const nodes = Array.from(
-              dialog.current?.querySelectorAll<HTMLElement>(
-                "button:not(:disabled), input:not(:disabled), a[href]",
-              ) || [],
-            );
-            const first = nodes[0],
-              last = nodes[nodes.length - 1];
-            if (e.shiftKey && document.activeElement === first) {
-              e.preventDefault();
-              last?.focus();
-            } else if (!e.shiftKey && document.activeElement === last) {
-              e.preventDefault();
-              first?.focus();
-            }
-          }
-        }}
-      >
-        <form onSubmit={save}>
-          <div className="device-reservation-header">
-            <div>
-              <span className="device-reservation-kicker">
-                DHCP reservation
-              </span>
-              <h3 id="reservation-title">{title}</h3>
-              <p>
-                Give this device a consistent address outside the dynamic pool.
-              </p>
-            </div>
-            <button
-              type="button"
-              className="device-reservation-close"
-              disabled={busy}
-              aria-label="Close reservation dialog"
-              onClick={onClose}
-            >
-              ×
-            </button>
-          </div>
-          <div className="device-reservation-fields">
-            <label className="device-reservation-field device-reservation-name">
-              <span id="reservation-name">Device name</span>
-              <input
-                aria-labelledby="reservation-name"
-                aria-describedby="reservation-name-help"
-                value={hostname}
-                disabled={busy}
-                onChange={(e) => change(setHostname, e.target.value)}
-                maxLength={63}
-                autoComplete="off"
-                placeholder="office-laptop"
-              />
-              <small id="reservation-name-help">
-                Optional hostname: letters, numbers and hyphens.
-              </small>
-            </label>
-            <label className="device-reservation-field">
-              <span>MAC address</span>
-              <input
-                value={mac}
-                readOnly={Boolean(device)}
-                disabled={busy}
-                required
-                onChange={(e) => change(setMac, e.target.value)}
-                placeholder="02:00:00:00:00:20"
-              />
-            </label>
-            <label className="device-reservation-field">
-              <span>Reserved IPv4 address</span>
-              <input
-                value={ip}
-                disabled={busy}
-                required
-                onChange={(e) => change(setIP, e.target.value.trim())}
-                inputMode="decimal"
-              />
-            </label>
-          </div>
-          {localError && (
-            <p className="device-reservation-message is-error" role="alert">
-              {localError}
-            </p>
-          )}
-          {error && (
-            <p className="device-reservation-message is-error" role="alert">
-              {error}
-            </p>
-          )}
-          {check && (
-            <p
-              className={`device-reservation-message ${check.state === "conflict" ? "is-error" : ""}`}
-              role="status"
-            >
-              {check.state === "conflict"
-                ? check.conflicts.join(" ")
-                : check.state === "unknown"
-                  ? "Lease data is incomplete or unavailable; availability is unknown."
-                  : "No configured or observed DHCP conflict found."}{" "}
-              {check.limitation}
-            </p>
-          )}
-          <div className="device-reservation-actions">
-            <button
-              className="button secondary"
-              type="button"
-              disabled={busy || checking || Boolean(localError)}
-              onClick={() => void checkAddress()}
-            >
-              {checking ? "Checking…" : "Check address"}
-            </button>
-            <div>
-              <button
-                className="button secondary"
-                type="button"
-                disabled={busy}
-                onClick={onClose}
-              >
-                Cancel
-              </button>
-              <button
-                className="button primary"
-                type="submit"
-                disabled={busy || Boolean(localError)}
-              >
-                {busy
-                  ? "Saving…"
-                  : original
-                    ? "Save reservation"
-                    : "Reserve IP"}
-              </button>
-            </div>
-          </div>
-        </form>
+  const remove = () => void run(async () => {
+    if (!original || !await applyConfig(next => {
+      assertUnchanged(original, next.dhcp.static_leases?.find(item => item.id === original.id));
+      next.dhcp.static_leases = (next.dhcp.static_leases || []).filter(item => item.id !== original.id);
+    }, "Reservation removed. The device may keep the address until its lease ends.")) return;
+    devicesChanged();
+    onClose();
+  });
+
+  return <Dialog icon="pin" title={original ? `Fixed address of ${original.hostname || original.mac}` : device ? `A fixed address for ${device.hostname || "this device"}` : "Reserve an address"} lead="The device then always gets this address." busy={working || saving} onClose={onClose}>
+    <form data-unsaved={JSON.stringify(draft) !== JSON.stringify(start)} onSubmit={save}>
+      <div className="hz-dialog-body">
+        <div className="hz-fields">
+          <Field wide label="Device name" hint="Letters, numbers and hyphens. The device can then be reached under this name."><input value={hostname} disabled={busy} onChange={event => change({ hostname: event.target.value })} maxLength={63} autoComplete="off" placeholder="office-laptop" /></Field>
+          <Field label="MAC address"><input value={mac} readOnly={Boolean(device)} disabled={busy} required onChange={event => change({ mac: event.target.value })} placeholder="02:00:00:00:00:20" autoComplete="off" /></Field>
+          <Field label="Address"><input value={ip} disabled={busy} required onChange={event => change({ ip: event.target.value.trim() })} inputMode="decimal" autoComplete="off" /></Field>
+        </div>
+        {(problem || error) && <p className="hz-error" role="alert">{problem || error}</p>}
+        {check && <Notice tone={check.state === "conflict" ? "bad" : check.state === "unknown" ? "warning" : "good"}>
+          {check.state === "conflict" ? check.conflicts.join(" ") : check.state === "unknown" ? "The list of leases is incomplete, so nobody can tell whether the address is free." : "No other device is known at this address."} {check.limitation}</Notice>}
       </div>
-    </div>
-  );
+      <footer>{original && <button className="button quiet is-bad" type="button" disabled={busy} onClick={remove}>Remove reservation</button>}
+        <button className="button quiet" type="button" disabled={busy || Boolean(problem)} onClick={() => void checkAddress()}>{checking ? "Checking" : "Check address"}</button>
+        <span className="hz-spacer" />
+        <button className="button primary" type="submit" disabled={busy || Boolean(problem)}>{saving ? "Saving" : original ? "Save reservation" : "Reserve IP"}</button></footer>
+    </form>
+  </Dialog>;
 }

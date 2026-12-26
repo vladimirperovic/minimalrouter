@@ -186,41 +186,55 @@ pub(crate) fn lan_broadcast_address(cidr: &str) -> String {
     net::parse_cidr(cidr).and_then(|(_, n)| n.ip.to4().and_then(|_| n.ipv4_broadcast())).map(|b| b.to_string()).unwrap_or_default()
 }
 
+fn write_custom_rule(buf: &mut String, cfg: &SystemConfig, exemption: Option<&DnsExemption>, rule: &FirewallRule, verdict: &str) {
+    let mut matches = vec![format!("iifname \"{}\"", cfg.lan.interface)];
+    if let Some(exemption) = exemption.filter(|_| is_dns_enforcement_rule(rule)) {
+        // Exempt devices skip the DNS enforcement presets; their lookups
+        // were already redirected to the upstream resolver in prerouting.
+        matches.push(format!("ip saddr != {{ {} }}", exemption.ips.join(", ")));
+    }
+    if !rule.src_ip.is_empty() {
+        matches.push(format!("ip saddr {}", rule.src_ip));
+    }
+    // nft needs the network-layer qualifier for ICMP.
+    if rule.protocol == "icmp" {
+        matches.push("ip protocol icmp".into());
+    } else if rule.protocol != "any" {
+        matches.push(rule.protocol.clone());
+    }
+    if rule.protocol == "tcp" || rule.protocol == "udp" {
+        matches.push(format!("dport {}", rule.dst_port));
+    }
+    if rule.direction == "forward" && firewall_rule_scope(rule) == "wan" {
+        // Custom forward allows are strictly LAN -> WAN egress.
+        if !cfg.wan.enabled {
+            return;
+        }
+        matches.push(format!("oifname {{ {}, ppp* }}", cfg.wan.interface));
+    }
+    let _ = writeln!(buf, "    # Custom LAN {} {} rule: {}", rule.direction, rule.action, sanitize_comment(&rule.name));
+    let _ = writeln!(buf, "    {} counter name {} {}", matches.join(" "), firewall_rule_counter(rule), verdict);
+}
+
 fn write_custom_rules(buf: &mut String, cfg: &SystemConfig, direction: &str, action: &str) {
     let exemption = dns_exemption(cfg);
-    for rule in cfg.firewall.custom_rules.iter() {
-        if !rule.enabled || rule.direction != direction || rule.action != action {
-            continue;
-        }
-        let mut matches = vec![format!("iifname \"{}\"", cfg.lan.interface)];
-        if let Some(exemption) = exemption.as_ref().filter(|_| is_dns_enforcement_rule(rule)) {
-            // Exempt devices skip the DNS enforcement presets; their lookups
-            // were already redirected to the upstream resolver in prerouting.
-            matches.push(format!("ip saddr != {{ {} }}", exemption.ips.join(", ")));
-        }
-        if !rule.src_ip.is_empty() {
-            matches.push(format!("ip saddr {}", rule.src_ip));
-        }
-        // nft needs the network-layer qualifier for ICMP.
-        if rule.protocol == "icmp" {
-            matches.push("ip protocol icmp".into());
-        } else if rule.protocol != "any" {
-            matches.push(rule.protocol.clone());
-        }
-        if rule.protocol == "tcp" || rule.protocol == "udp" {
-            matches.push(format!("dport {}", rule.dst_port));
-        }
-        if direction == "forward" && firewall_rule_scope(rule) == "wan" {
-            // Custom forward allows are strictly LAN -> WAN egress.
-            if !cfg.wan.enabled {
-                continue;
-            }
-            matches.push(format!("oifname {{ {}, ppp* }}", cfg.wan.interface));
-        }
-        let verdict = if action == "allow" { "accept" } else { "drop" };
-        let _ = writeln!(buf, "    # Custom LAN {} {} rule: {}", direction, action, sanitize_comment(&rule.name));
-        let _ = writeln!(buf, "    {} counter name {} {}", matches.join(" "), firewall_rule_counter(rule), verdict);
+    let verdict = if action == "allow" { "accept" } else { "drop" };
+    for rule in cfg.firewall.custom_rules.iter().filter(|r| r.enabled && r.direction == direction && r.action == action) {
+        write_custom_rule(buf, cfg, exemption.as_ref(), rule, verdict);
     }
+}
+
+/// Custom rules in the operator's order: the first match decides. An allow only
+/// returns to the forward chain. It is an exception from the blocks below it and
+/// from nothing else, because proxy restrictions, isolated segments and the
+/// default-deny policy still follow.
+fn write_ordered_forward_rules(buf: &mut String, cfg: &SystemConfig) {
+    let exemption = dns_exemption(cfg);
+    buf.push_str("  chain custom_forward {\n");
+    for rule in cfg.firewall.forward_rules() {
+        write_custom_rule(buf, cfg, exemption.as_ref(), rule, if rule.action == "allow" { "return" } else { "drop" });
+    }
+    buf.push_str("  }\n\n");
 }
 
 /// Strips line breaks and control characters from user text before it is
@@ -499,6 +513,10 @@ pub fn generate_nftables(cfg: &SystemConfig) -> Result<String> {
     }
     write_device_profile_objects(&mut buf, cfg);
     write_accounting_sets(&mut buf, cfg);
+    let ordered = !lan.is_empty() && cfg.firewall.allows_above_blocks();
+    if ordered {
+        write_ordered_forward_rules(&mut buf, cfg);
+    }
     // Observation chains have no verdict rules; the default-deny chains at
     // priority 0 remain the sole policy enforcement point.
     buf.push_str("  counter mr_seen { }\n  counter mr_accepted { }\n");
@@ -604,7 +622,12 @@ pub fn generate_nftables(cfg: &SystemConfig) -> Result<String> {
         buf.push_str("    # Device schedules run before established acceptance so expired streams are cut\n");
         buf.push_str("    jump device_profiles\n");
     }
-    write_custom_rules(&mut buf, cfg, "forward", "deny");
+    if ordered {
+        buf.push_str("    # Custom LAN rules in the operator's order, before established acceptance\n");
+        buf.push_str("    jump custom_forward\n");
+    } else {
+        write_custom_rules(&mut buf, cfg, "forward", "deny");
+    }
 
     if cfg.squid_proxy.enabled && !cfg.squid_proxy.restricted_ips.is_empty() {
         buf.push_str("    # Block direct WAN traffic for Restricted IP Alias (Must use Squid Proxy)\n");
@@ -623,7 +646,9 @@ pub fn generate_nftables(cfg: &SystemConfig) -> Result<String> {
     buf.push_str("    ct state established,related accept\n\n");
     buf.push_str("    # TCP MSS clamping prevents PPPoE fragmentation stalls\n");
     buf.push_str("    tcp flags syn tcp option maxseg size set rt mtu\n\n");
-    write_custom_rules(&mut buf, cfg, "forward", "allow");
+    if !ordered {
+        write_custom_rules(&mut buf, cfg, "forward", "allow");
+    }
     write_extra_lan_forward_rules(&mut buf, cfg);
 
     if cfg.wan.enabled && !lan.is_empty() {

@@ -95,11 +95,12 @@ byte-identity check in `router-update`.
 
 ## Current checkout and installation boundary
 
-v0.5.1 changes the bootstrap programs, so every existing appliance needs the full
+v0.6.0 changes the bootstrap programs, so every existing appliance needs the full
 signed distribution installer once. `bootstrap-baseline.json` acknowledges the
-change for v0.5.1; `bootstrap_baseline_ref` stays v0.5.0, published on 2026-12-13.
+change for v0.6.0. The published baseline remains v0.5.0, published on 2026-12-13.
 The changes that require it:
 
+- preserving valid LAN reservations and reporting displaced addresses during console recovery, recording pending history deletion in the configuration store, and ordering forwarded firewall rules in the shared generators and configuration model,
 - staging a version again after a power loss between storing its slot and saving
   the pending state (`router-update`);
 - choosing the last good snapshot by configuration revision instead of clock time
