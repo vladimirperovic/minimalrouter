@@ -8,7 +8,7 @@
   <a href="#status"><img alt="Status: Beta" src="https://img.shields.io/badge/status-beta-blue" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/ci.yml/badge.svg" /></a>
   <a href="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml"><img alt="CodeQL" src="https://github.com/vladimirperovic/minimalrouter/actions/workflows/codeql.yml/badge.svg" /></a>
-  <a href="docs/releases/v0.6.0.md"><img alt="Beta candidate: v0.6.0" src="https://img.shields.io/badge/beta_candidate-v0.6.0-6b7280" /></a>
+  <a href="docs/releases/v0.6.1.md"><img alt="Beta candidate: v0.6.1" src="https://img.shields.io/badge/beta_candidate-v0.6.1-6b7280" /></a>
   <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/license-MIT-blue.svg" /></a>
 </p>
 
@@ -52,35 +52,35 @@ recoverable and fail-closed.
 
 <a id="status"></a>
 
-> **Beta — v0.6.0.** The preferred AMD64/Proxmox installation path is the
+> **Beta — v0.6.1.** The preferred AMD64/Proxmox installation path is the
 > **Golden Appliance ISO**. Alpine Linux, the matching `linux-lts` kernel and
 > modules, MinimalRouter, Dashboard and runtime packages are built in CI before
 > the user VM boots. The ISO verifies and flashes that prebuilt image, reboots,
 > then runs a short first-boot router configuration. Since v0.4.0, all router
 > executables build from Rust; Golden installations use Alpine 3.25 / Linux 7.3.
 > The image build rejects kernels older than the CVE-2026-98432 fix. Existing
-> appliances, including v0.5.1 development builds, need the full signed distribution installer once
-> for the updated bootstrap tools; this does not upgrade their OS kernel. See
-> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v060).
+> appliances, including v0.6.0 systems, need the full signed distribution installer once
+> for the updated recovery tool. This leaves the OS kernel in place. See
+> [upgrade instructions](docs/INSTALLATION.md#upgrading-to-v061).
 > This remains a controlled-pilot Beta with console recovery available. See
 > [`docs/CURRENT_VALIDATION.md`](docs/CURRENT_VALIDATION.md).
 
-This checkout prepares v0.6.0; publication remains gated by the exact-commit
+This checkout prepares v0.6.1. Publication requires the exact-commit
 checks in [the validation record](docs/CURRENT_VALIDATION.md).
 
-## v0.6.0 quick start — Proxmox
+## v0.6.1 quick start — Proxmox
 
-After publication, download these assets from the **v0.6.0 GitHub release**:
+After publication, download these assets from the **v0.6.1 GitHub release**:
 
 ```text
-minimalrouter-0.6.0-amd64.iso
-minimalrouter-0.6.0-amd64.iso.sha256
+minimalrouter-0.6.1-amd64.iso
+minimalrouter-0.6.1-amd64.iso.sha256
 ```
 
 Verify before attaching the ISO:
 
 ```sh
-sha256sum -c minimalrouter-0.6.0-amd64.iso.sha256
+sha256sum -c minimalrouter-0.6.1-amd64.iso.sha256
 ```
 
 Create a QEMU/KVM VM with the currently proven target profile:
@@ -115,7 +115,7 @@ Serial:    ttyS0 @ 115200
 Full instructions, including the Proxmox VM profile:
 [`docs/INSTALLATION.md`](docs/INSTALLATION.md).
 
-> The installer ISO contains BIOS and UEFI boot metadata, but the v0.6.0
+> The installer ISO contains BIOS and UEFI boot metadata, but the v0.6.1
 > **installed Golden target** required by end-to-end release qualification is the
 > SeaBIOS/MBR path. Do not claim UEFI installed-disk qualification yet.
 

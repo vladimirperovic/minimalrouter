@@ -244,16 +244,15 @@ mod unix {
         }
     }
 
-    /// Drops every supplementary group in the child before exec.
-    pub fn clear_groups_on_exec(command: &mut Command) {
-        // SAFETY: setgroups is async-signal-safe and runs in the forked
-        // child just before exec.
+    /// CommandExt::uid clears supplementary groups before giving up root.
+    /// The hook runs after that drop, when setgroups would fail with EPERM.
+    pub fn drop_worker_credentials(command: &mut Command, uid: u32, gid: u32) {
+        command.uid(uid).gid(gid);
+        // SAFETY: the child only calls getgroups and constructs raw OS errors.
         unsafe {
-            command.pre_exec(|| {
-                if libc::setgroups(0, std::ptr::null()) != 0 {
-                    return Err(io::Error::last_os_error());
-                }
-                Ok(())
+            command.pre_exec(|| match supplementary_group_count()? {
+                0 => Ok(()),
+                _ => Err(io::Error::from_raw_os_error(libc::EPERM)),
             });
         }
     }
@@ -608,6 +607,23 @@ mod unix {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "requires root in a disposable Linux environment"]
+    fn migration_worker_drops_ids_and_groups_before_exec() {
+        let mut child = std::process::Command::new("/bin/cat");
+        child.arg("/proc/self/status");
+        super::drop_worker_credentials(&mut child, 65534, 65534);
+        let output = child.output().unwrap();
+        assert!(output.status.success());
+        let status = String::from_utf8(output.stdout).unwrap();
+        for label in ["Uid:", "Gid:"] {
+            let ids = status.lines().find_map(|line| line.strip_prefix(label)).unwrap();
+            assert_eq!(ids.split_whitespace().collect::<Vec<_>>(), ["65534"; 4]);
+        }
+        assert!(status.lines().any(|line| line.trim() == "Groups:"));
+    }
+
     #[test]
     fn zeroize_clears_the_buffer() {
         let mut secret = *b"key material";

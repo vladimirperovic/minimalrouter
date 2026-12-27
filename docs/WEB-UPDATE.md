@@ -95,10 +95,15 @@ byte-identity check in `router-update`.
 
 ## Current checkout and installation boundary
 
-v0.6.0 changes the bootstrap programs, so every existing appliance needs the full
-signed distribution installer once. `bootstrap-baseline.json` acknowledges the
-change for v0.6.0. The published baseline remains v0.5.0, published on 2026-12-13.
-The changes that require it:
+v0.6.1 changes `router-recovery` to fix the privilege drop during offline
+configuration migration. The published baseline in `bootstrap-baseline.json`
+is v0.6.0. Upgrades from v0.6.0 and earlier require the
+[full signed distribution installer once](INSTALLATION.md#upgrading-to-v061).
+The dashboard refuses to activate a slot with a different recovery binary.
+
+### Earlier changes
+
+v0.6.0 also required a full installation for changes including the following.
 
 - preserving valid LAN reservations and reporting displaced addresses during console recovery, recording pending history deletion in the configuration store, and ordering forwarded firewall rules in the shared generators and configuration model,
 - staging a version again after a power loss between storing its slot and saving
@@ -108,9 +113,6 @@ The changes that require it:
 - the shared store records used TOTP codes and orders audit events by insertion;
 - the shared generators write new firewall rules for the dashboard port and a
   larger dnsmasq cache.
-
-The dashboard refuses this release on an existing appliance and leaves the
-running version untouched.
 
 v0.5.0 included the earlier v0.4.2 changes and updated shared storage,
 validation, recovery and setup code. The baseline metadata acknowledges that
